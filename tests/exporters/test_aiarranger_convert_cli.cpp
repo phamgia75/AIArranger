@@ -542,13 +542,25 @@ int main(int argc, char** argv) {
                  " --p5-intelligence-report " + q(p5Dir)) == 0);
         TEST("--p5-mode faithful output is bit-exact identical to default CLI output",
              readTextFile(dir / "p5_faithful.mid") == readTextFile(dir / "pop.mid"));
+        const std::string p5QiJson = readTextFile(p5Dir / "quality_intelligence.json");
         TEST("--p5-intelligence-report writes semantic, context-sound, reorch & 4-layer quality reports",
              fs::exists(p5Dir / "semantic_analysis.json") &&
              fs::exists(p5Dir / "context_sound_match.json") &&
              fs::exists(p5Dir / "reorchestration_audit.json") &&
              fs::exists(p5Dir / "quality_intelligence.json") &&
-             readTextFile(p5Dir / "quality_intelligence.json").find("\"hardwareVerified\": false") != std::string::npos &&
-             readTextFile(p5Dir / "quality_intelligence.json").find("\"status\": \"NOT_TESTED\"") != std::string::npos);
+             p5QiJson.find("\"hardwareVerified\": false") != std::string::npos &&
+             p5QiJson.find("\"status\": \"NOT_TESTED\"") != std::string::npos);
+        TEST("P1-1 CLI quality_intelligence.json preserves deterministic Stage-5 soundMappingConfidence (> 0, not 0.00)",
+             p5QiJson.find("\"soundMappingConfidence\": 0.00") == std::string::npos &&
+             p5QiJson.find("\"unresolvedSoundCount\": 0") != std::string::npos);
+
+        // P2-1: --p5-* combined with --validation-bundle MUST fail closed (exit 1), NEVER silently swallow!
+        const fs::path p5VbBad = dir / "p5_vb_bad";
+        const fs::path p5VbRep = dir / "p5_vb_rep";
+        TEST("P2-1 --p5-* combined with --validation-bundle exits 1 (fail-closed, never swallowed)",
+             run("--input " + q(pop) + " --ppqn 384 --validation-bundle " + q(p5VbBad) +
+                 " --p5-mode faithful --p5-intelligence-report " + q(p5VbRep)) == 1 &&
+             !fs::exists(p5VbRep));
 
         const fs::path p5AdaptDir = dir / "p5_adapt_reports";
         TEST("--p5-mode adapt + --p5-lock-tracks bass,drum exits 0 and emits candidate gate summary",

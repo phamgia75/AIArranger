@@ -577,14 +577,18 @@ SingleConvertOutcome convertOneStyle(
         p5Reorch = intelligence::reorchestrateForTarget(
             mapped.style, mapped.report, *p5Semantics, targetProf, roOpt);
 
+        // P1-1: Pass context_sounds for L3 sound resolution ONLY when auto_select_enabled == true;
+        // when advisory-only (enabled=false), evaluate Layer 3 against deterministic Stage-5 report.tracks!
+        const intelligence::ContextSoundMatchResult* qiContextSounds =
+            p5ContextSounds->auto_select_enabled ? &(*p5ContextSounds) : nullptr;
         if (p5Cfg->mode == intelligence::ArrangementMode::ModeA_Faithful) {
             p5QiReport = intelligence::evaluateQualityIntelligence(
                 mapped.style, mapped.report, targetProf, intelligence::ArrangementMode::ModeA_Faithful,
-                &mapped.style, p5Cfg->locked_channels, nullptr, &(*p5ContextSounds));
+                &mapped.style, p5Cfg->locked_channels, nullptr, qiContextSounds);
         } else {
             p5GateDecision = intelligence::evaluateCandidateAcceptance(
                 mapped.style, mapped.report, *p5Reorch, targetProf, {}, nullptr,
-                p5Cfg->locked_channels, &(*p5ContextSounds));
+                p5Cfg->locked_channels, qiContextSounds);
             if (p5GateDecision->accepted) {
                 styleToWrite = &p5Reorch->style;
                 p5QiReport = p5GateDecision->candidate_report;
@@ -1173,6 +1177,10 @@ int main(int argc, char** argv) {
         }
         if (hasValidationBundle && !outBundleDir.empty()) {
             std::cerr << "invalid flags: --validation-bundle cannot be combined with --out-bundle\n";
+            return 1;
+        }
+        if (hasValidationBundle && anyP5Flag) {
+            std::cerr << "invalid flags: --p5-* flags cannot be combined with --validation-bundle\n";
             return 1;
         }
         if (input.empty()) return usage();

@@ -328,6 +328,54 @@ int main() {
         TEST("8-thread concurrent evaluateQualityIntelligence passes with 0 races", errs.load() == 0);
     }
 
+    // 6. Round-2 P1-1 Regression: Disabled (advisory-only) ContextSoundMatchResult MUST NOT collapse L3 soundMappingConfidence!
+    {
+        const auto sem = analyzeMusicalSemantics(clean.uasf, &clean.style, &clean.report);
+        ContextSoundMatchOptions disabled_opt{}; // enabled=false, enable_auto_select=false
+        const auto disabled_csm = matchSoundsInContext(sem, pa5x, {}, nullptr, disabled_opt);
+        const auto qi_with_disabled = evaluateQualityIntelligence(
+            clean.style, clean.report, pa5x, ArrangementMode::ModeA_Faithful,
+            &clean.style, {}, nullptr, &disabled_csm);
+        TEST("P1-1 disabled context_sounds falls back to report.tracks (soundMappingConfidence > 80, 0 false unresolved)",
+             !disabled_csm.auto_select_enabled &&
+             qi_with_disabled.layer3_target.sound_mapping_confidence_score >= 80.0 &&
+             qi_with_disabled.layer3_target.unresolved_sound_count == 0u);
+    }
+
+    // 7. Round-2 P1-3 Regression: Dropped active track (silent_track_drops > 0) MUST fail Layer 1 & trigger AI-Rejection Gate!
+    {
+        ReorchestrateResult dropped{};
+        dropped.ok = true;
+        dropped.requested_mode = ArrangementMode::ModeB_IntelligentAdaptation;
+        dropped.effective_mode = ArrangementMode::ModeB_IntelligentAdaptation;
+        dropped.style = clean.style;
+        // Strip all notes on unlocked Acc1 channel (ch 11) across all elements
+        for (auto& el : dropped.style.elements) {
+            el.events.erase(std::remove_if(el.events.begin(), el.events.end(), [](const Event& e) {
+                const uint8_t ch = e.status & 0x0Fu;
+                const uint8_t hi = e.status & 0xF0u;
+                return ch == kAcc1Ch && (hi == 0x80u || hi == 0x90u);
+            }), el.events.end());
+        }
+        const auto dec = evaluateCandidateAcceptance(clean.style, clean.report, dropped, pa5x);
+        TEST("P1-3 silent_track_drops fails Layer 1 Technical Integrity and rejects candidate back to Mode A",
+             !dec.accepted && dec.fallback_to_faithful &&
+             !dec.candidate_report.layer1_technical.passed &&
+             dec.candidate_report.layer1_technical.silent_track_drops == 1u &&
+             dec.candidate_report.layer1_technical.score_0_100 < 100.0 &&
+             formatQualityIntelligenceJson(dec.candidate_report).find("\"silentTrackDrops\": 1") != std::string::npos);
+    }
+
+    // 8. Round-2 P2-2 Regression: Malformed non-digit marker 'v1cv!' MUST NOT underflow uint32_t CV index!
+    {
+        Style bad_marker = clean.style;
+        bad_marker.elements[0].marker = "v1cv!"; // '!' < '0' -> would underflow without digit guard!
+        const auto qi_bad = evaluateQualityIntelligence(bad_marker, clean.report, pa5x);
+        TEST("P2-2 malformed non-digit marker 'v1cv!' does not underflow CV index or emit bogus cap violation",
+             !qi_bad.layer1_technical.passed &&
+             qi_bad.layer3_target.capability_cap_violations == 0u);
+    }
+
     std::printf("\n%d passed, %d failed\n", passes, failures);
     return failures ? 1 : 0;
 }

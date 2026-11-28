@@ -174,6 +174,7 @@ public:
         LockedTrackMutation,
         ExtremeBassViolation,
         IdentityDestroyer,
+        UnlockedChannelSmuggling, // Round-2 P1-4: smuggles event onto unlocked ch != req.target_channel
         ValidMusicalRefinement,
         ValidGentleVoicing,
     };
@@ -223,6 +224,11 @@ public:
                     r.proposed_channel_events.push_back(Event{t, static_cast<uint8_t>(0x90u | ch), 66, 95});
                     r.proposed_channel_events.push_back(Event{t + 120u, static_cast<uint8_t>(0x80u | ch), 66, 0});
                 }
+                break;
+            case Scenario::UnlockedChannelSmuggling:
+                // P1-4: Hook is authorized for kAcc1Ch (11), but smuggles a note onto UNLOCKED channel 12!
+                r.proposed_channel_events.push_back(Event{0, static_cast<uint8_t>(0x90u | 12u), 60, 90});
+                r.proposed_channel_events.push_back(Event{300, static_cast<uint8_t>(0x80u | 12u), 60, 0});
                 break;
             case Scenario::ValidMusicalRefinement:
             case Scenario::ValidGentleVoicing: {
@@ -391,6 +397,45 @@ int main() {
         }
         for (auto& th : ths) th.join();
         TEST("8-thread concurrent reorchestrateForTarget passes with 0 races", errs.load() == 0);
+    }
+
+    // 8. Round-2 P1-4 Regression: AI hook smuggling onto UNLOCKED channel != target_channel MUST roll back!
+    {
+        MockAdversarialAiHook smuggle_hook(MockAdversarialAiHook::Scenario::UnlockedChannelSmuggling);
+        ReorchestrateOptions optSmuggle{};
+        optSmuggle.mode = ArrangementMode::ModeC_CreativeEnhancement;
+        optSmuggle.enable_ai_proposals = true;
+        optSmuggle.ai_hook = &smuggle_hook;
+        // Note: channel 12 is explicitly NOT in locked_channels!
+        const auto resS = reorchestrateForTarget(fx.style, fx.report, sem, pa5x, optSmuggle);
+        const auto wFaithful = write(fx.style);
+        const auto wSmuggle  = write(resS.style);
+        TEST("P1-4 AI hook smuggling onto unlocked unauthorized channel rolls back bit-exact to Mode A",
+             resS.rolled_back_to_faithful &&
+             resS.effective_mode == ArrangementMode::ModeA_Faithful &&
+             wFaithful.ok && wSmuggle.ok && wFaithful.bytes == wSmuggle.bytes &&
+             !resS.validation_errors.empty() &&
+             resS.validation_errors.front().find("unauthorized_channel_smuggling") != std::string::npos);
+    }
+
+    // 9. Round-2 P2-3 Regression: Bass/Piano collision note < 36 (MIDI 32) lifts to fixed point >= 48 in 1 pass (Pass-2 idempotent!)
+    {
+        TestFixture sub36 = buildAdaptationFixture();
+        // Inject a very low piano note at MIDI 32 (G#1 < 36 < C3) colliding with Bass at tick 0
+        for (auto& el : sub36.style.elements) {
+            addKorgNote(el, kAcc1Ch, 0, 700, 32, 84);
+            reorch_detail::canonicalSortEvents(el.events);
+        }
+        const auto sem36 = analyzeMusicalSemantics(sub36.uasf, &sub36.style, &sub36.report);
+        ReorchestrateOptions optB{};
+        optB.mode = ArrangementMode::ModeB_IntelligentAdaptation;
+        const auto pass1 = reorchestrateForTarget(sub36.style, sub36.report, sem36, pa5x, optB);
+        const auto pass2 = reorchestrateForTarget(pass1.style, sub36.report, sem36, pa5x, optB);
+        const auto w1 = write(pass1.style);
+        const auto w2 = write(pass2.style);
+        TEST("P2-3 sub-36 colliding Piano note lifts >= C3 in Pass 1 with exact Pass-2 idempotence",
+             pass1.ok && pass2.ok && pass1.bass_piano_collisions_after == 0u &&
+             w1.ok && w2.ok && w1.bytes == w2.bytes);
     }
 
     std::printf("\n%d passed, %d failed\n", passes, failures);

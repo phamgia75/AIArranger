@@ -1225,19 +1225,28 @@ inline ContextSoundMatchResult matchSoundsInContext(
             ranked.push_back(std::move(r));
         }
 
-        // Deterministic sort: final_confidence desc, prefer_target_user_sounds tie-break, base score, MIDI address.
+        // Strictly transitive total-order sort (P1-2: quantized integer confidence key avoids floating-point epsilon SWO UB!).
+        auto quantizedConfKey = [](double c) noexcept -> int64_t {
+            return static_cast<int64_t>(std::llround(clamp01(c) * 1'000'000.0));
+        };
         std::sort(ranked.begin(), ranked.end(), [&](const RankedSoundOption& a, const RankedSoundOption& b) {
-            if (std::abs(a.final_confidence - b.final_confidence) > 1e-6) {
-                return a.final_confidence > b.final_confidence;
+            const int64_t qa = quantizedConfKey(a.final_confidence);
+            const int64_t qb = quantizedConfKey(b.final_confidence);
+            if (qa != qb) {
+                return qa > qb;
             }
             if (opt.prefer_target_user_sounds && a.base_candidate.origin != b.base_candidate.origin) {
-                return a.base_candidate.origin == MatchOrigin::TargetKstUserSound;
+                const bool a_tgt = (a.base_candidate.origin == MatchOrigin::TargetKstUserSound);
+                const bool b_tgt = (b.base_candidate.origin == MatchOrigin::TargetKstUserSound);
+                if (a_tgt != b_tgt) return a_tgt;
             }
             if (a.base_candidate.score != b.base_candidate.score) {
                 return a.base_candidate.score > b.base_candidate.score;
             }
-            return std::tie(a.base_candidate.ref.msb, a.base_candidate.ref.lsb, a.base_candidate.ref.pc) <
-                   std::tie(b.base_candidate.ref.msb, b.base_candidate.ref.lsb, b.base_candidate.ref.pc);
+            return std::tie(a.base_candidate.ref.msb, a.base_candidate.ref.lsb, a.base_candidate.ref.pc,
+                            a.base_candidate.origin, a.base_candidate.display_name) <
+                   std::tie(b.base_candidate.ref.msb, b.base_candidate.ref.lsb, b.base_candidate.ref.pc,
+                            b.base_candidate.origin, b.base_candidate.display_name);
         });
 
         // Detect whether masking penalty actually shifted top-1 away from a colliding candidate.

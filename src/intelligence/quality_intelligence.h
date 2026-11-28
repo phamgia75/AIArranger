@@ -48,6 +48,7 @@ struct Layer1TechnicalScore {
     uint32_t                 hanging_note_violations = 0;
     uint32_t                 chord_band_leaks = 0;
     uint32_t                 polyphony_cap_violations = 0;
+    uint32_t                 silent_track_drops = 0; // P1-3: dropped active track hard L1 gate
     bool                     deterministic_roundtrip_ok = true;
     double                   score_0_100 = 0.0;
     std::vector<std::string> errors;
@@ -325,6 +326,7 @@ inline QualityIntelligenceReport evaluateQualityIntelligence(
     l1.hanging_note_violations    = ntt_audit.hanging_note_violations;
     l1.chord_band_leaks           = ntt_audit.chord_band_leaks;
     l1.polyphony_cap_violations   = ntt_audit.polyphony_cap_violations;
+    l1.silent_track_drops         = ntt_audit.silent_track_drops;
     l1.deterministic_roundtrip_ok = roundtrip_ok;
 
     for (const auto& e : korg_errs) l1.errors.push_back("korg::validate: " + e);
@@ -346,6 +348,9 @@ inline QualityIntelligenceReport evaluateQualityIntelligence(
     if (l1.polyphony_cap_violations > 0u) {
         l1.errors.push_back("polyphony_cap_violations=" + std::to_string(l1.polyphony_cap_violations));
     }
+    if (l1.silent_track_drops > 0u) {
+        l1.errors.push_back("silent_track_drops=" + std::to_string(l1.silent_track_drops));
+    }
     if (!roundtrip_ok && korg_errs.empty()) {
         l1.errors.push_back("deterministic SMF write->parse roundtrip failed");
     }
@@ -354,7 +359,7 @@ inline QualityIntelligenceReport evaluateQualityIntelligence(
     const uint32_t total_l1_defects =
         l1.korg_validate_errors + l1.locked_track_mutations + l1.same_tick_cc_after_note_on +
         l1.loop_boundary_violations + l1.hanging_note_violations + l1.chord_band_leaks +
-        l1.polyphony_cap_violations + (roundtrip_ok ? 0u : 1u);
+        l1.polyphony_cap_violations + l1.silent_track_drops + (roundtrip_ok ? 0u : 1u);
     l1.score_0_100 = l1.passed ? 100.0 : clamp0_100(100.0 - static_cast<double>(total_l1_defects) * 25.0);
 
     // ── Layer 2: Musical Integrity (Decompressed Anti-Ceiling-Compression Metrics) ──
@@ -472,7 +477,11 @@ inline QualityIntelligenceReport evaluateQualityIntelligence(
     uint32_t cap_viols = 0;
     uint32_t max_cv_seen = 0;
     for (const auto& el : style.elements) {
-        if (el.marker.size() == 5u && el.marker[0] == 'v' && el.marker[2] == 'c' && el.marker[3] == 'v') {
+        // P2-2: Strictly validate digit range before subtracting '0' (prevents uint32_t underflow on malformed markers!)
+        if (el.marker.size() == 5u && el.marker[0] == 'v' &&
+            el.marker[1] >= '1' && el.marker[1] <= '4' &&
+            el.marker[2] == 'c' && el.marker[3] == 'v' &&
+            el.marker[4] >= '1' && el.marker[4] <= '9') {
             const uint32_t cv = static_cast<uint32_t>(el.marker[4] - '0');
             if (cv > max_cv_seen) max_cv_seen = cv;
             if (target_profile.sections.max_cv_variation > 0u &&
@@ -537,11 +546,12 @@ inline QualityIntelligenceReport evaluateQualityIntelligence(
         0.55 * l2.base_mq12.dimensions[11].score +
         0.45 * l2.base_mq12.dimensions[3].score - std::min(15.0, static_cast<double>(bp_coll) * 2.5));
 
-    // 3.5 Sound mapping confidence (from report + optional P5-M3 ContextSoundMatchResult)
+    // 3.5 Sound mapping confidence (P1-1: only use context_sounds resolution when auto_select_enabled == true;
+    // when context_sounds is disabled/advisory-only, fall back cleanly to deterministic Stage-5 report.tracks!)
     uint32_t resolved_cnt = 0;
     uint32_t unresolved_cnt = 0;
     double mean_ctx_conf = 0.0;
-    if (context_sounds != nullptr && !context_sounds->tracks.empty()) {
+    if (context_sounds != nullptr && context_sounds->auto_select_enabled && !context_sounds->tracks.empty()) {
         double csum = 0.0;
         for (const auto& t : context_sounds->tracks) {
             if (t.selected.has_value()) {
@@ -819,6 +829,7 @@ inline std::string formatQualityIntelligenceJson(const QualityIntelligenceReport
     o << "    \"hangingNoteViolations\": " << r.layer1_technical.hanging_note_violations << ",\n";
     o << "    \"chordBandLeaks\": " << r.layer1_technical.chord_band_leaks << ",\n";
     o << "    \"polyphonyCapViolations\": " << r.layer1_technical.polyphony_cap_violations << ",\n";
+    o << "    \"silentTrackDrops\": " << r.layer1_technical.silent_track_drops << ",\n";
     o << "    \"deterministicRoundtripOk\": " << (r.layer1_technical.deterministic_roundtrip_ok ? "true" : "false") << "\n";
     o << "  },\n";
     o << "  \"layer2Musical\": {\n";
@@ -885,7 +896,8 @@ inline std::string formatQualityIntelligenceMd(const QualityIntelligenceReport& 
       << ", lockedMut=" << r.layer1_technical.locked_track_mutations
       << ", ccAfterOn=" << r.layer1_technical.same_tick_cc_after_note_on
       << ", loopViol=" << r.layer1_technical.loop_boundary_violations
-      << ", hang=" << r.layer1_technical.hanging_note_violations << " |\n";
+      << ", hang=" << r.layer1_technical.hanging_note_violations
+      << ", drops=" << r.layer1_technical.silent_track_drops << " |\n";
     o << "| **Layer 2: Musical Integrity (Decompressed)** | `"
       << fmt2(r.layer2_musical.decompressed_musical_score) << "`"
       << " | MQ12=" << fmt2(r.layer2_musical.base_mq12.overall_musical_score)

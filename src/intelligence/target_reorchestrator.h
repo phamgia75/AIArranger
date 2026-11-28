@@ -982,9 +982,16 @@ inline ReorchestrateResult reorchestrateForTarget(
                             break;
                         }
                     }
-                    if (overlaps_bass && an.pitch + 12u <= 84u) {
-                        an.pitch = static_cast<uint8_t>(an.pitch + 12u);
-                        ++lifted;
+                    if (overlaps_bass) {
+                        // P2-3: Lift iteratively to fixed point >= C3 (48) in a single pass for strict Pass-2 idempotence!
+                        uint8_t p = an.pitch;
+                        while (p < 48u && p + 12u <= 84u) {
+                            p = static_cast<uint8_t>(p + 12u);
+                        }
+                        if (p != an.pitch) {
+                            an.pitch = p;
+                            ++lifted;
+                        }
                     }
                 }
                 if (lifted > 0u) {
@@ -1213,12 +1220,23 @@ inline ReorchestrateResult reorchestrateForTarget(
                         if ((ev.status & 0x0Fu) != ch) rebuilt.push_back(ev);
                     }
                     for (const auto& ev : prop.proposed_channel_events) {
-                        // Reject cross-channel smuggling into a locked channel!
+                        // P1-4: Strictly enforce authorized target channel — reject smuggling onto ANY other channel (locked or unlocked)!
+                        const uint8_t hi  = static_cast<uint8_t>(ev.status & 0xF0u);
                         const uint8_t ech = static_cast<uint8_t>(ev.status & 0x0Fu);
-                        if (opt.locked_channels.count(ech) != 0u) {
+                        if (hi < 0x80u || hi > 0xE0u) {
                             rollbackToFaithful(
-                                "AI proposal smuggled event onto locked channel " + std::to_string(ech),
-                                {"locked_channel_smuggling: ch=" + std::to_string(ech) + " in " + el.marker});
+                                "AI proposal emitted invalid non-channel MIDI status " + std::to_string(ev.status),
+                                {"invalid_midi_status: status=" + std::to_string(ev.status) + " in " + el.marker});
+                            return res;
+                        }
+                        if (ech != ch) {
+                            const bool is_locked_target = (opt.locked_channels.count(ech) != 0u);
+                            rollbackToFaithful(
+                                std::string("AI proposal smuggled event onto unauthorized ") +
+                                    (is_locked_target ? "locked " : "") + "channel " + std::to_string(ech) +
+                                    " (authorized ch=" + std::to_string(ch) + ")",
+                                {"unauthorized_channel_smuggling: proposed_ch=" + std::to_string(ech) +
+                                 ", authorized_ch=" + std::to_string(ch) + " in " + el.marker});
                             return res;
                         }
                         rebuilt.push_back(ev);

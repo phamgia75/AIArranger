@@ -422,6 +422,33 @@ int main() {
         TEST("8-thread concurrent matchSoundsInContext produces 0 races & exact parity", race_errors.load() == 0);
     }
 
+    // 8. Round-2 P1-2 Regression: Strict Weak Ordering transitivity & permutation invariance on dense tied catalog
+    {
+        TargetSoundCatalogView dense_cat{};
+        for (uint32_t i = 0; i < 24; ++i) {
+            TargetSoundEntry e{};
+            e.msb = 121;
+            e.lsb = static_cast<uint8_t>(64u + (i % 12u));
+            e.pc  = static_cast<uint8_t>(i);
+            e.is_drum_kit = false;
+            e.in_spec = true;
+            e.slot_address = TargetSlotAddress{false, (i % 12u) + 1u, i};
+            e.display_name = "Acoustic Grand Piano " + std::to_string(i);
+            dense_cat.entries.push_back(e);
+        }
+        TargetSoundCatalogView rev_cat = dense_cat;
+        std::reverse(rev_cat.entries.begin(), rev_cat.entries.end());
+        ContextSoundMatchOptions opt{};
+        opt.enabled = true;
+        opt.enable_auto_select = true;
+        opt.prefer_target_user_sounds = true;
+        opt.top_k = 5;
+        const auto r_fwd = matchSoundsInContext(sem, pa5x, {}, &dense_cat, opt);
+        const auto r_rev = matchSoundsInContext(sem, pa5x, {}, &rev_cat, opt);
+        TEST("P1-2 SWO comparator yields identical deterministic JSON across reversed dense catalog",
+             formatContextSoundMatchJson(r_fwd) == formatContextSoundMatchJson(r_rev));
+    }
+
     std::printf("\n%d passed, %d failed\n", passes, failures);
     return failures ? 1 : 0;
 }
