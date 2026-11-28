@@ -1308,8 +1308,8 @@ inline ReorchestrateResult reorchestrateForTarget(
     }
 
     if (!hard_errs.empty()) {
-        rollbackToFaithful("Hard deterministic validation rejected candidate: " + hard_errs.front(),
-                           std::move(hard_errs));
+        const std::string reason = "Hard deterministic validation rejected candidate: " + hard_errs.front();
+        rollbackToFaithful(reason, std::move(hard_errs));
         return res;
     }
 
