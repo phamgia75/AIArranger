@@ -66,7 +66,8 @@ int usage() {
                  "                          [--target-kst <dir>] [--prefer-target-user-sounds] [--dump-soundmap FILE]\n"
                  "                          [--enhance <off|recommended>] [--analyze-musical-quality <dir_or_prefix>]\n"
                  "                          [--listening-record <path.json>] [--validation-bundle <dir>]\n"
-                 "                          [--p5-mode <faithful|adapt|enhance>] [--p5-target <pa5x|genos2|korg_pa|ketron_event|roland>]\n"
+                 "                          [--p5-mode <reference|faithful|adapt|enhance>] [--mode <reference|faithful|adapt|enhance|intelligent>]\n"
+                 "                          [--fidelity-ledger FILE] [--p5-target <pa5x|genos2|korg_pa|ketron_event|roland>]\n"
                  "                          [--p5-intelligence-report <dir>] [--p5-lock-tracks <csv>] [--allow-overwrite]\n"
                  "       aiarranger-convert --input <file.sty> --out-bundle <dir> [options...]\n"
                  "       aiarranger-convert --input <file.sty> --validation-bundle <dir> [--enhance off|recommended] [--p5-mode ...] [--listening-record FILE] [options...]\n"
@@ -471,7 +472,8 @@ SingleConvertOutcome convertOneStyle(
     bool quietStdout,
     bool applyEnhanceRecommended = false,
     bool captureValidationData = false,
-    const Phase5CliConfig* p5Cfg = nullptr) {
+    const Phase5CliConfig* p5Cfg = nullptr,
+    const std::optional<fs::path>& fidelityLedgerPath = std::nullopt) {
     SingleConvertOutcome outcome{};
     const std::string baseStyleName = inputPath.filename().string();
 
@@ -592,12 +594,15 @@ SingleConvertOutcome convertOneStyle(
         // when advisory-only (enabled=false), evaluate Layer 3 against deterministic Stage-5 report.tracks!
         const intelligence::ContextSoundMatchResult* qiContextSounds =
             p5ContextSounds->auto_select_enabled ? &(*p5ContextSounds) : nullptr;
-        if (p5Cfg->mode == intelligence::ArrangementMode::ModeA_Faithful) {
+        if (p5Cfg->mode == intelligence::ArrangementMode::ModeA_Faithful ||
+            p5Cfg->mode == intelligence::ArrangementMode::Mode0_Reference) {
             p5QiReport = intelligence::evaluateQualityIntelligence(
-                mapped.style, mapped.report, targetProf, intelligence::ArrangementMode::ModeA_Faithful,
+                mapped.style, mapped.report, targetProf, p5Cfg->mode,
                 &mapped.style, p5Cfg->locked_channels, nullptr, qiContextSounds, &(*p5Semantics));
-            p5EffectiveModeLabel = intelligence::arrangementModeName(intelligence::ArrangementMode::ModeA_Faithful);
-            p5GateDecisionLabel = "BASELINE_MODE_A";
+            p5EffectiveModeLabel = intelligence::arrangementModeName(p5Cfg->mode);
+            p5GateDecisionLabel = (p5Cfg->mode == intelligence::ArrangementMode::Mode0_Reference)
+                                      ? "BASELINE_MODE_0_REFERENCE"
+                                      : "BASELINE_MODE_A";
         } else {
             p5GateDecision = intelligence::evaluateCandidateAcceptance(
                 mapped.style, mapped.report, *p5Reorch, targetProf, {}, nullptr,
@@ -722,6 +727,16 @@ SingleConvertOutcome convertOneStyle(
         parsed.warnings, parsed.xg_sysex.malformed_count, {});
     const std::string unresolvedMd = formatUnresolvedSoundsMd(prelim);
 
+    auto ledgerToWrite = mapped.report.fidelity_ledger;
+    ledgerToWrite.style_name = baseStyleName;
+    if (p5GateDecision.has_value() && p5GateDecision->accepted && p5Reorch.has_value()) {
+        ledgerToWrite.conversion_mode =
+            (p5Reorch->effective_mode == intelligence::ArrangementMode::ModeC_CreativeEnhancement)
+                ? "enhance"
+                : "adapt";
+    }
+    const std::string fidelityLedgerJson = quality::formatFidelityLedgerJson(ledgerToWrite);
+
     if (outBundleDir.has_value()) {
         std::error_code ec;
         if (fs::exists(*outBundleDir, ec) && !fs::is_directory(*outBundleDir, ec)) {
@@ -796,6 +811,14 @@ SingleConvertOutcome convertOneStyle(
             return outcome;
         }
         recordTextArtifact("unresolved_sounds", "unresolved_sounds.md", unresolvedMd);
+
+        if (!writeText(*outBundleDir / "fidelity_ledger.json", fidelityLedgerJson)) {
+            outcome.exit_code = 1;
+            outcome.manifest.ok = false;
+            outcome.manifest.error = "cannot write bundle fidelity_ledger.json";
+            return outcome;
+        }
+        recordTextArtifact("fidelity_ledger", "fidelity_ledger.json", fidelityLedgerJson);
 
         if (enhancedResult.has_value()) {
             const std::string enhJson = quality::formatEnhancementAuditJson(*enhancedResult);
@@ -895,6 +918,12 @@ SingleConvertOutcome convertOneStyle(
         outcome.exit_code = 1;
         outcome.manifest.ok = false;
         outcome.manifest.error = "cannot write unresolved report";
+        return outcome;
+    }
+    if (fidelityLedgerPath.has_value() && !writeText(*fidelityLedgerPath, fidelityLedgerJson)) {
+        outcome.exit_code = 1;
+        outcome.manifest.ok = false;
+        outcome.manifest.error = "cannot write fidelity ledger";
         return outcome;
     }
 
@@ -1016,13 +1045,14 @@ SingleConvertOutcome convertOneStyle(
 int main(int argc, char** argv) {
     std::string input, output, target, soundMap, reportPath, templatePath, dumpSoundMapPath,
         styleEditSheetPath, targetKstPath, compareA, compareB;
-    std::string outBundleDir, batchDir, outDir, manifestPath, unresolvedReportPath;
+    std::string outBundleDir, batchDir, outDir, manifestPath, unresolvedReportPath, fidelityLedgerPath;
     std::string enhanceMode = "off";
     std::string analyzeQualityArg, listeningRecordPath, validationBundleDir;
     std::string p5ModeArg, p5TargetArg, p5ReportDirArg, p5LockTracksArg;
     bool hasValidationBundle = false;
     MapOptions opt;
     bool rawModeRequested = false;
+    bool referenceModeRequested = false;
     bool explicitAutoSoundMap = false;
     bool explicitNoAutoSoundMap = false;
     bool preferTargetUserSounds = false;
@@ -1108,6 +1138,7 @@ int main(int argc, char** argv) {
         else if (a == "--out-dir") outDir = v;
         else if (a == "--manifest") manifestPath = v;
         else if (a == "--unresolved-report") unresolvedReportPath = v;
+        else if (a == "--fidelity-ledger") fidelityLedgerPath = v;
         else if (a == "--compare") compareA = v;
         else if (a == "--with") compareB = v;
         else if (a == "--enhance") {
@@ -1131,10 +1162,16 @@ int main(int argc, char** argv) {
         } else if (a == "--validation-bundle") {
             hasValidationBundle = true;
             validationBundleDir = v;
-        } else if (a == "--p5-mode") {
-            if (v == "faithful" || v == "adapt" || v == "enhance") p5ModeArg = v;
-            else {
-                std::cerr << "invalid flags: --p5-mode must be 'faithful', 'adapt', or 'enhance' (got '" << v << "')\n";
+        } else if (a == "--p5-mode" || a == "--mode") {
+            if (v == "reference") {
+                referenceModeRequested = true;
+                p5ModeArg = "reference";
+            } else if (v == "faithful" || v == "adapt" || v == "enhance") {
+                p5ModeArg = v;
+            } else if (v == "intelligent") {
+                p5ModeArg = "adapt";
+            } else {
+                std::cerr << "invalid flags: " << a << " must be 'reference', 'faithful', 'adapt'/'intelligent', or 'enhance' (got '" << v << "')\n";
                 return 1;
             }
         } else if (a == "--p5-target") {
@@ -1253,7 +1290,8 @@ int main(int argc, char** argv) {
     Phase5CliConfig p5Config{};
     if (anyP5Flag) {
         p5Config.enabled = true;
-        if (p5ModeArg == "adapt") p5Config.mode = intelligence::ArrangementMode::ModeB_IntelligentAdaptation;
+        if (p5ModeArg == "reference") p5Config.mode = intelligence::ArrangementMode::Mode0_Reference;
+        else if (p5ModeArg == "adapt") p5Config.mode = intelligence::ArrangementMode::ModeB_IntelligentAdaptation;
         else if (p5ModeArg == "enhance") p5Config.mode = intelligence::ArrangementMode::ModeC_CreativeEnhancement;
         else p5Config.mode = intelligence::ArrangementMode::ModeA_Faithful;
         if (!p5TargetArg.empty()) {
@@ -1371,6 +1409,13 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (referenceModeRequested) {
+        MapOptions refOpt = MapOptions::reference();
+        refOpt.ppqn = opt.ppqn;
+        refOpt.break_policy = opt.break_policy;
+        opt = refOpt;
+    }
+
     if (explicitAutoSoundMap) opt.enable_sound_matching = true;
     if (explicitNoAutoSoundMap) opt.enable_sound_matching = false;
     opt.prefer_target_user_sounds = preferTargetUserSounds;
@@ -1400,7 +1445,7 @@ int main(int argc, char** argv) {
     }
 
     ConversionOptionsRecord optRecord{};
-    optRecord.mode = rawModeRequested ? "raw" : "quality";
+    optRecord.mode = referenceModeRequested ? "reference" : (rawModeRequested ? "raw" : "quality");
     optRecord.ppqn = opt.ppqn;
     optRecord.break_policy = (opt.break_policy == BreakPolicy::Yamaha1BarCap) ? "cap" : "withhold";
     optRecord.auto_sound_map = opt.enable_sound_matching;
@@ -1721,7 +1766,8 @@ int main(int argc, char** argv) {
             false,
             enhanceRecommended,
             needValidationCapture,
-            p5Config.enabled ? &p5Config : nullptr);
+            p5Config.enabled ? &p5Config : nullptr,
+            fidelityLedgerPath.empty() ? std::nullopt : std::optional<fs::path>(fidelityLedgerPath));
         if (res.exit_code != 0) return res.exit_code;
 
         if (!analyzeQualityArg.empty() && res.has_validation_data) {
@@ -1919,9 +1965,9 @@ int main(int argc, char** argv) {
         }
 
         for (const auto& tr : res.manifest.track_resolutions) {
-            if (tr.status == "USER_OVERRIDE" || tr.status == "EXACT" || tr.status == "APPROX") {
+            if (quality::isResolvedMatchStatus(tr.status)) {
                 ++item.resolved_tracks;
-            } else if (tr.status == "UNSUPPORTED") {
+            } else if (tr.status == "UNSUPPORTED" || tr.status == "UNSUPPORTED_ARTICULATION") {
                 ++item.unsupported_tracks;
             } else {
                 ++item.unresolved_tracks;

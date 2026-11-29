@@ -573,7 +573,7 @@ inline QualityIntelligenceReport evaluateQualityIntelligence(
     } else {
         for (const auto& row : report.tracks) {
             if (row.korg_ch == 0xFF) continue;
-            if (row.match_status == "USER_OVERRIDE" || row.match_status == "EXACT" || row.match_status == "APPROX") {
+            if (exporters::korg::quality::isResolvedMatchStatus(row.match_status)) {
                 ++resolved_cnt;
                 mean_ctx_conf += static_cast<double>(row.match_score) / 100.0;
             } else {
@@ -628,8 +628,7 @@ inline QualityIntelligenceReport evaluateQualityIntelligence(
             if (row.korg_ch == exporters::korg::kDrumCh ||
                 row.korg_ch == exporters::korg::kBassCh ||
                 row.korg_ch == exporters::korg::kAcc1Ch) {
-                if (row.match_status != "USER_OVERRIDE" && row.match_status != "EXACT" &&
-                    row.match_status != "APPROX") {
+                if (!exporters::korg::quality::isResolvedMatchStatus(row.match_status)) {
                     critical_unres = true;
                     break;
                 }

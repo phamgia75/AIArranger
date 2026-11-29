@@ -45,6 +45,7 @@ enum class ArrangementMode : uint8_t {
     ModeA_Faithful              = 0, // IMMUTABLE DEFAULT: 0 mutations, bit-exact identity
     ModeB_IntelligentAdaptation = 1, // OPT-IN: target-aware bounded adaptation
     ModeC_CreativeEnhancement   = 2, // OPT-IN: bounded musical refinement + optional AI hook
+    Mode0_Reference             = 3, // Phase 7 P7-M2: strict faithful lossless-first reference mode
 };
 
 using ConversionMode = ArrangementMode;
@@ -54,6 +55,7 @@ inline constexpr const char* arrangementModeName(ArrangementMode mode) noexcept 
         case ArrangementMode::ModeA_Faithful:              return "ModeA_Faithful";
         case ArrangementMode::ModeB_IntelligentAdaptation: return "ModeB_IntelligentAdaptation";
         case ArrangementMode::ModeC_CreativeEnhancement:   return "ModeC_CreativeEnhancement";
+        case ArrangementMode::Mode0_Reference:             return "Mode0_Reference";
     }
     return "ModeA_Faithful";
 }
@@ -921,8 +923,8 @@ inline ReorchestrateResult reorchestrateForTarget(
     res.bass_piano_collisions_before =
         countBassPianoLowCollisionsInStyle(faithful_style, &faithful_report, &semantics);
 
-    // ── Mode A (Faithful): IMMUTABLE DEFAULT, bit-exact 0-mutation identity ──
-    if (opt.mode == ArrangementMode::ModeA_Faithful) {
+    // ── Mode 0 (Reference) & Mode A (Faithful): bit-exact 0-mutation identity ──
+    if (opt.mode == ArrangementMode::ModeA_Faithful || opt.mode == ArrangementMode::Mode0_Reference) {
         res.style = faithful_style;
         res.ntt_audit = auditStyleNttConformance(res.style, target_profile, &faithful_style);
         res.bass_piano_collisions_after = res.bass_piano_collisions_before;

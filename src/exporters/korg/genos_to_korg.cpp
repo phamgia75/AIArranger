@@ -1,6 +1,8 @@
 #include "exporters/korg/genos_to_korg.h"
+#include "exporters/korg/casm_track_allocator.h"
 #include "exporters/korg/cv_splitter.h"
 #include "exporters/korg/groove_normalizer.h"
+#include "exporters/korg/megavoice_translator.h"
 #include "exporters/korg/mix_normalizer.h"
 #include "exporters/korg/pa5x_sound_matcher.h"
 #include "exporters/korg/timbre_profiler.h"
@@ -78,26 +80,44 @@ std::string lower(std::string s) {
     return s;
 }
 
-// Instrument family for the sound report. Drum tracks by Korg target; other
-// parts by an instrument keyword in the Genos part name, then by role. Part
-// names like "Chord1" carry no instrument: those stay "Unidentified" (the
-// Yamaha voice number is not a family source; its banks are not GM).
+// Unified instrument family display string delegating to yamaha_voice_catalog.h
+// (eliminates duplicated keyword table & recognizes StGt, NyGt, DsGt, 60sCl, etc.,
+// while preserving canonical short display names for TrackRow::family).
 std::string familyOf(const std::string& name, uasf::TrackRole role, uint8_t korgCh) {
-    const std::string n = lower(name);
-    auto has = [&](std::initializer_list<const char*> ks) {
-        for (const char* k : ks) if (n.find(k) != std::string::npos) return true;
-        return false;
-    };
     if (korgCh == kDrumCh) return "Drum Kit";
     if (korgCh == kPercCh) return "Percussion";
-    if (has({"piano", "pno", "e.p", "ep "})) return "Piano/EP";
-    if (has({"organ", "org"})) return "Organ";
-    if (has({"guitar", "gtr", "gt.", "gt "})) return "Guitar";
-    if (has({"str"})) return "Strings";
-    if (has({"brass", "tbn", "trb", "tp", "trp", "trumpet", "trombone", "horn", "sax"})) return "Brass";
-    if (has({"synth", "syn", "lead"})) return "Synth";
-    if (has({"pad"}) || role == uasf::TrackRole::Pad) return "Pad";
-    if (has({"bass"}) || role == uasf::TrackRole::Bass) return "Bass";
+    const auto lex = quality::classifyYamahaTrackName(name, role, korgCh);
+    if (lex.confidence > 0 && lex.sub.family != quality::TimbreFamily::Unknown) {
+        switch (lex.sub.family) {
+            case quality::TimbreFamily::Piano:
+            case quality::TimbreFamily::ElectricPiano:
+                return "Piano/EP";
+            case quality::TimbreFamily::Organ:
+                return "Organ";
+            case quality::TimbreFamily::AcousticGuitar:
+            case quality::TimbreFamily::ElectricGuitar:
+                return "Guitar";
+            case quality::TimbreFamily::AcousticBass:
+            case quality::TimbreFamily::ElectricBass:
+            case quality::TimbreFamily::SynthBass:
+                return "Bass";
+            case quality::TimbreFamily::Strings:
+                return "Strings";
+            case quality::TimbreFamily::Brass:
+            case quality::TimbreFamily::SaxReed:
+            case quality::TimbreFamily::FlutePipe:
+                return "Brass";
+            case quality::TimbreFamily::SynthPad:
+            case quality::TimbreFamily::ChoirPad:
+                return "Pad";
+            case quality::TimbreFamily::SynthLead:
+                return "Synth";
+            default:
+                return quality::timbreFamilyName(lex.sub.family);
+        }
+    }
+    if (role == uasf::TrackRole::Pad)  return "Pad";
+    if (role == uasf::TrackRole::Bass) return "Bass";
     return "Unidentified";
 }
 
@@ -124,12 +144,102 @@ struct VoiceSelect {
 };
 
 uint8_t resolveRoutedChannel(const uasf::TrackDefinition& tr, const MapOptions& opt) noexcept {
+    // Respect explicit user mute via opt.route[src] == 0xFF.
     auto rit = opt.route.find(tr.midi_channel);
-    if (rit != opt.route.end()) return rit->second;
+    if (rit != opt.route.end() && rit->second == 0xFFu) return 0xFFu;
+    // Phase 7 (P7-M4): Per-section CASM dest_channel takes precedence over flat opt.route.
+    // (StyleEditor::setPart keeps tr.articulation.dest_channel synchronized with opt.route.)
     if (tr.articulation.has_casm_meta && tr.articulation.dest_channel <= 15) {
         return tr.articulation.dest_channel;
     }
+    if (rit != opt.route.end()) return rit->second;
     return tr.midi_channel;
+}
+
+bool isMelodicIntroOrEnding(SectionType st) noexcept {
+    return st == SectionType::Intro1 || st == SectionType::Intro2 || st == SectionType::Intro3 ||
+           st == SectionType::Ending1 || st == SectionType::Ending2 || st == SectionType::Ending3;
+}
+
+// Same-tick CC7/CC11 conflict deduplication (last-wins per (tick, channel, cc))
+// and cross-section CC11=0 fade-out leakage prevention.
+void applyStructuralCcHygiene(Element& el,
+                              std::array<uint8_t, 16>& crossSectionLastCc11,
+                              Report& rep) {
+    // 1. Deduplicate same-tick CC7 / CC11 on the same channel (keep last value in stream order).
+    std::vector<bool> keep(el.events.size(), true);
+    std::map<std::tuple<uint32_t, uint8_t, uint8_t>, size_t> lastCcIdx;
+    for (size_t i = 0; i < el.events.size(); ++i) {
+        const auto& ev = el.events[i];
+        if ((ev.status & 0xF0u) == 0xB0u && (ev.d1 == 7u || ev.d1 == 11u)) {
+            const uint8_t ch = ev.status & 0x0Fu;
+            auto key = std::make_tuple(ev.tick, ch, ev.d1);
+            auto [it, inserted] = lastCcIdx.emplace(key, i);
+            if (!inserted) {
+                keep[it->second] = false;
+                it->second = i;
+                ++rep.same_tick_cc_conflicts_resolved;
+            }
+        }
+    }
+    if (rep.same_tick_cc_conflicts_resolved > 0) {
+        std::vector<Event> deduped;
+        deduped.reserve(el.events.size());
+        for (size_t i = 0; i < el.events.size(); ++i) {
+            if (keep[i]) deduped.push_back(el.events[i]);
+        }
+        el.events.swap(deduped);
+    }
+
+    // 2. Section-boundary CC11 safety init: if a channel plays notes in this element and has
+    //    no CC11 at or before its first NoteOn while a prior section left CC11 < 32 (e.g. fade-out to 0),
+    //    insert tick-0 CC11=127 so this element is never silenced by cross-section CC11=0 leakage!
+    std::array<bool, 16> hasNote{};
+    std::array<uint32_t, 16> firstNoteTick{};
+    firstNoteTick.fill(UINT32_MAX);
+    std::array<bool, 16> hasCc11BeforeNote{};
+    for (const auto& ev : el.events) {
+        const uint8_t hi = ev.status & 0xF0u;
+        const uint8_t ch = ev.status & 0x0Fu;
+        if (hi == 0x90u && ev.d2 > 0u) {
+            if (!hasNote[ch]) {
+                hasNote[ch] = true;
+                firstNoteTick[ch] = ev.tick;
+            }
+        } else if (hi == 0xB0u && ev.d1 == 11u) {
+            if (!hasNote[ch] || ev.tick <= firstNoteTick[ch]) {
+                hasCc11BeforeNote[ch] = true;
+            }
+        }
+    }
+
+    std::vector<Event> cc11Inits;
+    for (uint8_t ch = 0; ch < 16u; ++ch) {
+        if (hasNote[ch] && !hasCc11BeforeNote[ch] && crossSectionLastCc11[ch] < 32u) {
+            cc11Inits.push_back(Event{0u, static_cast<uint8_t>(0xB0u | ch), 11u, 127u});
+            ++rep.section_boundary_cc11_inits;
+            rep.fidelity_ledger.addSynthesizedEvents(1, "section_boundary_cc11_init", false);
+            crossSectionLastCc11[ch] = 127u;
+        }
+    }
+    if (!cc11Inits.empty()) {
+        size_t pos = 0;
+        while (pos < el.events.size() && el.events[pos].tick == 0u) {
+            const uint8_t hi = el.events[pos].status & 0xF0u;
+            const bool isVoiceSel = (hi == 0xC0u) || (hi == 0xB0u && (el.events[pos].d1 == 0u || el.events[pos].d1 == 32u));
+            if (!isVoiceSel) break;
+            ++pos;
+        }
+        el.events.insert(el.events.begin() + static_cast<std::ptrdiff_t>(pos),
+                         cc11Inits.begin(), cc11Inits.end());
+    }
+
+    // Update cross-section trailing CC11 state for every channel active in this element.
+    for (const auto& ev : el.events) {
+        if ((ev.status & 0xF0u) == 0xB0u && ev.d1 == 11u) {
+            crossSectionLastCc11[ev.status & 0x0Fu] = ev.d2;
+        }
+    }
 }
 
 quality::CasmTrackView buildCasmTrackView(const uasf::TrackDefinition& tr, uint8_t routedCh) noexcept {
@@ -249,9 +359,26 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
     const bool grooveEnabled = opt.enable_mix_groove_normalization && opt.enable_groove_normalization;
     const bool mixEnabled = opt.enable_mix_groove_normalization && opt.enable_mix_normalization;
 
-    // Pre-scan initial Yamaha Bank/PC per source channel so sections after SInt/Intro
-    // still know their active Yamaha voice (MegaVoice 63/120, 63/60, S.Art 8/64..127,
-    // Revo! 62/100, XG Brush/Latin kits, etc.).
+    if (!opt.soundmap_style_name.empty()) {
+        rep.fidelity_ledger.style_name = opt.soundmap_style_name;
+    } else {
+        // Strip any local filesystem directory prefix (e.g. "Imported from /abs/path/foo.sty" -> "foo.sty")
+        std::string sn = style.name;
+        const size_t slash = sn.find_last_of("/\\");
+        if (slash != std::string::npos && slash + 1 < sn.size()) {
+            sn = sn.substr(slash + 1);
+        }
+        rep.fidelity_ledger.style_name = std::move(sn);
+    }
+    rep.fidelity_ledger.conversion_mode = opt.reference_mode
+                                              ? "reference"
+                                              : ((!opt.enable_cv_split && !opt.enable_drum_remap &&
+                                                  !opt.enable_source_chord_normalization && !opt.enable_sound_matching)
+                                                     ? "raw"
+                                                     : "faithful");
+
+    // Pre-scan initial Yamaha Bank/PC per source channel (with XG SysEx part fallback)
+    // so sections after SInt/Intro still know their active Yamaha voice.
     std::map<uint8_t, VoiceSelect> activeVoice;
     for (const auto& sec : style.sections) {
         for (const auto& tr : sec.tracks) {
@@ -260,6 +387,14 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 if (e.type == MidiEventType::ControlChange && e.data1 == 0 && vs.msb < 0) vs.msb = e.data2;
                 else if (e.type == MidiEventType::ControlChange && e.data1 == 32 && vs.lsb < 0) vs.lsb = e.data2;
                 else if (e.type == MidiEventType::ProgramChange && vs.pc < 0) vs.pc = e.data1;
+            }
+            if (vs.pc < 0) {
+                if (const auto xgit = style.xg_sysex.parts.find(tr.midi_channel);
+                    xgit != style.xg_sysex.parts.end()) {
+                    if (vs.msb < 0 && xgit->second.bank_msb.has_value()) vs.msb = static_cast<int>(*xgit->second.bank_msb);
+                    if (vs.lsb < 0 && xgit->second.bank_lsb.has_value()) vs.lsb = static_cast<int>(*xgit->second.bank_lsb);
+                    if (xgit->second.program.has_value()) vs.pc = static_cast<int>(*xgit->second.program);
+                }
             }
         }
     }
@@ -298,7 +433,78 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
         return korgChannelFor(routed);
     };
 
-    // ── Stage 5 (Q4-Wire): Timbre Profiler -> Pa5X Sound Matcher (post-swap aware, fail-closed) ──
+    // ── Phase 7 (P7-M4) Section-Aware CASM Track Allocator & Merge-Compatibility Validator ──
+    // Runs before Stage 5 so reallocated channels (e.g., active Yamaha dest < 8 tracks like SubLead)
+    // and section-disjoint multiplexed channels receive accurate Korg slots and Stage 5 sound matches!
+    quality::StyleAllocationPlan allocPlan;
+    if (opt.enable_casm_track_allocator) {
+        std::vector<quality::TrackTimbreProfile> preProfiles;
+        {
+            // Quick timbre pre-profile for family-aware merge compatibility checking.
+            const auto baseProfs = quality::profileStyleTracks(style, opt.route);
+            preProfiles = baseProfs;
+            for (auto& p : preProfiles) {
+                if (rep.rhythm_tracks_swapped) {
+                    if (p.korg_ch == kPercCh) p.korg_ch = kDrumCh;
+                    else if (p.korg_ch == kDrumCh) p.korg_ch = kPercCh;
+                }
+            }
+        }
+        quality::TrackAllocationOptions allocOpt{};
+        allocOpt.reference_mode = opt.reference_mode;
+        allocOpt.suppress_dedicated_fx = !opt.reference_mode;
+        allocOpt.flat_route_fallback = opt.route;
+        allocPlan = quality::planStyleTrackAllocation(style, preProfiles, allocOpt);
+
+        // Apply style-wide Rhythm1/2 swap consistently to allocator outputs.
+        if (rep.rhythm_tracks_swapped) {
+            auto swapSlot = [](uint8_t& kch) noexcept {
+                if (kch == kPercCh) kch = kDrumCh;
+                else if (kch == kDrumCh) kch = kPercCh;
+            };
+            for (auto& a : allocPlan.assignments) swapSlot(a.korg_ch);
+            for (auto& [key, a] : allocPlan.by_section_idx_and_src) swapSlot(a.korg_ch);
+            for (auto& mr : allocPlan.merge_reports) swapSlot(mr.target_korg_ch);
+        }
+
+        rep.tracks_reallocated_free_slot = allocPlan.reallocated_free_slot;
+        rep.tracks_section_multiplexed = allocPlan.section_multiplexed;
+        rep.incompatible_merges_prevented = allocPlan.incompatible_merges_prevented;
+        rep.dedicated_fx_tracks_suppressed = allocPlan.suppressed_fx_tracks;
+        rep.allocation_compromises = allocPlan.compromises;
+        rep.fidelity_ledger.compromises = allocPlan.compromises;
+
+        for (const auto& mr : allocPlan.merge_reports) {
+            quality::MergeLedgerRecord mlr{};
+            mlr.src_ch_a = mr.src_ch_a;
+            mlr.src_ch_b = mr.src_ch_b;
+            mlr.target_korg_ch = mr.target_korg_ch;
+            mlr.verdict = mr.verdict;
+            mlr.compromise_flagged = mr.compromise_required;
+            mlr.reason = mr.reason;
+            rep.fidelity_ledger.merges.push_back(std::move(mlr));
+        }
+        for (const auto& comp : allocPlan.compromises) {
+            addUniqueDiag(rep.quality_diagnostics, comp.code);
+            rep.warnings.push_back(comp.code + ": ch " + std::to_string(comp.src_ch + 1) +
+                                   " '" + comp.track_name + "' (" + comp.reason + ")");
+        }
+    }
+
+    auto resolveAllocatedTrack = [&](size_t secIdx, const uasf::TrackDefinition& tr,
+                                     quality::AllocationOutcome* outOutcome = nullptr) noexcept -> uint8_t {
+        if (opt.enable_casm_track_allocator) {
+            if (const auto it = allocPlan.by_section_idx_and_src.find({secIdx, tr.midi_channel});
+                it != allocPlan.by_section_idx_and_src.end()) {
+                if (outOutcome) *outOutcome = it->second.outcome;
+                return it->second.korg_ch;
+            }
+        }
+        if (outOutcome) *outOutcome = quality::AllocationOutcome::DirectCanonicalSlot;
+        return resolveKorgCh(resolveRoutedChannel(tr, opt));
+    };
+
+    // ── Stage 5 (Q4-Wire): Timbre Profiler -> Pa5X Sound Matcher (post-swap & post-allocator aware, fail-closed) ──
     // Runs whenever sound matching is enabled OR when caller requests `capture_soundmap_dump`
     // (single source of truth so `--dump-soundmap` can NEVER diverge from SMF Bank/PC emission!).
     std::map<uint8_t, SoundRef> effectiveSounds = opt.sounds;
@@ -329,7 +535,8 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
         const uint32_t tempoMpqn = r.style.mpqn ? r.style.mpqn : 500000u;
         std::map<uint8_t, ProfileAccum> bySrc;
         std::set<SectionType> seenProfiledSectionTypes;
-        for (const auto& sec : style.sections) {
+        for (size_t secIdx = 0; secIdx < style.sections.size(); ++secIdx) {
+            const auto& sec = style.sections[secIdx];
             const bool sectionExportable = (korgMarkerFor(sec.type, opt.break_policy) != nullptr && sec.bars > 0);
             // Match the exporter's first-wins duplicate-section-type rule (P2-1):
             // never let a dropped duplicate SectionType overwrite an already-recorded element voice or pollute profiles.
@@ -347,8 +554,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
 
             for (const auto& tr : sec.tracks) {
                 const uint8_t srcCh = tr.midi_channel;
-                const uint8_t routed = resolveRoutedChannel(tr, opt);
-                const uint8_t kch = resolveKorgCh(routed);
+                const uint8_t kch = resolveAllocatedTrack(secIdx, tr);
                 const uasf::TrackRole effRole = (kch == kDrumCh) ? uasf::TrackRole::Drum
                                               : (kch == kPercCh) ? uasf::TrackRole::Percussion
                                                                  : tr.role;
@@ -362,12 +568,20 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                     acc.role = effRole;
                     acc.ppqn = secPpqn;
                     acc.bar_ticks = barTicks64;
-                } else if (acc.name.empty() && !tr.name.empty()) {
-                    acc.name = tr.name;
+                } else {
+                    if (acc.korg_ch == 0xFF && kch != 0xFF) acc.korg_ch = kch;
+                    if (acc.name.empty() && !tr.name.empty()) acc.name = tr.name;
                 }
 
-                const auto voice = quality::extractSectionYamahaVoice(tr.events);
-                const auto [vMsb, vLsb, vPc] = voice;
+                auto [vMsb, vLsb, vPc] = quality::extractSectionYamahaVoice(tr.events);
+                if (vPc < 0) {
+                    if (const auto xgit = style.xg_sysex.parts.find(srcCh); xgit != style.xg_sysex.parts.end()) {
+                        if (vMsb < 0 && xgit->second.bank_msb.has_value()) vMsb = static_cast<int>(*xgit->second.bank_msb);
+                        if (vLsb < 0 && xgit->second.bank_lsb.has_value()) vLsb = static_cast<int>(*xgit->second.bank_lsb);
+                        if (xgit->second.program.has_value()) vPc = static_cast<int>(*xgit->second.program);
+                    }
+                }
+                const auto voice = std::make_tuple(vMsb, vLsb, vPc);
                 if (vMsb >= 0 || vLsb >= 0 || vPc >= 0) {
                     if (sectionExportable) {
                         // First-wins per (srcCh, SectionType): never silently clobber an already-recorded element voice.
@@ -525,27 +739,53 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
     std::set<SectionType> exportedSectionTypes;
     std::map<uint8_t, quality::Pa5xTrackEditAdvice> adviceByKch;
     std::vector<std::pair<std::string, quality::Pa5xTrackEditAdvice>> rawElementAdvice;
+    std::array<uint8_t, 16> crossSectionLastCc11{};
+    crossSectionLastCc11.fill(127u);
 
-    for (const auto& sec : style.sections) {
+    auto countTrackSourceEvents = [](const uasf::TrackDefinition& tr, uint64_t& noteOns, uint64_t& otherEvs) noexcept {
+        noteOns = 0;
+        otherEvs = 0;
+        for (const auto& e : tr.events) {
+            if (e.type == MidiEventType::NoteOn && e.data2 > 0) ++noteOns;
+            else if (e.type == MidiEventType::NoteOff || (e.type == MidiEventType::NoteOn && e.data2 == 0)) continue;
+            else ++otherEvs;
+        }
+    };
+
+    for (size_t secIdx = 0; secIdx < style.sections.size(); ++secIdx) {
+        const auto& sec = style.sections[secIdx];
         SectionRow row{sec.name, "", sec.bars, ""};
         const char* baseMarker = korgMarkerFor(sec.type, opt.break_policy);
         size_t secEvents = 0;
-        for (const auto& t : sec.tracks) secEvents += t.events.size();
+        uint64_t secNoteOns = 0, secOtherEvs = 0;
+        for (const auto& t : sec.tracks) {
+            secEvents += t.events.size();
+            uint64_t tn = 0, to = 0;
+            countTrackSourceEvents(t, tn, to);
+            secNoteOns += tn;
+            secOtherEvs += to;
+        }
         if (!baseMarker) {
             row.note = "Break not exported: marker form unconfirmed on Pa5X, Genos break import open (#26)";
             rep.dropped[kDropSection] += static_cast<uint32_t>(secEvents);
+            rep.fidelity_ledger.addSuppressedEvents(secNoteOns, "section_not_exported", true);
+            rep.fidelity_ledger.addSuppressedEvents(secOtherEvs, "section_not_exported", false);
             rep.sections.push_back(row);
             continue;
         }
         if (sec.bars == 0) {
             row.note = "zero-length section";
             rep.dropped[kDropSection] += static_cast<uint32_t>(secEvents);
+            rep.fidelity_ledger.addSuppressedEvents(secNoteOns, "section_zero_bars", true);
+            rep.fidelity_ledger.addSuppressedEvents(secOtherEvs, "section_zero_bars", false);
             rep.sections.push_back(row);
             continue;
         }
         if (!exportedSectionTypes.insert(sec.type).second) {
             row.note = "duplicate section type";
             rep.dropped[kDropSection] += static_cast<uint32_t>(secEvents);
+            rep.fidelity_ledger.addSuppressedEvents(secNoteOns, "duplicate_section_type", true);
+            rep.fidelity_ledger.addSuppressedEvents(secOtherEvs, "duplicate_section_type", false);
             rep.sections.push_back(row);
             continue;
         }
@@ -581,20 +821,32 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             const uasf::TrackDefinition* track = nullptr;
             uint8_t srcCh = 0;
             uint8_t kch = 0xFF;
+            quality::AllocationOutcome allocOutcome = quality::AllocationOutcome::DirectCanonicalSlot;
             quality::CasmTrackView casm;
             std::vector<quality::NoteSpan> notes;
             std::vector<Event> nonNoteEvents;
+            uint64_t notes_preserved_pre_stage4 = 0;
+            uint64_t notes_adapted_pre_stage4 = 0;
+            uint64_t notes_merged_pre_stage4 = 0;
+            uint64_t notes_suppressed_pre_stage4 = 0;
         };
 
         std::vector<PreparedTrack> prepared;
         prepared.reserve(sec.tracks.size());
+
+        quality::SectionFidelitySummary secFidelity{};
+        secFidelity.section = sec.type;
+        secFidelity.section_name = sec.name;
+        secFidelity.melodic_protection_applied =
+            opt.reference_mode || isMelodicIntroOrEnding(sec.type);
 
         // Extract per-track NoteSpan + CC streams and run Stages 2 & 3 ONCE per source track
         // (strictly before CV splitting/cloning so no track is ever double-remapped or double-sanitized).
         for (const auto& tr : sec.tracks) {
             const uint8_t srcCh = tr.midi_channel;
             const uint8_t routed = resolveRoutedChannel(tr, opt);
-            const uint8_t kch = resolveKorgCh(routed);
+            quality::AllocationOutcome allocOutcome = quality::AllocationOutcome::DirectCanonicalSlot;
+            const uint8_t kch = resolveAllocatedTrack(secIdx, tr, &allocOutcome);
 
             auto [rowIt, fresh] = rows.try_emplace(srcCh);
             TrackRow& tr_row = rowIt->second;
@@ -606,10 +858,30 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 tr_row.ntr = tr.articulation.ntr;
                 tr_row.ntt = tr.articulation.ntt;
                 tr_row.family = familyOf(tr.name, tr.role, kch);
+            } else if (tr_row.korg_ch == 0xFF && kch != 0xFF) {
+                tr_row.korg_ch = kch;
+                if (tr_row.family == "Unidentified") {
+                    tr_row.family = familyOf(tr.name, tr.role, kch);
+                }
             }
 
             if (kch == 0xFF) {
-                rep.dropped[kDropChannel] += static_cast<uint32_t>(tr.events.size());
+                uint64_t tn = 0, to = 0;
+                countTrackSourceEvents(tr, tn, to);
+                const std::string dropReason =
+                    (allocOutcome == quality::AllocationOutcome::SuppressedFxTrigger)
+                        ? "megavoice_dedicated_fx_track"
+                        : "channel_capacity_overflow";
+                if (allocOutcome == quality::AllocationOutcome::SuppressedFxTrigger) {
+                    rep.megavoice_fx_notes_stripped += static_cast<uint32_t>(tn);
+                    addUniqueDiag(rep.quality_diagnostics, "STYLE_QUAL_MEGAVOICE_FX_TRACK_SUPPRESSED");
+                } else {
+                    rep.dropped[kDropChannel] += static_cast<uint32_t>(tr.events.size());
+                }
+                rep.fidelity_ledger.addSuppressedEvents(tn, dropReason, true);
+                rep.fidelity_ledger.addSuppressedEvents(to, dropReason, false);
+                secFidelity.source_notes += tn;
+                secFidelity.notes_suppressed += tn;
                 continue;
             }
 
@@ -623,6 +895,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             pt.track = &tr;
             pt.srcCh = srcCh;
             pt.kch = kch;
+            pt.allocOutcome = allocOutcome;
             pt.casm = buildCasmTrackView(tr, routed);
 
             // Track section-local Bank/PC updates while preserving active style-wide voice.
@@ -637,8 +910,12 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 const bool isOff = e->type == MidiEventType::NoteOff ||
                                    (e->type == MidiEventType::NoteOn && e->data2 == 0);
                 if (isOn) {
+                    ++secFidelity.source_notes;
                     if (breakTruncated && t >= len) {
                         ++rep.dropped[kDropBreakTail];
+                        rep.fidelity_ledger.addSuppressedEvents(1, "break_1bar_cap", true);
+                        ++secFidelity.notes_suppressed;
+                        ++pt.notes_suppressed_pre_stage4;
                         continue;
                     }
                     open[e->data1].push_back(rawNotes.size());
@@ -670,9 +947,17 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                         activeVoice[srcCh].lsb = e->data2;
                     }
                     ++rep.dropped[kDropVoiceSelect];
+                    rep.fidelity_ledger.addVoiceRemappedEvents(1);
                 } else if (t >= len) {
                     ++rep.dropped[breakTruncated ? kDropBreakTail : kDropPastEnd];
+                    rep.fidelity_ledger.addSuppressedEvents(1, breakTruncated ? "break_1bar_cap" : "event_past_section_end", false);
                 } else {
+                    if (srcCh == kch && t == e->tick) {
+                        rep.fidelity_ledger.addPreservedEvents(1, false);
+                    } else {
+                        rep.fidelity_ledger.addAdaptedEvents(
+                            1, (srcCh != kch) ? "channel_remap" : "ppqn_rescale", false);
+                    }
                     pt.nonNoteEvents.push_back({static_cast<uint32_t>(t),
                                                 static_cast<uint8_t>(static_cast<uint8_t>(e->type) | kch),
                                                 e->data1, e->data2});
@@ -689,8 +974,8 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                     if (n.pitch >= 96) ++tr_row.high_notes;
                 }
                 if (!drum && n.pitch <= kChordEventNoteMax) {
-                    // Preserve 0..11 spans briefly into Stage 3 so MegaVoice classifier S4 sees them;
-                    // Stage 3 strips all 0..11 unconditionally in every mode (including Preserve).
+                    // Preserve 0..11 spans briefly into Stage 3 so MegaVoice classifier sees them;
+                    // Stage 3 strips all 0..11 unconditionally in every mode (including Mode 0 Reference).
                     const uint32_t safeOn = (len >= 2) ? std::min<uint32_t>(n.on_tick, len - 2) : 0u;
                     n.on_tick = safeOn;
                     n.off_tick = safeOn + 1u;
@@ -699,11 +984,17 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 }
                 if (len < 2 || n.on_tick >= len) {
                     ++rep.dropped[kDropLastTick];
+                    rep.fidelity_ledger.addSuppressedEvents(1, "note_at_last_tick", true);
+                    ++secFidelity.notes_suppressed;
+                    ++pt.notes_suppressed_pre_stage4;
                     continue;
                 }
                 if (n.on_tick == len - 1) {
                     if (!grooveEnabled || n.off_tick <= n.on_tick) {
                         ++rep.dropped[kDropLastTick];
+                        rep.fidelity_ledger.addSuppressedEvents(1, "note_at_last_tick", true);
+                        ++secFidelity.notes_suppressed;
+                        ++pt.notes_suppressed_pre_stage4;
                         continue;
                     }
                     // Preserve genuine final-tick anticipation (orig_dur > 0) for Stage 6a groove_normalizer.
@@ -726,9 +1017,6 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 if (opt.enable_drum_remap) {
                     const uasf::TrackRole drumRole =
                         (kch == kPercCh) ? uasf::TrackRole::Percussion : uasf::TrackRole::Drum;
-                    // EXP12 stale-track-name fix: when a section switches to a distinct mid-style
-                    // drum kit voice, do not let the style-wide CASM track name (e.g. "SfxPerc")
-                    // override the section-local Bank/PC classification (matches Stage 5 behavior).
                     const auto initIt = initialVoice.find(srcCh);
                     const bool switchedVoice = (initIt != initialVoice.end()) &&
                         ((secVoice.msb >= 0 && initIt->second.msb >= 0 && secVoice.msb != initIt->second.msb) ||
@@ -740,9 +1028,6 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                         secVoice.msb, secVoice.lsb, secVoice.pc, drumCatName, drumRole);
                     const bool isRevo = (secVoice.msb == 62 && secVoice.lsb == 100);
                     quality::FactoryPa5xDrumKitKeyMap factoryKit(cat);
-                    // P1-2: Scope target_drum_key_map strictly to kDrumCh, and target_perc_key_map strictly to kPercCh.
-                    // When target_drum_key_maps (Track A read-only bridge) is provided, bind each channel independently
-                    // ONLY when that channel's own resolved sound points to a comparable target USERDK kit.
                     const quality::IDrumKitKeyMap* resolvedTargetKit = nullptr;
                     auto lookupBridgeKit = [&](uint8_t ch) -> const quality::IDrumKitKeyMap* {
                         if (!opt.target_drum_key_maps) return nullptr;
@@ -772,8 +1057,40 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                     rep.drum_notes_unsupported += dr.stats.notes_dropped;
                     for (const auto& code : dr.diagnostic_codes) addUniqueDiag(rep.quality_diagnostics, code);
                     pt.notes = dr.notes;
+
+                    // Account 100% of bounded drum notes in fidelity_ledger.
+                    const uint64_t drumDropped = dr.stats.notes_dropped;
+                    const uint64_t drumRemapped = dr.stats.remapped_notes;
+                    const uint64_t drumKept = (boundedNotes.size() >= drumDropped + drumRemapped)
+                                                  ? (boundedNotes.size() - drumDropped - drumRemapped)
+                                                  : 0ULL;
+                    if (drumDropped > 0) {
+                        rep.fidelity_ledger.addSuppressedEvents(drumDropped, "drum_unsupported_key", true);
+                        secFidelity.notes_suppressed += drumDropped;
+                    }
+                    if (drumRemapped > 0) {
+                        rep.fidelity_ledger.addAdaptedEvents(drumRemapped, "drum_key_remap", true);
+                        secFidelity.notes_adapted += drumRemapped;
+                    }
+                    if (drumKept > 0) {
+                        if (allocOutcome == quality::AllocationOutcome::MergedCompatible) {
+                            rep.fidelity_ledger.addMergedEvents(drumKept, true);
+                            secFidelity.notes_merged += drumKept;
+                        } else {
+                            rep.fidelity_ledger.addPreservedEvents(drumKept, true);
+                            secFidelity.notes_preserved += drumKept;
+                        }
+                    }
                 } else {
+                    const uint64_t drumAll = boundedNotes.size();
                     pt.notes = std::move(boundedNotes);
+                    if (allocOutcome == quality::AllocationOutcome::MergedCompatible) {
+                        rep.fidelity_ledger.addMergedEvents(drumAll, true);
+                        secFidelity.notes_merged += drumAll;
+                    } else {
+                        rep.fidelity_ledger.addPreservedEvents(drumAll, true);
+                        secFidelity.notes_preserved += drumAll;
+                    }
                 }
                 for (auto& n : pt.notes) {
                     if (!grooveEnabled && len >= 2) {
@@ -781,47 +1098,91 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                     }
                     if (n.pitch < 35 || n.pitch > 81) ++rep.non_gm_drum_notes[n.pitch];
                 }
+                secFidelity.output_notes += pt.notes.size();
             } else {
-                // ── Stage 3 (Q2 megavoice_sanitizer.h) — ONCE per source chord-driven track ──
-                quality::SanitizeOptions sopt;
-                sopt.mode = opt.megavoice_mode;
-                sopt.ppqn = dst;
-                sopt.tempo_mpqn = r.style.mpqn ? r.style.mpqn : 500000u;
-                sopt.drop_noise_zone = true;
-                sopt.emit_guitar_mode_hint = true;
+                // ── Stage 3 (Phase 7 P7-M3 megavoice_translator.h) — ONCE per source chord-driven track ──
+                quality::MegaVoiceTranslateOptions mvOpt{};
+                mvOpt.mode = (opt.megavoice_mode == quality::MegaVoiceMode::Preserve)
+                                 ? quality::MegaVoiceConversionMode::Mode0_Reference
+                                 : quality::MegaVoiceConversionMode::ModeA_Faithful;
+                mvOpt.ppqn = dst;
+                mvOpt.tempo_mpqn = r.style.mpqn ? r.style.mpqn : 500000u;
 
-                const auto sr = quality::sanitizeMegaVoiceTrack(
-                    boundedNotes, secVoice.msb, secVoice.lsb, secVoice.pc,
-                    tr.name, tr.role, pt.casm, sopt);
-                if (sr.stats.chord_range_stripped > 0) {
-                    rep.dropped[kDropChordRange] += sr.stats.chord_range_stripped;
-                    tr_row.chord_range_dropped += sr.stats.chord_range_stripped;
+                quality::TrackTimbreProfile secProf = quality::profileTrackTimbre(
+                    secVoice.msb, secVoice.lsb, secVoice.pc, tr.name, tr.role,
+                    boundedNotes, {}, srcCh, kch);
+                const auto mvRes = quality::translateMegaVoiceTrack(
+                    boundedNotes, sec.type, srcCh, secProf,
+                    tr.name, tr.role, pt.casm, mvOpt);
+
+                if (mvRes.chord_band_stripped > 0) {
+                    rep.dropped[kDropChordRange] += mvRes.chord_band_stripped;
+                    tr_row.chord_range_dropped += mvRes.chord_band_stripped;
                 }
-                const uint32_t fxStripped = sr.stats.fx_keys_stripped + sr.stats.noise_zone_stripped;
+                const uint32_t fxStripped = mvRes.fx_suppressed;
+                const uint32_t velReshaped = mvRes.vel_normalized + mvRes.articulations_remapped;
                 rep.megavoice_fx_notes_stripped += fxStripped;
-                rep.megavoice_vel_reshaped += sr.stats.vel_reshaped_notes;
+                rep.megavoice_vel_reshaped += velReshaped;
                 if (opt.megavoice_mode != quality::MegaVoiceMode::Preserve &&
-                    (fxStripped > 0 || sr.stats.vel_reshaped_notes > 0 ||
-                     sr.stats.guitar_voices_trimmed > 0 || sr.stats.guitar_span_folded > 0)) {
+                    (fxStripped > 0 || velReshaped > 0 ||
+                     mvRes.guitar_voices_trimmed > 0 || mvRes.guitar_span_folded > 0)) {
                     ++rep.megavoice_tracks_sanitized;
                 }
-                for (const auto& code : sr.diagnostic_codes) addUniqueDiag(rep.quality_diagnostics, code);
+                for (const auto& code : mvRes.diagnostic_codes) addUniqueDiag(rep.quality_diagnostics, code);
 
-                pt.notes.reserve(sr.notes.size());
-                for (auto n : sr.notes) {
-                    // Defensive chord-event-range guard for every chord-driven Korg track (!drum):
-                    // covers Drum/Percussion-role tracks routed onto Acc1..Acc5/Bass (where
-                    // sanitizeMegaVoiceTrack returns early) in both quality and raw() modes.
+                // Account for suppressed MegaVoice notes cleanly in fidelity_ledger.
+                uint64_t mvSuppressedTotal = 0;
+                if (mvRes.chord_band_stripped > 0) {
+                    rep.fidelity_ledger.addSuppressedEvents(mvRes.chord_band_stripped, "megavoice_chord_range_0_11", true);
+                    mvSuppressedTotal += mvRes.chord_band_stripped;
+                }
+                if (mvRes.fx_suppressed > 0) {
+                    rep.fidelity_ledger.addSuppressedEvents(mvRes.fx_suppressed, "megavoice_fx_key", true);
+                    mvSuppressedTotal += mvRes.fx_suppressed;
+                }
+                if (mvRes.guitar_voices_trimmed > 0) {
+                    rep.fidelity_ledger.addSuppressedEvents(mvRes.guitar_voices_trimmed, "guitar_polyphony_cap", true);
+                    mvSuppressedTotal += mvRes.guitar_voices_trimmed;
+                }
+                secFidelity.notes_suppressed += mvSuppressedTotal;
+
+                pt.notes.reserve(mvRes.notes.size());
+                uint64_t postMvDropped = 0;
+                for (auto n : mvRes.notes) {
                     if (n.pitch <= kChordEventNoteMax) {
                         ++rep.dropped[kDropChordRange];
                         ++tr_row.chord_range_dropped;
+                        rep.fidelity_ledger.addSuppressedEvents(1, "megavoice_chord_range_0_11", true);
+                        ++secFidelity.notes_suppressed;
+                        ++postMvDropped;
                         continue;
                     }
-                    if (len < 2 || (!grooveEnabled && n.on_tick >= len - 1) || n.on_tick >= len) continue;
+                    if (len < 2 || (!grooveEnabled && n.on_tick >= len - 1) || n.on_tick >= len) {
+                        rep.fidelity_ledger.addSuppressedEvents(1, "note_at_last_tick", true);
+                        ++secFidelity.notes_suppressed;
+                        ++postMvDropped;
+                        continue;
+                    }
                     if (!grooveEnabled) {
                         n.off_tick = std::max(std::min(n.off_tick, len - 1), n.on_tick + 1);
                     }
                     pt.notes.push_back(n);
+                }
+
+                // Exact surviving count vs boundedNotes.size() guarantees zero unaccounted drift!
+                const uint64_t surviving = pt.notes.size();
+                const uint64_t accountedSoFar = mvSuppressedTotal + postMvDropped + surviving;
+                if (boundedNotes.size() > accountedSoFar) {
+                    const uint64_t remDrop = boundedNotes.size() - accountedSoFar;
+                    rep.fidelity_ledger.addSuppressedEvents(remDrop, "megavoice_fx_key", true);
+                    secFidelity.notes_suppressed += remDrop;
+                }
+                if (allocOutcome == quality::AllocationOutcome::MergedCompatible) {
+                    pt.notes_merged_pre_stage4 = surviving;
+                } else {
+                    const uint64_t adapted = std::min<uint64_t>(surviving, velReshaped);
+                    pt.notes_adapted_pre_stage4 = adapted;
+                    pt.notes_preserved_pre_stage4 = surviving - adapted;
                 }
             }
 
@@ -863,7 +1224,9 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
         }
 
         // ── Stage 4 (Q3 source_chord_normalizer.h) + Stage 7 Element Assembly ──
-        for (const auto& bucket : splitPlan.buckets) {
+        std::vector<bool> preparedCountedInLedger(prepared.size(), false);
+        for (size_t bucketIdx = 0; bucketIdx < splitPlan.buckets.size(); ++bucketIdx) {
+            const auto& bucket = splitPlan.buckets[bucketIdx];
             if (bucket.marker.empty()) continue;
 
             Element el;
@@ -878,7 +1241,8 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             for (const auto* inp : bucket.tracks) {
                 const auto idxIt = inputToPreparedIdx.find(inp);
                 if (idxIt == inputToPreparedIdx.end()) continue;
-                const auto& pt = prepared[idxIt->second];
+                const size_t pIdx = idxIt->second;
+                const auto& pt = prepared[pIdx];
 
                 auto [own, first] = owner.try_emplace(pt.kch, pt.srcCh);
                 if (!first && own->second != pt.srcCh && mergeWarned.insert({own->second, pt.srcCh}).second) {
@@ -914,9 +1278,18 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 const std::vector<quality::NoteSpan>* emitNotes = &pt.notes;
                 quality::NormalizeResult normRes;
                 if (opt.enable_source_chord_normalization && isChordDriven(pt.kch)) {
+                    // Phase 7 (RC-04): Exempt melodic Intro 1..3, Ending 1..3, and CASM Melody/Bypass tracks
+                    // from destructive per-note mid-phrase octave clamping and LIL mud lift!
+                    const uint8_t nttLow = static_cast<uint8_t>(pt.casm.ntt & 0x7Fu);
+                    const bool isMelodyOrBypass =
+                        pt.casm.has_casm &&
+                        ((pt.casm.ntr == 1 && nttLow == 0) ||
+                         (pt.casm.ntr != 2 && !pt.casm.ntt_bass && (nttLow == 1 || nttLow == 3 || nttLow == 4)));
+                    const bool exemptMelodicClamping = isMelodicIntroOrEnding(sec.type) || isMelodyOrBypass;
+
                     // Normalized ONCE per (source_track, target_cv_chord) — never double-transposed!
                     normRes = quality::normalizeTrackToPa5xReference(
-                        pt.notes, pt.kch, pt.track->role, pt.casm, bucket.reference_chord);
+                        pt.notes, pt.kch, pt.track->role, pt.casm, bucket.reference_chord, exemptMelodicClamping);
                     emitNotes = &normRes.notes;
                     if (normRes.normalized_from_non_c || normRes.notes_transposed > 0 || normRes.quality_remapped > 0) {
                         ++rep.tracks_source_chord_normalized;
@@ -930,6 +1303,55 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                     if (bucket.cv_index <= 1) {
                         rawElementAdvice.emplace_back(bucket.marker, normRes.advice);
                     }
+                }
+
+                // Account surviving non-drum source notes into fidelity_ledger ONCE on first CV appearance;
+                // additional CV clones (bucketIdx > 0) are recorded as newly_synthesized("cv_clone_bar").
+                const bool isDrumTrack = (pt.kch == kDrumCh || pt.kch == kPercCh);
+                if (!isDrumTrack) {
+                    if (!preparedCountedInLedger[pIdx]) {
+                        preparedCountedInLedger[pIdx] = true;
+                        if (pt.notes_merged_pre_stage4 > 0) {
+                            rep.fidelity_ledger.addMergedEvents(pt.notes_merged_pre_stage4, true);
+                            secFidelity.notes_merged += pt.notes_merged_pre_stage4;
+                        } else {
+                            uint64_t normChanged =
+                                opt.enable_source_chord_normalization
+                                    ? std::min<uint64_t>(
+                                          pt.notes_preserved_pre_stage4,
+                                          static_cast<uint64_t>(normRes.notes_transposed + normRes.quality_remapped +
+                                                                normRes.register_violations_fixed))
+                                    : 0ULL;
+                            const uint64_t mvAdapted = pt.notes_adapted_pre_stage4;
+                            const uint64_t remainingPreserved = pt.notes_preserved_pre_stage4 - normChanged;
+                            if (mvAdapted > 0) {
+                                rep.fidelity_ledger.addAdaptedEvents(mvAdapted, "megavoice_vel_curve", true);
+                                secFidelity.notes_adapted += mvAdapted;
+                            }
+                            if (normChanged > 0) {
+                                rep.fidelity_ledger.addAdaptedEvents(normChanged, "source_chord_normalize", true);
+                                secFidelity.notes_adapted += normChanged;
+                            }
+                            if (remainingPreserved > 0) {
+                                if (pt.allocOutcome == quality::AllocationOutcome::ReallocatedToFreeAccSlot) {
+                                    rep.fidelity_ledger.addAdaptedEvents(remainingPreserved, "reallocated_free_acc_slot", true);
+                                    secFidelity.notes_adapted += remainingPreserved;
+                                } else {
+                                    rep.fidelity_ledger.addPreservedEvents(remainingPreserved, true);
+                                    secFidelity.notes_preserved += remainingPreserved;
+                                }
+                            }
+                        }
+                        secFidelity.output_notes += emitNotes->size();
+                    } else if (!emitNotes->empty()) {
+                        rep.fidelity_ledger.addSynthesizedEvents(emitNotes->size(), "cv_clone_bar", true);
+                        secFidelity.notes_synthesized += emitNotes->size();
+                        secFidelity.output_notes += emitNotes->size();
+                    }
+                } else if (bucketIdx > 0 && !emitNotes->empty()) {
+                    rep.fidelity_ledger.addSynthesizedEvents(emitNotes->size(), "cv_clone_bar", true);
+                    secFidelity.notes_synthesized += emitNotes->size();
+                    secFidelity.output_notes += emitNotes->size();
                 }
 
                 auto& dstNotes = bucketNotesByKch[pt.kch];
@@ -1013,10 +1435,32 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                     rep.element_sounds.push_back(std::move(line));
                 }
             }
+            // Section-disjoint multiplexed sound switching: ONLY when a Korg slot in this section
+            // has NO explicit/auto element_sound override AND is played by a different source
+            // channel than the default Korg slot owner (e.g., NyGt in Intro1 vs StGt in Main1).
+            if (opt.enable_sound_matching) {
+                for (const auto& [kch, ownerSrcCh] : owner) {
+                    if (opt.sounds.count(kch) || effectiveElementSounds.count({sec.type, kch})) continue;
+                    const auto kit = matchByKorgCh.find(kch);
+                    if (kit != matchByKorgCh.end() && kit->second.profile.src_ch == ownerSrcCh) continue;
+                    if (const auto mit = matchBySrcCh.find(ownerSrcCh);
+                        mit != matchBySrcCh.end() && mit->second.selected.has_value()) {
+                        const auto defIt = sounds.find(kch);
+                        const auto& srcRef = *mit->second.selected;
+                        if (defIt == sounds.end() ||
+                            defIt->second.msb != srcRef.msb ||
+                            defIt->second.lsb != srcRef.lsb ||
+                            defIt->second.pc != srcRef.pc) {
+                            sounds[kch] = srcRef;
+                        }
+                    }
+                }
+            }
             for (const auto& [kch, s] : sounds) {
                 el.events.push_back({0, static_cast<uint8_t>(0xB0 | kch), 0, s.msb});
                 el.events.push_back({0, static_cast<uint8_t>(0xB0 | kch), 32, s.lsb});
                 el.events.push_back({0, static_cast<uint8_t>(0xC0 | kch), s.pc, 0});
+                rep.fidelity_ledger.addSynthesizedEvents(3, "korg_target_bank_pc", false);
             }
             // Stable and without d2; keep exact source order for same-tick CCs/PitchBend
             // (rank == 3) on the same channel so multi-CC RPN/NRPN sequences (101->100->6->38
@@ -1042,6 +1486,11 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 rep.expression_resets_added += mstats.expression_resets_added;
                 rep.tracks_gain_adjusted += mstats.tracks_gain_adjusted;
                 rep.xg_sysex_params_translated += mstats.xg_params_translated;
+            }
+
+            // ── Phase 7 Structural CC Hygiene (Mode 0 Reference + Mode A Faithful; skipped in raw()) ──
+            if (opt.reference_mode || mixEnabled) {
+                applyStructuralCcHygiene(el, crossSectionLastCc11, rep);
             }
 
             SectionRow cvRow = row;
@@ -1093,6 +1542,23 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             rep.sections.push_back(std::move(cvRow));
             r.style.elements.push_back(std::move(el));
         }
+        // Account any prepared tracks dropped by CV shadowing (never appeared in any CV bucket)
+        // so source_note_count conservation holds 100% even under CV slot exhaustion!
+        for (size_t pIdx = 0; pIdx < prepared.size(); ++pIdx) {
+            if (!preparedCountedInLedger[pIdx]) {
+                const auto& pt = prepared[pIdx];
+                const bool isDrumTrack = (pt.kch == kDrumCh || pt.kch == kPercCh);
+                if (!isDrumTrack) {
+                    const uint64_t shadowedNotes =
+                        pt.notes_preserved_pre_stage4 + pt.notes_adapted_pre_stage4 + pt.notes_merged_pre_stage4;
+                    if (shadowedNotes > 0) {
+                        rep.fidelity_ledger.addSuppressedEvents(shadowedNotes, "cv_shadowed_track", true);
+                        secFidelity.notes_suppressed += shadowedNotes;
+                    }
+                }
+            }
+        }
+        rep.fidelity_ledger.sections.push_back(std::move(secFidelity));
     }
 
     for (auto& [kch, adv] : adviceByKch) {
@@ -1167,6 +1633,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
 
                     std::string candName;
                     uint8_t candScore = 0;
+                    quality::MatchClass candMatchClass = mPtr->selected_match_class;
                     std::string originLabel = (mPtr->selected_origin == quality::MatchOrigin::TargetKstUserSound)
                                                   ? "target-kst"
                                                   : "auto-factory";
@@ -1175,6 +1642,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                             c.ref.msb == sel.msb && c.ref.lsb == sel.lsb && c.ref.pc == sel.pc) {
                             candName = c.display_name;
                             candScore = c.score;
+                            candMatchClass = c.match_class;
                             if (c.target_slot.has_value()) {
                                 originLabel += " " + c.target_slot->shortLabel();
                             }
@@ -1186,17 +1654,23 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                                  " PC " + std::to_string(sel.pc) + " (" +
                                  (candName.empty() ? std::string("Pa5X Sound") : candName) + ", " +
                                  originLabel + ", score=" + std::to_string(candScore) + ", " +
+                                 quality::matchClassStatusString(candMatchClass) + ", " +
                                  mPtr->selected_epistemic_tag + ")";
-                    row.match_status = (candScore >= 85u) ? "EXACT" : "APPROX";
+                    row.match_class = candMatchClass;
+                    row.match_status = quality::matchClassStatusString(candMatchClass);
                     row.match_score = candScore;
                     row.target_sound_name = candName.empty() ? std::string("Pa5X Sound") : candName;
                     row.target_msb = sel.msb;
                     row.target_lsb = sel.lsb;
                     row.target_pc = sel.pc;
                     row.target_epistemic_tag = mPtr->selected_epistemic_tag;
+                    row.family_conflict = mPtr->profile.evidence.signal_conflict;
 
-                    if (candScore >= 85u) ++rep.sound_match_stats.exact_matches;
-                    else ++rep.sound_match_stats.approx_matches;
+                    if (candMatchClass == quality::MatchClass::ExactCatalog) {
+                        ++rep.sound_match_stats.exact_matches;
+                    } else {
+                        ++rep.sound_match_stats.approx_matches;
+                    }
                     if (mPtr->selected_origin == quality::MatchOrigin::TargetKstUserSound) {
                         ++rep.sound_match_stats.target_kst_matches;
                     } else {
@@ -1205,11 +1679,24 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 } else {
                     row.target = "UNRESOLVED";
                     ++rep.sound_match_stats.unresolved;
-                    if (row.pc >= 120 && row.pc <= 127 && (row.msb <= 0)) {
+                    if (mPtr && mPtr->profile.evidence.is_fx_only_track) {
+                        row.match_class = quality::MatchClass::UnsupportedArticulation;
+                        row.match_status = "UNSUPPORTED_ARTICULATION";
+                        ++rep.sound_match_stats.unsupported;
+                        addUniqueDiag(rep.quality_diagnostics, "STYLE_QUAL_MEGAVOICE_FX_TRACK_SUPPRESSED");
+                    } else if (mPtr && mPtr->profile.evidence.signal_conflict) {
+                        row.match_class = quality::MatchClass::UnknownUnverified;
+                        row.match_status = "UNKNOWN_UNVERIFIED";
+                        row.family_conflict = true;
+                        ++rep.sound_match_stats.low_confidence_fallbacks;
+                        addUniqueDiag(rep.quality_diagnostics, "STYLE_QUAL_VOICE_SIGNAL_CONFLICT");
+                    } else if (row.pc >= 120 && row.pc <= 127 && (row.msb <= 0)) {
+                        row.match_class = quality::MatchClass::UnsupportedArticulation;
                         row.match_status = "UNSUPPORTED";
                         ++rep.sound_match_stats.unsupported;
                         addUniqueDiag(rep.quality_diagnostics, "STYLE_QUAL_SOUND_UNSUPPORTED_SFX");
                     } else {
+                        row.match_class = quality::MatchClass::UnknownUnverified;
                         row.match_status = "UNRESOLVED_LOW_CONFIDENCE";
                         ++rep.sound_match_stats.low_confidence_fallbacks;
                         addUniqueDiag(rep.quality_diagnostics, "STYLE_QUAL_SOUND_UNRESOLVED_LOW_CONFIDENCE");
@@ -1217,16 +1704,37 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 }
             } else {
                 row.target = "UNRESOLVED";
+                row.match_class = quality::MatchClass::UnknownUnverified;
                 row.match_status = "UNRESOLVED_LOW_CONFIDENCE";
                 ++rep.sound_match_stats.unresolved;
             }
+
+            // Record calibrated voice remap provenance into fidelity_ledger.
+            quality::VoiceRemapRecord vrec{};
+            vrec.src_ch = row.src_ch;
+            vrec.korg_ch = row.korg_ch;
+            vrec.track_name = row.name;
+            vrec.src_msb = row.msb;
+            vrec.src_lsb = row.lsb;
+            vrec.src_pc = row.pc;
+            vrec.target_msb = row.target_msb;
+            vrec.target_lsb = row.target_lsb;
+            vrec.target_pc = row.target_pc;
+            vrec.target_name = row.target_sound_name;
+            vrec.match_class = (row.match_status == "USER_OVERRIDE")
+                                   ? quality::MatchClass::UserVerifiedOverride
+                                   : row.match_class;
+            vrec.status = row.match_status;
+            vrec.confidence = row.match_score;
+            vrec.family_conflict = row.family_conflict;
+            vrec.family = row.family;
+            rep.fidelity_ledger.voice_remaps.push_back(std::move(vrec));
         }
 
         const bool drumTrack = row.korg_ch == kDrumCh || row.korg_ch == kPercCh;
-        // Keys at C7+ are MegaVoice noise/FX keys on plucked parts; a part with
-        // no instrument name is checked too. Velocity zones alone are ordinary
-        // dynamics, so they only support a flag, never raise one.
-        const bool plucked = row.family == "Guitar" || row.family == "Bass" || row.family == "Unidentified";
+        const bool plucked = (row.family.find("Guitar") != std::string::npos) ||
+                             (row.family.find("Bass") != std::string::npos) ||
+                             (row.family == "Unidentified");
         int zones = 0;
         for (uint8_t z = row.velocity_zones; z; z &= z - 1) ++zones;
         std::string why;
@@ -1438,6 +1946,15 @@ std::string formatReport(const Report& r, const Style& s) {
          ", xg_sysex(seen=" + std::to_string(r.xg_sysex_seen) +
          ", recognized=" + std::to_string(r.xg_sysex_recognized) +
          ", malformed=" + std::to_string(r.xg_sysex_malformed) + ")");
+    line("  Track allocation & fidelity (Phase 7): reallocated_free_slot=" +
+         std::to_string(r.tracks_reallocated_free_slot) +
+         ", section_multiplexed=" + std::to_string(r.tracks_section_multiplexed) +
+         ", incompatible_merges_prevented=" + std::to_string(r.incompatible_merges_prevented) +
+         ", fx_tracks_suppressed=" + std::to_string(r.dedicated_fx_tracks_suppressed) +
+         ", compromises=" + std::to_string(r.allocation_compromises.size()) +
+         ", same_tick_cc_fixed=" + std::to_string(r.same_tick_cc_conflicts_resolved) +
+         ", cc11_boundary_inits=" + std::to_string(r.section_boundary_cc11_inits) +
+         ", ledger_roundtrip=" + (quality::validateSourceRoundTrip(r.fidelity_ledger).conservation_ok ? "PASS" : "FAIL"));
     if (!r.track_edit_advice.empty()) {
         line("Pa5X Style Edit advice (per Korg track):");
         for (const auto& a : r.track_edit_advice) {

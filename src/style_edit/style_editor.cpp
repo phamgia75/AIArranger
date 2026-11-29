@@ -501,6 +501,13 @@ EditResult StyleEditor::setPart(uint8_t src, uint8_t part) {
     if (src > 15 || part > 15) return {false, "channel must be 1-16"};
     return apply("Pa5X part", [&](StyleDefinition& s, EditResult& r) -> std::string {
         s.korg_export.route[src] = part;
+        for (auto& sec : s.sections) {
+            for (auto& t : sec.tracks) {
+                if (t.midi_channel == src && t.articulation.has_casm_meta) {
+                    t.articulation.dest_channel = part;
+                }
+            }
+        }
         r.changed = 1;
         return {};
     });

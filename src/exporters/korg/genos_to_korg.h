@@ -3,9 +3,11 @@
 
 #include "engine/uasf/types.h"
 #include "exporters/korg/drum_remap.h"
+#include "exporters/korg/fidelity_ledger.h"
 #include "exporters/korg/korg_style_smf.h"
 #include "exporters/korg/megavoice_sanitizer.h"
 #include "exporters/korg/source_chord_normalizer.h"
+#include "exporters/korg/yamaha_voice_catalog.h"
 
 #include <map>
 #include <string>
@@ -64,14 +66,44 @@ struct MapOptions {
     std::map<uasf::SectionType, std::vector<std::pair<uint32_t, uint32_t>>> section_tempos; // Optional per-section (rel_src_tick, mpqn) for enable_bake_rubato
     bool capture_style_edit_sheet = false;                          // When true, populate Report::style_edit_sheet_md via formatPa5xStyleEditSheetMd()
 
-    // Default quality pipeline (Stages 1–6 enabled).
+    // ── Phase 7 (P7-M2/M3/M4): MODE_0_REFERENCE & Section-Aware CASM Track Allocator ──
+    bool reference_mode = false;                                    // MODE_0_REFERENCE: minimum verified structural adaptation only
+    bool enable_casm_track_allocator = true;                        // P7-M4: section-aware 8-track allocator & merge-compatibility validator
+
+    // Default quality pipeline (Stages 1–6 enabled, Mode A Faithful).
     static MapOptions quality() noexcept {
         return MapOptions{};
+    }
+
+    // MODE_0_REFERENCE ("Reference / Strict Faithful"):
+    // Performs ONLY minimum verified target-format transformations required for Korg SMF
+    // structural validity (no destructive register clamping, no LIL mud lift, no aggressive
+    // velocity reshaping, no gratuitous CV cloning, no headroom gain overwrite, no Mode B/C
+    // re-orchestration), with honest calibrated voice mapping and full fidelity_ledger accounting.
+    static MapOptions reference() noexcept {
+        MapOptions o;
+        o.reference_mode = true;
+        o.enable_casm_track_allocator = true;
+        o.enable_cv_split = false;
+        o.enable_drum_remap = false;
+        o.megavoice_mode = quality::MegaVoiceMode::Preserve;
+        o.enable_source_chord_normalization = false;
+        o.enable_sound_matching = true;
+        o.prefer_target_user_sounds = false;
+        o.enable_mix_groove_normalization = false;
+        o.enable_groove_normalization = false;
+        o.enable_mix_normalization = false;
+        o.enable_xg_sysex_mix_injection = false;
+        o.enable_headroom_normalization = false;
+        o.enable_bake_rubato = false;
+        return o;
     }
 
     // Raw passthrough mode: disables Q2–Q5 musical transforms while keeping structural mapping intact.
     static MapOptions raw() noexcept {
         MapOptions o;
+        o.reference_mode = false;
+        o.enable_casm_track_allocator = false;
         o.enable_cv_split = false;
         o.enable_drum_remap = false;
         o.megavoice_mode = quality::MegaVoiceMode::Preserve;
@@ -117,6 +149,9 @@ struct TrackRow {
     std::string target_sound_name;
     int target_msb = -1, target_lsb = -1, target_pc = -1;
     std::string target_epistemic_tag;
+    // Phase 7 (P7-M3) calibrated MatchClass & conflict flag (appended with defaults for aggregate init compatibility)
+    quality::MatchClass match_class = quality::MatchClass::UnknownUnverified;
+    bool family_conflict = false;
 };
 
 struct ElementCvEntry {
@@ -193,6 +228,16 @@ struct Report {
     std::vector<ElementCvEntry> element_cv_entries; // P1-W1: per-element CV1..CV6 Key/Chord & Chord Table setup
     std::vector<std::pair<std::string, quality::Pa5xTrackEditAdvice>> element_track_edit_advice; // P1-W1: per-element NTT diffs
     std::string style_edit_sheet_md;               // Populated when MapOptions::capture_style_edit_sheet == true
+
+    // ── Phase 7 (P7-M2/M3/M4) Event Provenance Ledger, Track Allocator & Hygiene Telemetry ──
+    quality::FidelityLedger fidelity_ledger;
+    std::vector<quality::TrackAllocationCompromise> allocation_compromises;
+    uint32_t tracks_reallocated_free_slot = 0;
+    uint32_t tracks_section_multiplexed = 0;
+    uint32_t incompatible_merges_prevented = 0;
+    uint32_t dedicated_fx_tracks_suppressed = 0;
+    uint32_t same_tick_cc_conflicts_resolved = 0;
+    uint32_t section_boundary_cc11_inits = 0;
 };
 
 struct MapResult {

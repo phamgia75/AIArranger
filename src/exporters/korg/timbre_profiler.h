@@ -5,6 +5,7 @@
 #include "exporters/korg/genos_to_korg.h"
 #include "exporters/korg/korg_style_smf.h"
 #include "exporters/korg/megavoice_sanitizer.h"
+#include "exporters/korg/yamaha_voice_catalog.h"
 
 #include <algorithm>
 #include <array>
@@ -30,95 +31,32 @@
 
 namespace ai_arranger::exporters::korg::quality {
 
-enum class TimbreFamily : uint8_t {
-    Unknown = 0,
-    Piano,
-    ElectricPiano,
-    Organ,
-    Accordion,
-    AcousticGuitar,
-    ElectricGuitar,
-    PluckedStrings,
-    AcousticBass,
-    ElectricBass,
-    SynthBass,
-    Strings,
-    ChoirPad,
-    SynthPad,
-    Brass,
-    SaxReed,
-    FlutePipe,
-    SynthLead,
-    MalletPerc,
-    EthnicMelodic,
-    DrumKit,
-    PercussionKit
-};
-
-inline constexpr uint8_t kTimbreFamilyCount = 22;
-
-inline constexpr const char* timbreFamilyName(TimbreFamily family) noexcept {
-    switch (family) {
-        case TimbreFamily::Unknown:        return "Unidentified";
-        case TimbreFamily::Piano:          return "Piano";
-        case TimbreFamily::ElectricPiano:  return "Electric Piano";
-        case TimbreFamily::Organ:          return "Organ";
-        case TimbreFamily::Accordion:      return "Accordion";
-        case TimbreFamily::AcousticGuitar: return "Acoustic Guitar";
-        case TimbreFamily::ElectricGuitar: return "Electric Guitar";
-        case TimbreFamily::PluckedStrings: return "Plucked Strings";
-        case TimbreFamily::AcousticBass:   return "Acoustic Bass";
-        case TimbreFamily::ElectricBass:   return "Electric Bass";
-        case TimbreFamily::SynthBass:      return "Synth Bass";
-        case TimbreFamily::Strings:        return "Strings";
-        case TimbreFamily::ChoirPad:       return "Choir / Vocal Pad";
-        case TimbreFamily::SynthPad:       return "Synth Pad";
-        case TimbreFamily::Brass:          return "Brass";
-        case TimbreFamily::SaxReed:        return "Sax / Reed";
-        case TimbreFamily::FlutePipe:      return "Flute / Pipe";
-        case TimbreFamily::SynthLead:      return "Synth Lead";
-        case TimbreFamily::MalletPerc:     return "Mallet / Chromatic Perc";
-        case TimbreFamily::EthnicMelodic:  return "Ethnic Melodic";
-        case TimbreFamily::DrumKit:        return "Drum Kit";
-        case TimbreFamily::PercussionKit:  return "Percussion Kit";
-    }
-    return "Unidentified";
-}
-
-inline constexpr bool isPercussiveTimbreFamily(TimbreFamily family) noexcept {
-    return family == TimbreFamily::DrumKit || family == TimbreFamily::PercussionKit;
-}
-
-inline constexpr uint32_t timbreFamilyBit(TimbreFamily family) noexcept {
-    return 1u << static_cast<uint8_t>(family);
-}
-
-struct TimbreSubFamily {
-    TimbreFamily family = TimbreFamily::Unknown;
-    std::string  sub_family;         // e.g. "Steel Acoustic Guitar", "Finger Electric Bass", "Rhodes EP", "Brush Kit"
-    bool         prefers_dnc = false; // true when source was S.Art/S.Art2/MegaVoice/Revo!
-};
+// TimbreFamily, kTimbreFamilyCount, timbreFamilyName, isPercussiveTimbreFamily,
+// timbreFamilyBit, TimbreSubFamily, and VoiceIdentityEvidence are defined in
+// yamaha_voice_catalog.h (single source of truth across profiler, matcher,
+// MegaVoice translator, and CASM track allocator).
 
 struct TrackTimbreProfile {
-    uint8_t         src_ch = 0;
-    uint8_t         korg_ch = 0xFF;
-    int             yamaha_msb = -1;
-    int             yamaha_lsb = -1;
-    int             yamaha_pc  = -1;
-    TimbreSubFamily inferred;
-    uint8_t         confidence = 0;          // 0..100
+    uint8_t               src_ch = 0;
+    uint8_t               korg_ch = 0xFF;
+    int                   yamaha_msb = -1;
+    int                   yamaha_lsb = -1;
+    int                   yamaha_pc  = -1;
+    TimbreSubFamily       inferred;
+    uint8_t               confidence = 0;          // 0..100
+    VoiceIdentityEvidence evidence;                // Phase 7 (P7-M3) structured evidence & conflict flags
     // Signal features (computed deterministically over track notes):
-    uint8_t         pitch_min    = 0;
-    uint8_t         pitch_median = 60;
-    uint8_t         pitch_max    = 127;
-    uint8_t         max_polyphony = 0;       // 0=empty, 1=mono bass/lead, 3..6=chord/guitar/pad
-    double          mean_duration_beats = 0.0; // <0.4 staccato/plucked, >1.5 pad/strings
-    double          notes_per_bar       = 0.0;
-    bool            has_strum_offsets   = false;
-    uint32_t        note_count          = 0;
+    uint8_t               pitch_min    = 0;
+    uint8_t               pitch_median = 60;
+    uint8_t               pitch_max    = 127;
+    uint8_t               max_polyphony = 0;       // 0=empty, 1=mono bass/lead, 3..6=chord/guitar/pad
+    double                mean_duration_beats = 0.0; // <0.4 staccato/plucked, >1.5 pad/strings
+    double                notes_per_bar       = 0.0;
+    bool                  has_strum_offsets   = false;
+    uint32_t              note_count          = 0;
     // Per-element mid-style voice changes (prevents first-wins drop across sections):
     std::map<uasf::SectionType, std::tuple<int, int, int>> element_yamaha_voices;
-    std::string     rationale;
+    std::string           rationale;
 };
 
 struct TimbreProfileOptions {
@@ -130,169 +68,32 @@ struct TimbreProfileOptions {
 
 namespace timbre_detail {
 
-inline bool isAsciiAlpha(char c) noexcept {
-    const unsigned char uc = static_cast<unsigned char>(c);
-    return (uc >= 'A' && uc <= 'Z') || (uc >= 'a' && uc <= 'z');
-}
+inline bool isAsciiAlpha(char c) noexcept { return yamaha_lex_detail::isAsciiAlpha(c); }
+inline bool isAsciiDigit(char c) noexcept { return yamaha_lex_detail::isAsciiDigit(c); }
+inline bool isAsciiAlnum(char c) noexcept { return yamaha_lex_detail::isAsciiAlnum(c); }
+inline char lowerAsciiChar(char c) noexcept { return yamaha_lex_detail::lowerAsciiChar(c); }
+inline bool isAsciiUpper(char c) noexcept { return yamaha_lex_detail::isAsciiUpper(c); }
+inline bool isAsciiLower(char c) noexcept { return yamaha_lex_detail::isAsciiLower(c); }
 
-inline bool isAsciiDigit(char c) noexcept {
-    const unsigned char uc = static_cast<unsigned char>(c);
-    return uc >= '0' && uc <= '9';
-}
-
-inline bool isAsciiAlnum(char c) noexcept {
-    return isAsciiAlpha(c) || isAsciiDigit(c);
-}
-
-inline char lowerAsciiChar(char c) noexcept {
-    return static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-}
-
-inline bool isAsciiUpper(char c) noexcept {
-    const unsigned char uc = static_cast<unsigned char>(c);
-    return uc >= 'A' && uc <= 'Z';
-}
-
-inline bool isAsciiLower(char c) noexcept {
-    const unsigned char uc = static_cast<unsigned char>(c);
-    return uc >= 'a' && uc <= 'z';
-}
-
-// Tokenizes an identifier safely along non-alphanumeric separators AND CamelCase
-// boundaries, while also preserving dotted abbreviations (e.g. "e.p", "e.piano",
-// "s.art", "s.art2", "e.gtr", "a.gtr", "e.bass", "a.bass").
-// Never performs arbitrary mid-word substring matching: "tom" will never match
-// "bottom", and "harp" will never match "harpsichord" or "harpsi".
 inline std::vector<std::string> tokenizeSafeWords(std::string_view input) {
-    std::vector<std::string> tokens;
-    auto pushUnique = [&](std::string tok) {
-        if (tok.empty()) return;
-        if (std::find(tokens.begin(), tokens.end(), tok) == tokens.end()) {
-            tokens.push_back(std::move(tok));
-        }
-    };
-    // For alphanumeric tokens matching [a-z]+[0-9]+ (e.g. "piano1", "organ1", "guitar1"),
-    // also emit the alphabetic prefix (len >= 2) while preserving the full token
-    // ("dx7", "b3", "acc1", "chord1", "phrase1").
-    auto pushWithAlphaPrefix = [&](std::string tok) {
-        if (tok.empty()) return;
-        size_t alpha_len = 0;
-        while (alpha_len < tok.size() && isAsciiLower(tok[alpha_len])) ++alpha_len;
-        bool trailing_digits = (alpha_len >= 2 && alpha_len < tok.size());
-        if (trailing_digits) {
-            for (size_t d = alpha_len; d < tok.size(); ++d) {
-                if (!isAsciiDigit(tok[d])) { trailing_digits = false; break; }
-            }
-        }
-        std::string alpha_prefix = trailing_digits ? tok.substr(0, alpha_len) : std::string{};
-        pushUnique(std::move(tok));
-        if (!alpha_prefix.empty()) pushUnique(std::move(alpha_prefix));
-    };
-
-    // Pass 1: preserve dotted/alnum chunks separated by spaces/slashes/underscores/etc.
-    size_t i = 0;
-    const size_t n = input.size();
-    while (i < n) {
-        while (i < n && !isAsciiAlnum(input[i])) ++i;
-        if (i >= n) break;
-        const size_t start = i;
-        while (i < n && (isAsciiAlnum(input[i]) || input[i] == '.')) ++i;
-        size_t end = i;
-        while (end > start && input[end - 1] == '.') --end;
-        const std::string_view rawChunk = input.substr(start, end - start);
-
-        std::string lowerChunk;
-        lowerChunk.reserve(rawChunk.size());
-        for (char c : rawChunk) lowerChunk.push_back(lowerAsciiChar(c));
-        pushWithAlphaPrefix(std::move(lowerChunk));
-
-        // Pass 2: split chunk on '.' into sub-chunks and split CamelCase words
-        size_t p = 0;
-        while (p < rawChunk.size()) {
-            while (p < rawChunk.size() && rawChunk[p] == '.') ++p;
-            const size_t subStart = p;
-            while (p < rawChunk.size() && rawChunk[p] != '.') ++p;
-            const std::string_view sub = rawChunk.substr(subStart, p - subStart);
-            if (sub.empty()) continue;
-
-            std::string lowerSub;
-            lowerSub.reserve(sub.size());
-            for (char c : sub) lowerSub.push_back(lowerAsciiChar(c));
-            pushWithAlphaPrefix(std::move(lowerSub));
-
-            // Split CamelCase boundaries inside sub (e.g. "AcousticGuitar" -> "acoustic", "guitar",
-            // "FingerBass" -> "finger", "bass", "BottomEnd" -> "bottom", "end").
-            size_t wStart = 0;
-            for (size_t k = 1; k < sub.size(); ++k) {
-                const bool prevLower = isAsciiLower(sub[k - 1]);
-                const bool curUpper  = isAsciiUpper(sub[k]);
-                const bool nextLower = (k + 1 < sub.size()) && isAsciiLower(sub[k + 1]);
-                const bool acronymEnd = isAsciiUpper(sub[k - 1]) && curUpper && nextLower;
-                if ((prevLower && curUpper) || acronymEnd) {
-                    std::string word;
-                    word.reserve(k - wStart);
-                    for (size_t j = wStart; j < k; ++j) word.push_back(lowerAsciiChar(sub[j]));
-                    pushWithAlphaPrefix(std::move(word));
-                    wStart = k;
-                }
-            }
-            if (wStart > 0 && wStart < sub.size()) {
-                std::string word;
-                word.reserve(sub.size() - wStart);
-                for (size_t j = wStart; j < sub.size(); ++j) word.push_back(lowerAsciiChar(sub[j]));
-                pushWithAlphaPrefix(std::move(word));
-            }
-        }
-    }
-    return tokens;
+    return yamaha_lex_detail::tokenizeSafeWords(input);
 }
 
 inline bool hasToken(const std::vector<std::string>& tokens, std::string_view exact) noexcept {
-    for (const auto& t : tokens) {
-        if (t == exact) return true;
-    }
-    return false;
+    return yamaha_lex_detail::hasToken(tokens, exact);
 }
 
 inline bool hasAnyToken(const std::vector<std::string>& tokens,
                         std::initializer_list<const char*> candidates) noexcept {
-    for (const char* c : candidates) {
-        if (hasToken(tokens, c)) return true;
-    }
-    return false;
+    return yamaha_lex_detail::hasAnyToken(tokens, candidates);
 }
 
 inline bool isGenericTrackName(const std::vector<std::string>& tokens) noexcept {
-    if (tokens.empty()) return true;
-    static constexpr std::array<const char*, 21> kGeneric = {
-        "chord", "chord1", "chord2", "chord3", "chord4",
-        "phrase", "phrase1", "phrase2",
-        "part", "part1", "part2", "part14",
-        "track", "channel", "ch",
-        "acc", "acc1", "acc2", "acc3", "acc4", "acc5"
-    };
-    for (const auto& t : tokens) {
-        bool isGen = false;
-        for (const char* g : kGeneric) {
-            if (t == g) { isGen = true; break; }
-        }
-        if (isGen) continue;
-        // Pure digits (e.g. "Channel 8" -> "channel", "8") are also generic.
-        bool allDigits = true;
-        for (char c : t) {
-            if (!isAsciiDigit(c)) { allDigits = false; break; }
-        }
-        if (allDigits) continue;
-        return false;
-    }
-    return true;
+    return yamaha_lex_detail::isGenericTrackName(tokens);
 }
 
 inline bool nameSuggestsDncOrArticulation(const std::vector<std::string>& tokens) noexcept {
-    return hasAnyToken(tokens, {
-        "dnc", "dn1", "dn2", "dn3", "s.art", "s.art2", "sart", "sa2",
-        "mega", "megavoice", "revo", "superart", "rx"
-    });
+    return yamaha_lex_detail::nameSuggestsDncOrArticulation(tokens);
 }
 
 // Complete GM / XG Program Change (0..127) -> TimbreSubFamily mapping.
@@ -462,319 +263,16 @@ struct KeywordMatch {
     TimbreSubFamily sub;
     uint8_t         confidence = 0;
     std::string     matched_rule;
+    bool            is_fx_candidate = false;
 };
 
-// Word-boundary keyword classifier over tokenized track/sound names.
-// Returns TimbreFamily::Unknown when no unambiguous instrument token is present.
+// Delegates directly to the single-source-of-truth unified Yamaha abbreviation lexicon
+// in yamaha_voice_catalog.h (eliminates all duplicated keyword tables & "60sCl" -> Clarinet).
 inline KeywordMatch classifyByKeywords(std::string_view name,
                                        uasf::TrackRole role,
                                        uint8_t korg_ch) {
-    const auto tokens = tokenizeSafeWords(name);
-    if (tokens.empty() || isGenericTrackName(tokens)) {
-        return {};
-    }
-
-    const bool dncHint = nameSuggestsDncOrArticulation(tokens);
-    const bool isDrumContext = (korg_ch == kDrumCh || korg_ch == kPercCh ||
-                                role == uasf::TrackRole::Drum || role == uasf::TrackRole::Percussion);
-
-    // ── Steel Drums (MalletPerc) checked BEFORE generic Drum/Kit block when not on drum/perc channel ──
-    if (!isDrumContext &&
-        (hasToken(tokens, "steeldrum") || hasToken(tokens, "steeldrums") ||
-         (hasToken(tokens, "steel") && hasAnyToken(tokens, {"drum", "drums"})))) {
-        return {{TimbreFamily::MalletPerc, "Steel Drums", dncHint}, 86, "keyword:steel-drum"};
-    }
-
-    // ── Drum / Percussion kits (checked first in drum context or explicit kit tokens) ──
-    const bool hasKitToken = hasAnyToken(tokens, {
-        "kit", "drum", "drums", "drumkit", "dk", "rhythm2", "808", "909", "tr808", "tr909"
-    });
-    const bool hasPercToken = hasAnyToken(tokens, {
-        "perc", "percussion", "rhythm1", "conga", "congas", "bongo", "bongos",
-        "shaker", "tambourine", "timbale", "timbales", "latinperc", "darbuka",
-        "tabla", "cajon", "cabasa", "claves", "surdo", "agogo"
-    });
-
-    if (isDrumContext || hasKitToken || hasPercToken) {
-        if (hasAnyToken(tokens, {"brush", "brushes", "brushkit"})) {
-            return {{TimbreFamily::DrumKit, "Brush Drum Kit", dncHint}, 85, "keyword:brush-kit"};
-        }
-        if (hasAnyToken(tokens, {"jazz", "jazzkit"}) && (isDrumContext || hasKitToken)) {
-            return {{TimbreFamily::DrumKit, "Jazz Drum Kit", dncHint}, 85, "keyword:jazz-kit"};
-        }
-        if (hasAnyToken(tokens, {"808", "909", "tr808", "tr909", "electro", "electronic", "edm", "dance", "techno", "house", "hiphop", "analog"}) &&
-            (isDrumContext || hasKitToken)) {
-            return {{TimbreFamily::DrumKit, "Electronic Drum Kit", dncHint}, 85, "keyword:electronic-kit"};
-        }
-        if (hasAnyToken(tokens, {"rock", "power", "metal", "heavy", "stadium", "rockkit"}) &&
-            (isDrumContext || hasKitToken)) {
-            return {{TimbreFamily::DrumKit, "Rock Drum Kit", dncHint}, 85, "keyword:rock-kit"};
-        }
-        if (hasAnyToken(tokens, {"arab", "arabic", "orient", "oriental", "ethnic", "indian", "turkish", "tabla", "darbuka"}) &&
-            (isDrumContext || hasKitToken || hasPercToken)) {
-            const TimbreFamily fam = (korg_ch == kPercCh || role == uasf::TrackRole::Percussion || hasPercToken)
-                                         ? TimbreFamily::PercussionKit
-                                         : TimbreFamily::DrumKit;
-            return {{fam, "Ethnic / Oriental Kit", dncHint}, 84, "keyword:ethnic-kit"};
-        }
-        if (hasAnyToken(tokens, {"latin", "salsa", "samba", "cuban", "bossa", "brazil", "latinperc"}) &&
-            (isDrumContext || hasKitToken || hasPercToken)) {
-            return {{TimbreFamily::PercussionKit, "Latin Percussion Kit", dncHint}, 85, "keyword:latin-perc"};
-        }
-        if (hasAnyToken(tokens, {"sfx", "fx"}) && (isDrumContext || hasKitToken)) {
-            return {{TimbreFamily::PercussionKit, "SFX Kit", dncHint}, 82, "keyword:sfx-kit"};
-        }
-        if (hasPercToken && !hasAnyToken(tokens, {"drum", "drums", "drumkit"})) {
-            return {{TimbreFamily::PercussionKit, "Standard Percussion Kit", dncHint}, 82, "keyword:perc"};
-        }
-        if (hasKitToken || isDrumContext) {
-            const TimbreFamily fam = (korg_ch == kPercCh || role == uasf::TrackRole::Percussion)
-                                         ? TimbreFamily::PercussionKit
-                                         : TimbreFamily::DrumKit;
-            const std::string sub = (fam == TimbreFamily::PercussionKit)
-                                        ? "Standard Percussion Kit"
-                                        : (hasAnyToken(tokens, {"pop", "studio", "standard", "std", "acoustic", "live"})
-                                               ? "Standard Pop Drum Kit"
-                                               : "Drum Kit");
-            return {{fam, sub, dncHint}, 82, "keyword:drum-kit"};
-        }
-    }
-
-    // ── Harpsichord MUST be checked BEFORE Harp (prevents "harp" shadowing "harpsi"/"harpsichord") ──
-    if (hasAnyToken(tokens, {"harpsichord", "harpsi", "hpschd", "cembalo"})) {
-        return {{TimbreFamily::Piano, "Harpsichord", dncHint}, 86, "keyword:harpsichord"};
-    }
-
-    // ── Electric Piano / Clavinet (checked before acoustic Piano) ──
-    if (hasAnyToken(tokens, {"rhodes", "mk1", "mki", "mkii", "suitcase", "tine"})) {
-        return {{TimbreFamily::ElectricPiano, "Rhodes EP", dncHint}, 88, "keyword:rhodes"};
-    }
-    if (hasAnyToken(tokens, {"wurlitzer", "wurl", "wurli", "wurlie"})) {
-        return {{TimbreFamily::ElectricPiano, "Wurlitzer EP", dncHint}, 88, "keyword:wurlitzer"};
-    }
-    if (hasAnyToken(tokens, {"clav", "clavinet", "clavi"})) {
-        return {{TimbreFamily::ElectricPiano, "Clavinet", dncHint}, 86, "keyword:clavinet"};
-    }
-    if (hasAnyToken(tokens, {"dx", "dx7", "dxep", "fmep"})) {
-        return {{TimbreFamily::ElectricPiano, "DX / FM EP", dncHint}, 86, "keyword:dx-ep"};
-    }
-    if (hasAnyToken(tokens, {"ep", "e.p", "epno", "e.pno", "epiano", "e.piano"}) ||
-        (hasAnyToken(tokens, {"e", "el", "elec", "electric"}) && hasAnyToken(tokens, {"piano", "pno"}))) {
-        return {{TimbreFamily::ElectricPiano, "Electric Piano", dncHint}, 86, "keyword:ep"};
-    }
-
-    // ── Organ (checked BEFORE generic "reed" so "Organ_Reed" & "Reed Organ" classify as Organ) ──
-    if (hasAnyToken(tokens, {"organ", "org", "b3", "hammond", "rotary", "leslie",
-                             "drawbar", "churchorg", "pipeorg", "farfisa", "voxorg", "orgel", "jimmy"})) {
-        std::string sub = "Drawbar Organ";
-        if (hasAnyToken(tokens, {"church", "churchorg", "pipe", "pipeorg"})) sub = "Church Organ";
-        else if (hasToken(tokens, "reed")) sub = "Reed Organ";
-        else if (hasAnyToken(tokens, {"rock", "overdrive", "dist"})) sub = "Rock Organ";
-        else if (hasAnyToken(tokens, {"jazz", "b3", "hammond", "rotary", "jimmy"})) sub = "Jazz / Drawbar Organ";
-        return {{TimbreFamily::Organ, std::move(sub), dncHint}, 85, "keyword:organ"};
-    }
-
-    // ── Accordion / Harmonica (NEVER bare "acc" / "acc1..5"; checked before generic "reed") ──
-    if (hasAnyToken(tokens, {"accordion", "accord", "accdn", "akkordeon", "musette",
-                             "bandoneon", "concertina", "harmonica", "bayan"})) {
-        std::string sub = hasToken(tokens, "harmonica") ? "Harmonica"
-                        : (hasToken(tokens, "bandoneon") ? "Bandoneon" : "Accordion");
-        return {{TimbreFamily::Accordion, std::move(sub), dncHint}, 86, "keyword:accordion"};
-    }
-
-    // ── English Horn (SaxReed) checked BEFORE generic "horn" -> Brass ──
-    if (hasToken(tokens, "englhorn") || (hasToken(tokens, "english") && hasToken(tokens, "horn"))) {
-        return {{TimbreFamily::SaxReed, "English Horn", dncHint}, 86, "keyword:english-horn"};
-    }
-
-    // ── Brass (checked before generic "bs" suffix so "Tbn Bs" resolves as Trombone Brass!) ──
-    if (hasAnyToken(tokens, {"trombone", "tbn", "trb"})) {
-        return {{TimbreFamily::Brass, "Trombone", dncHint}, 86, "keyword:trombone"};
-    }
-    if (hasAnyToken(tokens, {"trumpet", "trp", "tpt", "tp", "cornet", "flugel", "flugelhorn"})) {
-        return {{TimbreFamily::Brass, "Trumpet", dncHint}, 86, "keyword:trumpet"};
-    }
-    if (hasAnyToken(tokens, {"brass", "brs", "horn", "horns", "tuba", "bigband", "fanfare", "blech"})) {
-        return {{TimbreFamily::Brass, "Brass Section", dncHint}, 84, "keyword:brass"};
-    }
-
-    // ── Sax / Reed ──
-    if (hasAnyToken(tokens, {"sax", "saxophone", "altosax", "tenorsax", "sopranosax", "barisax"})) {
-        std::string sub = "Saxophone";
-        if (hasToken(tokens, "alto") || hasToken(tokens, "altosax")) sub = "Alto Sax";
-        else if (hasToken(tokens, "tenor") || hasToken(tokens, "tenorsax")) sub = "Tenor Sax";
-        else if (hasToken(tokens, "soprano") || hasToken(tokens, "sopranosax")) sub = "Soprano Sax";
-        else if (hasAnyToken(tokens, {"bari", "baritone", "barisax"})) sub = "Baritone Sax";
-        return {{TimbreFamily::SaxReed, std::move(sub), dncHint}, 86, "keyword:sax"};
-    }
-    if (hasAnyToken(tokens, {"oboe", "clarinet", "clar", "cl", "bassoon", "woodwind", "englhorn"}) ||
-        (hasToken(tokens, "reed") && !hasAnyToken(tokens, {"organ", "org", "orgel", "accordion", "accord", "harmonica"}))) {
-        std::string sub = "Reed / Woodwind";
-        if (hasToken(tokens, "oboe")) sub = "Oboe";
-        else if (hasAnyToken(tokens, {"clarinet", "clar", "cl"})) sub = "Clarinet";
-        else if (hasToken(tokens, "bassoon")) sub = "Bassoon";
-        return {{TimbreFamily::SaxReed, std::move(sub), dncHint}, 84, "keyword:reed"};
-    }
-
-    // ── Flute / Pipe ──
-    if (hasAnyToken(tokens, {"flute", "fl", "flt", "piccolo", "picc", "panflute", "panpipe",
-                             "recorder", "whistle", "ocarina", "shakuhachi", "quena", "flote"})) {
-        std::string sub = "Flute";
-        if (hasAnyToken(tokens, {"piccolo", "picc"})) sub = "Piccolo";
-        else if (hasAnyToken(tokens, {"panflute", "panpipe"})) sub = "Pan Flute";
-        else if (hasToken(tokens, "shakuhachi")) sub = "Shakuhachi";
-        return {{TimbreFamily::FlutePipe, std::move(sub), dncHint}, 85, "keyword:flute"};
-    }
-
-    // ── Guitars (Acoustic vs Electric) ──
-    if (hasAnyToken(tokens, {"acgt", "acgtr", "agtr", "a.gtr", "nylon", "nyl", "nylgt",
-                             "classicgt", "steel", "stl", "stlgt", "folkgt", "12str", "flamenco", "spanishgt"})) {
-        std::string sub = "Steel Acoustic Guitar";
-        if (hasAnyToken(tokens, {"nylon", "nyl", "nylgt", "classic", "classicgt", "flamenco", "spanishgt"})) {
-            sub = "Nylon Acoustic Guitar";
-        }
-        return {{TimbreFamily::AcousticGuitar, std::move(sub), dncHint}, 86, "keyword:acoustic-guitar"};
-    }
-    // Do not let bare "overdrive"/"dist"/"crunch" hijack "Overdrive_Lead", "Dist_Synth", or "Overdrive_Bass".
-    const bool hasNonGuitarHost = hasAnyToken(tokens, {"lead", "synth", "syn", "bass", "bs", "organ", "org"});
-    if (hasAnyToken(tokens, {"elgt", "elgtr", "egtr", "e.gtr", "clngt", "strat", "tele", "lespaul",
-                             "jazzgt", "jazzgtr", "distgt", "odgt",
-                             "rockgt", "mutedgt", "wahgt", "funkgt", "solidgt"}) ||
-        (!hasNonGuitarHost && hasAnyToken(tokens, {"dist", "overdrive", "crunch"}))) {
-        std::string sub = "Clean Electric Guitar";
-        if (hasAnyToken(tokens, {"dist", "distgt", "overdrive", "odgt", "crunch", "rockgt", "metal"})) {
-            sub = "Distortion Electric Guitar";
-        } else if (hasAnyToken(tokens, {"jazz", "jazzgt", "jazzgtr", "hollow"})) {
-            sub = "Jazz Electric Guitar";
-        } else if (hasAnyToken(tokens, {"mute", "muted", "mutedgt", "funk", "funkgt"})) {
-            sub = "Muted Electric Guitar";
-        }
-        return {{TimbreFamily::ElectricGuitar, std::move(sub), dncHint}, 86, "keyword:electric-guitar"};
-    }
-    if (hasAnyToken(tokens, {"guitar", "gtr", "gt"})) {
-        if (hasAnyToken(tokens, {"ac", "acoust", "acoustic", "nylon", "classic", "steel", "folk"})) {
-            const std::string sub = hasAnyToken(tokens, {"nylon", "classic"})
-                                        ? "Nylon Acoustic Guitar"
-                                        : "Steel Acoustic Guitar";
-            return {{TimbreFamily::AcousticGuitar, sub, dncHint}, 86, "keyword:acoustic-guitar-pair"};
-        }
-        if (hasAnyToken(tokens, {"e", "el", "elec", "electric", "clean", "cln", "strat", "jazz", "rock", "dist", "overdrive", "solid"})) {
-            std::string sub = "Clean Electric Guitar";
-            if (hasAnyToken(tokens, {"dist", "overdrive", "rock"})) sub = "Distortion Electric Guitar";
-            else if (hasToken(tokens, "jazz")) sub = "Jazz Electric Guitar";
-            return {{TimbreFamily::ElectricGuitar, std::move(sub), dncHint}, 86, "keyword:electric-guitar-pair"};
-        }
-        return {{TimbreFamily::AcousticGuitar, "Acoustic Guitar", dncHint}, 78, "keyword:guitar-generic"};
-    }
-
-    // ── Basses (Synth / Acoustic / Electric) ──
-    if (hasAnyToken(tokens, {"synbs", "synthbass", "subbass", "acidbass", "303", "moogbass", "analogbass"}) ||
-        (hasAnyToken(tokens, {"synth", "syn", "sub", "analog", "acid", "moog"}) && hasAnyToken(tokens, {"bass", "bs"}))) {
-        return {{TimbreFamily::SynthBass, "Synth Bass", dncHint}, 86, "keyword:synth-bass"};
-    }
-    if (hasAnyToken(tokens, {"acbs", "abass", "a.bass", "doublebass", "contrabass", "contrabs", "woodbass"}) ||
-        (hasAnyToken(tokens, {"ac", "acoust", "acoustic", "upright", "wood", "double"}) && hasAnyToken(tokens, {"bass", "bs"}))) {
-        return {{TimbreFamily::AcousticBass, "Acoustic Upright Bass", dncHint}, 86, "keyword:acoustic-bass"};
-    }
-    if (hasAnyToken(tokens, {"fingbs", "pickbs", "slapbs", "ebass", "e.bass", "jbass", "pbass", "fretless"})) {
-        std::string sub = "Finger Electric Bass";
-        if (hasAnyToken(tokens, {"pick", "pickbs"})) sub = "Pick Electric Bass";
-        else if (hasAnyToken(tokens, {"slap", "slapbs"})) sub = "Slap Electric Bass";
-        else if (hasToken(tokens, "fretless")) sub = "Fretless Electric Bass";
-        return {{TimbreFamily::ElectricBass, std::move(sub), dncHint}, 86, "keyword:electric-bass"};
-    }
-    if (hasAnyToken(tokens, {"bass", "bs"})) {
-        if (hasAnyToken(tokens, {"finger", "pick", "slap", "electric", "elec", "el", "e"})) {
-            std::string sub = "Finger Electric Bass";
-            if (hasToken(tokens, "pick")) sub = "Pick Electric Bass";
-            else if (hasToken(tokens, "slap")) sub = "Slap Electric Bass";
-            return {{TimbreFamily::ElectricBass, std::move(sub), dncHint}, 86, "keyword:electric-bass"};
-        }
-        return {{TimbreFamily::ElectricBass, "Finger Electric Bass", dncHint}, 78, "keyword:bass-generic"};
-    }
-
-    // ── Piano (Acoustic) ──
-    if (hasAnyToken(tokens, {"piano", "pno", "grand", "honky", "klavier", "austrian"})) {
-        std::string sub = "Acoustic Grand Piano";
-        const bool specific = hasAnyToken(tokens, {"grand", "bright", "honky", "austrian"});
-        if (hasToken(tokens, "bright")) sub = "Bright Acoustic Piano";
-        else if (hasToken(tokens, "honky")) sub = "Honky-Tonk Piano";
-        return {{TimbreFamily::Piano, std::move(sub), dncHint}, 86,
-                specific ? "keyword:piano" : "keyword:piano-generic"};
-    }
-
-    // ── Plucked Strings (Harp, Banjo, Mandolin, Ukulele — never shadowed by Harpsichord) ──
-    if (hasAnyToken(tokens, {"harp", "banjo", "mandolin", "mando", "ukulele", "uke",
-                             "lute", "pizz", "pizzicato", "balalaika", "cavaquinho", "plucked"})) {
-        std::string sub = "Plucked Strings";
-        if (hasToken(tokens, "harp")) sub = "Orchestral Harp";
-        else if (hasToken(tokens, "banjo")) sub = "Banjo";
-        else if (hasAnyToken(tokens, {"mandolin", "mando"})) sub = "Mandolin";
-        else if (hasAnyToken(tokens, {"ukulele", "uke"})) sub = "Ukulele";
-        else if (hasAnyToken(tokens, {"pizz", "pizzicato"})) sub = "Pizzicato Strings";
-        return {{TimbreFamily::PluckedStrings, std::move(sub), dncHint}, 84, "keyword:plucked"};
-    }
-
-    // ── Strings ──
-    if (hasAnyToken(tokens, {"str", "strs", "string", "strings", "orch", "orchestra", "orchestral",
-                             "vln", "violin", "violins", "viola", "cel", "cello", "ensemble",
-                             "streicher", "legatostr", "stringensemble", "stringensemblednc"})) {
-        std::string sub = "String Ensemble";
-        if (hasAnyToken(tokens, {"vln", "violin"})) sub = "Solo Violin";
-        else if (hasAnyToken(tokens, {"cel", "cello"})) sub = "Solo Cello";
-        return {{TimbreFamily::Strings, std::move(sub), dncHint}, 85, "keyword:strings"};
-    }
-
-    // ── Choir / Vocal Pad ──
-    if (hasAnyToken(tokens, {"choir", "chor", "vox", "vocal", "voice", "aah", "aahs", "ooh", "oohs", "gospel"})) {
-        return {{TimbreFamily::ChoirPad, "Choir / Vocal Pad", dncHint}, 85, "keyword:choir"};
-    }
-
-    // ── Mallet / Chromatic Percussion ──
-    if (hasAnyToken(tokens, {"marimba", "vibe", "vibes", "vibraphone", "xylo", "xylophone",
-                             "glock", "glockenspiel", "celesta", "kalimba", "bell", "bells",
-                             "tubular", "chimes", "steeldrum", "mallet", "timpani", "dulcimer"})) {
-        std::string sub = "Vibraphone / Mallet";
-        if (hasToken(tokens, "marimba")) sub = "Marimba";
-        else if (hasAnyToken(tokens, {"xylo", "xylophone"})) sub = "Xylophone";
-        else if (hasAnyToken(tokens, {"glock", "glockenspiel"})) sub = "Glockenspiel";
-        else if (hasToken(tokens, "celesta")) sub = "Celesta";
-        else if (hasToken(tokens, "timpani")) sub = "Timpani";
-        else if (hasAnyToken(tokens, {"bell", "bells", "tubular", "chimes"})) sub = "Tubular Bells";
-        return {{TimbreFamily::MalletPerc, std::move(sub), dncHint}, 85, "keyword:mallet"};
-    }
-
-    // ── Ethnic Melodic ──
-    if (hasAnyToken(tokens, {"sitar", "koto", "shamisen", "oud", "kanun", "qanun", "ney",
-                             "bouzouki", "bagpipe", "erhu", "guzheng", "pipa", "santoor",
-                             "saz", "fiddle", "shanai", "duduk", "ethnic", "oriental"})) {
-        std::string sub = "Ethnic Melodic";
-        if (hasToken(tokens, "sitar")) sub = "Sitar";
-        else if (hasToken(tokens, "oud")) sub = "Oud";
-        else if (hasToken(tokens, "koto")) sub = "Koto";
-        else if (hasToken(tokens, "bouzouki")) sub = "Bouzouki";
-        return {{TimbreFamily::EthnicMelodic, std::move(sub), dncHint}, 84, "keyword:ethnic"};
-    }
-
-    // ── Synth Pad (checked before generic Synth Lead) ──
-    if (hasAnyToken(tokens, {"pad", "warm", "warmpad", "sweep", "atmos", "atmosphere",
-                             "halo", "polysyn", "obpad", "juppad", "synthpad", "synpad", "stringpad"}) ||
-        (hasToken(tokens, "ob") && hasToken(tokens, "pad"))) {
-        std::string sub = hasAnyToken(tokens, {"warm", "warmpad", "ob", "obpad"}) ? "Warm Analog Pad" : "Synth Pad";
-        return {{TimbreFamily::SynthPad, std::move(sub), dncHint}, 84, "keyword:synth-pad"};
-    }
-
-    // ── Synth Lead ──
-    if (hasAnyToken(tokens, {"lead", "synlead", "sawlead", "sqlead", "square", "saw",
-                             "arp", "arpeggio", "synth", "syn", "mini", "moog", "porta", "supersaw", "plucksyn"})) {
-        std::string sub = "Synth Lead";
-        if (hasAnyToken(tokens, {"saw", "sawlead", "supersaw"})) sub = "Sawtooth Lead";
-        else if (hasAnyToken(tokens, {"square", "sqlead"})) sub = "Square Lead";
-        else if (hasAnyToken(tokens, {"mini", "moog"})) sub = "Analog Mono Lead";
-        return {{TimbreFamily::SynthLead, std::move(sub), dncHint}, 82, "keyword:synth-lead"};
-    }
-
-    return {};
+    const auto m = classifyYamahaTrackName(name, role, korg_ch);
+    return KeywordMatch{m.sub, m.confidence, m.matched_rule, m.is_fx_candidate};
 }
 
 inline bool isGenericKeywordRule(std::string_view rule) noexcept {
@@ -1038,13 +536,97 @@ inline TrackTimbreProfile profileTrackTimbre(
     const bool isPercTarget = (korg_ch == kPercCh || role == uasf::TrackRole::Percussion);
     const bool isDrumTarget = (korg_ch == kDrumCh || role == uasf::TrackRole::Drum);
 
-    // ── Signal 1: Yamaha Bank/PC Taxonomy ──
+    // Populate structured Phase 7 voice-identity evidence.
+    prof.evidence.bank_class = classifyYamahaBank(yamaha_msb, yamaha_lsb);
+    prof.evidence.name_family = kw.sub.family;
+    prof.evidence.is_fx_only_track = kw.is_fx_candidate;
+    if (sig.note_count > 0) {
+        if (sig.max_polyphony <= 1 && sig.pitch_median <= 48) {
+            prof.evidence.signal_family = TimbreFamily::ElectricBass;
+        } else if (sig.max_polyphony >= 3 && sig.mean_duration_beats >= 1.8) {
+            prof.evidence.signal_family = (role == uasf::TrackRole::Pad) ? TimbreFamily::SynthPad : TimbreFamily::Strings;
+        } else if (sig.max_polyphony >= 3 && sig.has_strum_offsets) {
+            prof.evidence.signal_family = TimbreFamily::AcousticGuitar;
+        } else if (sig.max_polyphony >= 3) {
+            prof.evidence.signal_family = TimbreFamily::Piano;
+        }
+    }
+
+    // ── Signal 1: Primary-Doc Verified Yamaha Voice Catalog + Bank Taxonomy ──
     if (validBank && validPc) {
-        // 1a. XG Drum Kits (127/0)
-        if (yamaha_msb == 127 && yamaha_lsb == 0) {
+        // 1.0 Primary-Doc Verified Yamaha Voice Catalog (handles MSB=8, MSB=104, MSB=127/8, MSB=126/8, MSB=0).
+        if (const auto* cat = lookupVerifiedYamahaVoice(yamaha_msb, yamaha_lsb, yamaha_pc)) {
+            prof.evidence.catalog_family = cat->family;
+            prof.evidence.is_catalog_megavoice = cat->is_megavoice;
+            prof.evidence.is_catalog_sart = cat->is_sart;
+
+            if (isDrumTarget || isPercTarget) {
+                TimbreSubFamily sub{};
+                sub.family = isPercTarget ? TimbreFamily::PercussionKit : TimbreFamily::DrumKit;
+                sub.sub_family = (cat->is_drum_kit && cat->sub_family && cat->sub_family[0])
+                                     ? std::string(cat->sub_family)
+                                     : (isPercTarget ? "Percussion Kit" : "Drum Kit");
+                sub.prefers_dnc = cat->is_sart || cat->is_megavoice || nameDnc || (yamaha_msb == 127 && yamaha_lsb == 8);
+                prof.inferred = std::move(sub);
+                prof.evidence.verification = VerificationStatus::PrimaryDocVerified;
+                prof.confidence = 95;
+                prof.rationale = std::string("yamaha-catalog:") + cat->voice_name;
+                return prof;
+            }
+
+            // Dedicated FX-only trigger track using a verified MegaVoice (e.g., "StGt FX" on 8/0/1 Mega SteelGuitar).
+            if (kw.is_fx_candidate) {
+                prof.inferred = {cat->family, "Guitar Articulation FX", true};
+                prof.evidence.is_fx_only_track = true;
+                prof.evidence.verification = VerificationStatus::PrimaryDocVerified;
+                prof.confidence = 84;
+                prof.rationale = std::string("yamaha-catalog-fx:") + cat->voice_name;
+                return prof;
+            }
+
+            // Conflict check: explicit track name contradicting verified catalog family -> flag conflict!
+            if (kw.confidence > 0 && kw.sub.family != TimbreFamily::Unknown &&
+                evaluateFamilyCompatibility(cat->family, kw.sub.family) == FamilyCompatibility::ForbiddenCrossFamily) {
+                prof.inferred = {cat->family, cat->sub_family, cat->is_megavoice || cat->is_sart || nameDnc};
+                prof.evidence.signal_conflict = true;
+                prof.evidence.verification = VerificationStatus::UnknownUnverified;
+                prof.evidence.conflict_detail = std::string("catalog ") + timbreFamilyName(cat->family) +
+                                                " contradicts track name " + timbreFamilyName(kw.sub.family);
+                prof.confidence = 32;
+                prof.rationale = std::string("yamaha-catalog-conflict:") + cat->voice_name;
+                return prof;
+            }
+
+            TimbreSubFamily sub{cat->family, cat->sub_family, cat->is_megavoice || cat->is_sart || nameDnc};
+            if (kw.confidence > 0 && kw.sub.family == cat->family &&
+                !timbre_detail::isGenericKeywordRule(kw.matched_rule)) {
+                sub.sub_family = kw.sub.sub_family;
+            }
+            prof.inferred = std::move(sub);
+            prof.evidence.verification = VerificationStatus::PrimaryDocVerified;
+            prof.confidence = 94;
+            prof.rationale = std::string("yamaha-catalog:") + cat->voice_name;
+            return prof;
+        }
+
+        // 1a. XG Drum Kits (127/0) & Genos Revo! Drum Kits (127/8 unverified PC)
+        if (yamaha_msb == 127 && (yamaha_lsb == 0 || yamaha_lsb == 8)) {
+            const bool isRevo127 = (yamaha_lsb == 8);
             TimbreSubFamily sub{};
             sub.family = isPercTarget ? TimbreFamily::PercussionKit : TimbreFamily::DrumKit;
-            sub.prefers_dnc = nameDnc;
+            sub.prefers_dnc = isRevo127 || nameDnc;
+            if (isRevo127) {
+                sub.sub_family = (kw.confidence > 0 && kw.sub.family == sub.family &&
+                                  kw.matched_rule != "keyword:drum-kit" && kw.matched_rule != "keyword:perc")
+                                     ? ("Revo! " + kw.sub.sub_family)
+                                     : (isPercTarget ? "Revo! Percussion Kit" : "Revo! Standard Pop Drum Kit");
+                prof.inferred = std::move(sub);
+                prof.evidence.verification = (kw.confidence > 0) ? VerificationStatus::SemanticCorroborated
+                                                                 : VerificationStatus::CorpusObservedUnverified;
+                prof.confidence = 84;
+                prof.rationale = "yamaha-bank:127/8-revo-drum";
+                return prof;
+            }
             if (yamaha_pc <= 7) {
                 sub.sub_family = isPercTarget ? "Standard Percussion Kit" : "Standard Drum Kit";
             } else if (yamaha_pc <= 15) {
@@ -1069,20 +651,18 @@ inline TrackTimbreProfile profileTrackTimbre(
             } else {
                 sub.sub_family = isPercTarget ? "Standard Percussion Kit" : "Pop / Studio Drum Kit";
             }
-            // Refine sub-family with explicit kit keywords only when the keyword agrees
-            // with the bank/channel family (never let a DrumKit keyword like "Rock Drum Kit"
-            // clobber a PercussionKit track's "Standard Percussion Kit" sub-family).
             if (kw.confidence > 0 && kw.sub.family == sub.family &&
                 kw.matched_rule != "keyword:drum-kit" && kw.matched_rule != "keyword:perc") {
                 sub.sub_family = kw.sub.sub_family;
             }
             prof.inferred = std::move(sub);
+            prof.evidence.verification = VerificationStatus::PrimaryDocVerified;
             prof.confidence = 94;
             prof.rationale = "yamaha-bank:127/0-xg-drum";
             return prof;
         }
 
-        // 1b. Genos Revo! Drums (62/100)
+        // 1b. Corpus-Observed Genos Revo! Drums (62/100)
         if (yamaha_msb == 62 && yamaha_lsb == 100) {
             TimbreSubFamily sub{};
             sub.family = isPercTarget ? TimbreFamily::PercussionKit : TimbreFamily::DrumKit;
@@ -1102,16 +682,17 @@ inline TrackTimbreProfile profileTrackTimbre(
                 sub.sub_family = isPercTarget ? "Revo! Percussion Kit" : "Revo! Standard Pop Drum Kit";
             }
             prof.inferred = std::move(sub);
-            prof.confidence = 95;
+            prof.evidence.verification = VerificationStatus::CorpusObservedUnverified;
+            prof.confidence = 90;
             prof.rationale = "yamaha-bank:62/100-revo-drum";
             return prof;
         }
 
-        // 1c. Yamaha SFX / Oriental / Percussion Kits (126/0)
-        if (yamaha_msb == 126 && yamaha_lsb == 0) {
+        // 1c. Yamaha SFX / Oriental / Percussion Kits (126/0 or 126/8)
+        if (yamaha_msb == 126 && (yamaha_lsb == 0 || yamaha_lsb == 8)) {
             TimbreSubFamily sub{};
             sub.family = TimbreFamily::PercussionKit;
-            sub.prefers_dnc = nameDnc;
+            sub.prefers_dnc = nameDnc || (yamaha_lsb == 8);
             if (kw.confidence > 0 && kw.sub.family == sub.family &&
                 kw.matched_rule != "keyword:drum-kit" && kw.matched_rule != "keyword:perc") {
                 sub.sub_family = kw.sub.sub_family;
@@ -1123,18 +704,20 @@ inline TrackTimbreProfile profileTrackTimbre(
                 sub.sub_family = "Yamaha Percussion Kit";
             }
             prof.inferred = std::move(sub);
-            prof.confidence = 92;
-            prof.rationale = "yamaha-bank:126/0-sfx-perc";
+            prof.evidence.verification = (yamaha_lsb == 0) ? VerificationStatus::PrimaryDocVerified
+                                                           : VerificationStatus::CorpusObservedUnverified;
+            prof.confidence = (yamaha_lsb == 0) ? 92 : 82;
+            prof.rationale = (yamaha_lsb == 0) ? "yamaha-bank:126/0-sfx-perc" : "yamaha-bank:126/8-revo-sfx-perc";
             return prof;
         }
 
-        // 1d. MegaVoice Guitars (63/120)
+        // 1d. Corpus-Observed MegaVoice Guitars (63/120)
         if (yamaha_msb == 63 && yamaha_lsb == 120) {
             TimbreSubFamily sub{};
             sub.prefers_dnc = true;
-            if (kw.confidence > 0 && kw.matched_rule != "keyword:guitar-generic" &&
-                (kw.sub.family == TimbreFamily::AcousticGuitar ||
-                 kw.sub.family == TimbreFamily::ElectricGuitar)) {
+            const bool kwGuitar = (kw.confidence > 0 && kw.matched_rule != "keyword:guitar-generic" &&
+                                   isGuitarTimbreFamily(kw.sub.family));
+            if (kwGuitar) {
                 sub.family = kw.sub.family;
                 sub.sub_family = "MegaVoice " + kw.sub.sub_family;
             } else if (yamaha_pc <= 7) {
@@ -1154,19 +737,21 @@ inline TrackTimbreProfile profileTrackTimbre(
                 sub.sub_family = "MegaVoice Guitar";
             }
             prof.inferred = std::move(sub);
-            prof.confidence = 92;
+            prof.evidence.is_catalog_megavoice = true;
+            prof.evidence.verification = kwGuitar ? VerificationStatus::SemanticCorroborated
+                                                  : VerificationStatus::CorpusObservedUnverified;
+            prof.confidence = kwGuitar ? 84 : 78;
             prof.rationale = "yamaha-bank:63/120-megavoice-guitar";
             return prof;
         }
 
-        // 1e. MegaVoice Basses (63/60)
+        // 1e. Corpus-Observed MegaVoice Basses (63/60)
         if (yamaha_msb == 63 && yamaha_lsb == 60) {
             TimbreSubFamily sub{};
             sub.prefers_dnc = true;
-            if (kw.confidence > 0 && kw.matched_rule != "keyword:bass-generic" &&
-                (kw.sub.family == TimbreFamily::AcousticBass ||
-                 kw.sub.family == TimbreFamily::ElectricBass ||
-                 kw.sub.family == TimbreFamily::SynthBass)) {
+            const bool kwBass = (kw.confidence > 0 && kw.matched_rule != "keyword:bass-generic" &&
+                                 isBassTimbreFamily(kw.sub.family));
+            if (kwBass) {
                 sub.family = kw.sub.family;
                 sub.sub_family = "MegaVoice " + kw.sub.sub_family;
             } else if (yamaha_pc <= 1 || yamaha_pc == 32) {
@@ -1180,90 +765,168 @@ inline TrackTimbreProfile profileTrackTimbre(
                 sub.sub_family = "MegaVoice Finger Electric Bass";
             }
             prof.inferred = std::move(sub);
-            prof.confidence = 92;
+            prof.evidence.is_catalog_megavoice = true;
+            prof.evidence.verification = kwBass ? VerificationStatus::SemanticCorroborated
+                                                : VerificationStatus::CorpusObservedUnverified;
+            prof.confidence = kwBass ? 84 : 78;
             prof.rationale = "yamaha-bank:63/60-megavoice-bass";
             return prof;
         }
 
-        // 1f. Additional MegaVoice Bank (8/60)
-        if (yamaha_msb == 8 && yamaha_lsb == 60) {
-            TimbreSubFamily sub = timbre_detail::classifyGmProgramChange(yamaha_pc);
-            sub.prefers_dnc = true;
-            if (sub.family == TimbreFamily::Unknown) {
-                if (kw.confidence > 0) sub = kw.sub;
-                else if (korg_ch == kBassCh || role == uasf::TrackRole::Bass) {
-                    sub.family = TimbreFamily::ElectricBass;
-                    sub.sub_family = "MegaVoice Electric Bass";
-                } else {
-                    sub.family = TimbreFamily::AcousticGuitar;
-                    sub.sub_family = "MegaVoice Guitar";
-                }
-                sub.prefers_dnc = true;
-            }
-            prof.inferred = std::move(sub);
-            prof.confidence = 90;
-            prof.rationale = "yamaha-bank:8/60-megavoice";
-            return prof;
-        }
-
-        // 1g. GM/XG (msb=0), Genos Panel/S.Art (msb=8), Genos Live/Cool/Sweet (msb=104)
-        if (yamaha_msb == 0 || yamaha_msb == 8 || yamaha_msb == 104) {
-            // Never classify a Drum/Perc channel as a melodic GM sound.
+        // 1f. STRICTLY NON-GM Yamaha Panel / MegaVoice / S.Art / S.Art2 Bank (MSB == 8)
+        // HARD PROHIBITION (Phase 7 RC-01): NEVER call classifyGmProgramChange() on MSB=8!
+        if (yamaha_msb == 8) {
+            const bool isSArt = (yamaha_lsb >= 64);
+            const bool isMegaLsb = (yamaha_lsb == 0 || yamaha_lsb == 60);
             if (isDrumTarget || isPercTarget) {
                 TimbreSubFamily sub{};
                 sub.family = isPercTarget ? TimbreFamily::PercussionKit : TimbreFamily::DrumKit;
                 sub.sub_family = (kw.confidence > 0 && kw.sub.family == sub.family)
                                      ? kw.sub.sub_family
                                      : (isPercTarget ? "Percussion Kit" : "Drum Kit");
-                sub.prefers_dnc = nameDnc || (yamaha_msb == 8 && yamaha_lsb >= 64);
+                sub.prefers_dnc = nameDnc || isSArt;
                 prof.inferred = std::move(sub);
+                prof.evidence.verification = VerificationStatus::SemanticCorroborated;
+                prof.confidence = 80;
+                prof.rationale = "yamaha-bank:8-drum-role-guard";
+                return prof;
+            }
+
+            if (kw.confidence > 0 && kw.sub.family != TimbreFamily::Unknown) {
+                TimbreSubFamily sub = kw.sub;
+                sub.prefers_dnc = sub.prefers_dnc || isSArt || isMegaLsb || nameDnc;
+                prof.inferred = std::move(sub);
+                prof.evidence.is_fx_only_track = kw.is_fx_candidate;
+                prof.evidence.is_catalog_megavoice = isMegaLsb;
+                prof.evidence.is_catalog_sart = isSArt;
+
+                // Signal contradiction check (e.g. Bass keyword on high poly chord track).
+                const bool kwIsBass = isBassTimbreFamily(prof.inferred.family);
+                const bool sigContradictsBass =
+                    kwIsBass && (korg_ch >= kAcc1Ch) && (sig.note_count > 0) &&
+                    (sig.max_polyphony >= 3u && sig.pitch_median >= 48u);
+                const bool sigContradictsNonBass =
+                    !kwIsBass && (korg_ch == kBassCh) && (sig.note_count > 0) &&
+                    (sig.max_polyphony <= 1u && sig.pitch_median <= 48u);
+                if (sigContradictsBass || sigContradictsNonBass) {
+                    prof.evidence.signal_conflict = true;
+                    prof.evidence.verification = VerificationStatus::UnknownUnverified;
+                    prof.evidence.conflict_detail = "MSB=8 track name contradicts MIDI signal register/polyphony";
+                    prof.confidence = 30;
+                    prof.rationale = "yamaha-bank:8-non-gm-signal-conflict";
+                    return prof;
+                }
+
+                prof.evidence.verification = VerificationStatus::SemanticCorroborated;
+                // Hard ceiling for semantic inference (NEVER >= 85, NEVER ExactCatalog!).
+                prof.confidence = std::min<uint8_t>(kw.confidence, uint8_t{84});
+                prof.rationale = isSArt ? "yamaha-bank:8-sart-semantic"
+                                        : (isMegaLsb ? "yamaha-bank:8-megavoice-semantic"
+                                                     : "yamaha-bank:8-panel-semantic");
+                return prof;
+            }
+
+            if (korg_ch == kBassCh || role == uasf::TrackRole::Bass) {
+                prof.inferred = {TimbreFamily::ElectricBass, "Finger Electric Bass", isSArt || isMegaLsb || nameDnc};
+                prof.evidence.verification = VerificationStatus::SemanticCorroborated;
+                prof.confidence = 78;
+                prof.rationale = "yamaha-bank:8-panel-bass-role";
+                return prof;
+            }
+
+            // Unverified MSB=8 with generic/empty track name MUST NOT guess GM PC!
+            // Fail closed as UnknownUnverified (confidence <= 34, NEVER auto-selected!).
+            prof.inferred = {TimbreFamily::Unknown, "Unverified Yamaha MSB=8 Voice", isSArt || isMegaLsb || nameDnc};
+            prof.evidence.verification = VerificationStatus::UnknownUnverified;
+            prof.confidence = 0;
+            prof.rationale = "yamaha-bank:8-non-gm-unverified";
+            return prof;
+        }
+
+        // 1g. Semi-GM Genos Panel Bank (MSB == 104: partially GM-like, NOT guaranteed 1:1!)
+        // Verified non-GM exceptions (e.g. 104/19/5 CFX BalladMix1) already resolved in 1.0 above.
+        if (yamaha_msb == 104) {
+            if (isDrumTarget || isPercTarget) {
+                TimbreSubFamily sub{};
+                sub.family = isPercTarget ? TimbreFamily::PercussionKit : TimbreFamily::DrumKit;
+                sub.sub_family = (kw.confidence > 0 && kw.sub.family == sub.family)
+                                     ? kw.sub.sub_family
+                                     : (isPercTarget ? "Percussion Kit" : "Drum Kit");
+                sub.prefers_dnc = nameDnc;
+                prof.inferred = std::move(sub);
+                prof.evidence.verification = VerificationStatus::SemanticCorroborated;
+                prof.confidence = 80;
+                prof.rationale = "yamaha-bank:104-drum-role-guard";
+                return prof;
+            }
+
+            // Track name takes precedence over unverified MSB=104 GM PC heuristic!
+            if (kw.confidence > 0 && kw.sub.family != TimbreFamily::Unknown) {
+                prof.inferred = kw.sub;
+                prof.evidence.verification = VerificationStatus::SemanticCorroborated;
+                prof.confidence = std::min<uint8_t>(kw.confidence, uint8_t{84});
+                prof.rationale = "yamaha-bank:104-name-semantic";
+                return prof;
+            }
+
+            // Generic/empty track name on MSB=104: weak approximate GM PC hint ONLY
+            // (CorpusObservedUnverified -> MatchClass::ApproximateSameFamily <= 71, NEVER ExactCatalog!).
+            TimbreSubFamily gm = timbre_detail::classifyGmProgramChange(yamaha_pc);
+            if (gm.family != TimbreFamily::Unknown) {
+                gm.prefers_dnc = nameDnc;
+                prof.inferred = std::move(gm);
+                prof.evidence.verification = VerificationStatus::CorpusObservedUnverified;
+                prof.confidence = 70;
+                prof.rationale = "yamaha-bank:104-weak-gm-hint";
+                return prof;
+            }
+        }
+
+        // 1h. Official GM / XG Normal Bank (MSB == 0)
+        if (yamaha_msb == 0) {
+            if (isDrumTarget || isPercTarget) {
+                TimbreSubFamily sub{};
+                sub.family = isPercTarget ? TimbreFamily::PercussionKit : TimbreFamily::DrumKit;
+                sub.sub_family = (kw.confidence > 0 && kw.sub.family == sub.family)
+                                     ? kw.sub.sub_family
+                                     : (isPercTarget ? "Percussion Kit" : "Drum Kit");
+                sub.prefers_dnc = nameDnc;
+                prof.inferred = std::move(sub);
+                prof.evidence.verification = VerificationStatus::SemanticCorroborated;
                 prof.confidence = 80;
                 prof.rationale = "drum-role-guard";
                 return prof;
             }
 
             TimbreSubFamily gm = timbre_detail::classifyGmProgramChange(yamaha_pc);
-            const bool isSArt = (yamaha_msb == 8 && yamaha_lsb >= 64);
-            gm.prefers_dnc = isSArt || nameDnc;
-
-            // Yamaha Panel bank (msb==8) occasionally hosts non-GM bass PCs on dedicated Bass tracks
-            // (e.g. 8/37/17 Bass). If role/channel is explicitly Bass and GM PC is non-bass, trust Bass role/keyword.
-            const bool isBassChannel = (korg_ch == kBassCh || role == uasf::TrackRole::Bass);
-            const bool gmIsBass = (gm.family == TimbreFamily::AcousticBass ||
-                                   gm.family == TimbreFamily::ElectricBass ||
-                                   gm.family == TimbreFamily::SynthBass);
-            if (yamaha_msb == 8 && isBassChannel && !gmIsBass) {
-                if (kw.confidence > 0 && (kw.sub.family == TimbreFamily::AcousticBass ||
-                                          kw.sub.family == TimbreFamily::ElectricBass ||
-                                          kw.sub.family == TimbreFamily::SynthBass)) {
-                    prof.inferred = kw.sub;
-                } else {
-                    prof.inferred = {TimbreFamily::ElectricBass, "Finger Electric Bass", gm.prefers_dnc};
-                }
-                prof.inferred.prefers_dnc = gm.prefers_dnc;
-                prof.confidence = 84;
-                prof.rationale = "yamaha-bank:8-panel-bass-role";
-                return prof;
-            }
+            gm.prefers_dnc = nameDnc;
 
             if (gm.family != TimbreFamily::Unknown) {
-                // Refine sub-family with explicit track-name nuance when family agrees (e.g. Wurlitzer vs Rhodes),
-                // but NEVER let a generic keyword ("Guitar", "Bass", "Piano") overwrite a specific GM sub-family.
+                // Conflict check: explicit non-generic track name contradicting GM/XG family!
+                if (kw.confidence > 0 && kw.sub.family != TimbreFamily::Unknown &&
+                    evaluateFamilyCompatibility(gm.family, kw.sub.family) == FamilyCompatibility::ForbiddenCrossFamily) {
+                    prof.inferred = kw.sub;
+                    prof.evidence.signal_conflict = true;
+                    prof.evidence.verification = VerificationStatus::UnknownUnverified;
+                    prof.evidence.conflict_detail = std::string("GM PC family ") + timbreFamilyName(gm.family) +
+                                                    " contradicts track name " + timbreFamilyName(kw.sub.family);
+                    prof.confidence = 32;
+                    prof.rationale = "yamaha-bank:0-gm-name-conflict";
+                    return prof;
+                }
                 if (kw.confidence > 0 && kw.sub.family == gm.family &&
                     !timbre_detail::isGenericKeywordRule(kw.matched_rule)) {
                     gm.sub_family = kw.sub.sub_family;
                 }
                 prof.inferred = std::move(gm);
-                prof.confidence = (yamaha_msb == 0) ? 92 : (isSArt ? 90 : 88);
-                prof.rationale = (yamaha_msb == 0)
-                                     ? "yamaha-bank:0-gm-xg"
-                                     : (isSArt ? "yamaha-bank:8-sart"
-                                               : (yamaha_msb == 8 ? "yamaha-bank:8-panel" : "yamaha-bank:104-live-cool-sweet"));
+                prof.evidence.verification = VerificationStatus::PrimaryDocVerified;
+                prof.confidence = 92;
+                prof.rationale = "yamaha-bank:0-gm-xg";
                 return prof;
             }
-            if (yamaha_msb == 0 && yamaha_pc >= 120 && kw.confidence == 0) {
-                // Explicit GM Sound Effects (PC 120..127) must fail closed rather than falling into Signal-3.
+            if (yamaha_pc >= 120 && kw.confidence == 0) {
                 prof.inferred = {TimbreFamily::Unknown, "Sound Effect", false};
+                prof.evidence.verification = VerificationStatus::UnknownUnverified;
                 prof.confidence = 0;
                 prof.rationale = "yamaha-bank:0-gm-sfx-unsupported";
                 return prof;
@@ -1275,13 +938,15 @@ inline TrackTimbreProfile profileTrackTimbre(
         TimbreSubFamily gm = timbre_detail::classifyGmProgramChange(yamaha_pc);
         if (kw.confidence >= 80) {
             prof.inferred = kw.sub;
-            prof.confidence = kw.confidence;
+            prof.evidence.verification = VerificationStatus::SemanticCorroborated;
+            prof.confidence = std::min<uint8_t>(kw.confidence, uint8_t{84});
             prof.rationale = kw.matched_rule;
             return prof;
         }
         if (gm.family != TimbreFamily::Unknown) {
             gm.prefers_dnc = nameDnc;
             prof.inferred = std::move(gm);
+            prof.evidence.verification = VerificationStatus::CorpusObservedUnverified;
             prof.confidence = 78;
             prof.rationale = "gm-pc-only";
             return prof;
@@ -1291,7 +956,8 @@ inline TrackTimbreProfile profileTrackTimbre(
     // ── Signal 2: Safe Token/Word-Boundary Keyword Matcher ──
     if (kw.confidence > 0 && kw.sub.family != TimbreFamily::Unknown) {
         prof.inferred = kw.sub;
-        prof.confidence = kw.confidence;
+        prof.evidence.verification = VerificationStatus::SemanticCorroborated;
+        prof.confidence = std::min<uint8_t>(kw.confidence, uint8_t{84});
         prof.rationale = kw.matched_rule;
 
         // BUG-P6-01 fail-closed guard: when an explicit private/expansion bank fell through Signal 1
@@ -1305,9 +971,7 @@ inline TrackTimbreProfile profileTrackTimbre(
               (yamaha_msb == 62 && yamaha_lsb == 100) ||
               (yamaha_msb == 63 && (yamaha_lsb == 60 || yamaha_lsb == 120)));
         if (isPrivateFallbackBank) {
-            const bool kwIsBass = (kw.sub.family == TimbreFamily::AcousticBass ||
-                                   kw.sub.family == TimbreFamily::ElectricBass ||
-                                   kw.sub.family == TimbreFamily::SynthBass);
+            const bool kwIsBass = isBassTimbreFamily(kw.sub.family);
             const bool sigContradictsBassKw =
                 kwIsBass && (korg_ch >= kAcc1Ch) && (sig.note_count > 0) &&
                 (sig.max_polyphony >= 3u && sig.pitch_median >= 48u);
@@ -1317,7 +981,9 @@ inline TrackTimbreProfile profileTrackTimbre(
             const bool privateSfxProgram =
                 (yamaha_msb >= 112 && yamaha_pc >= 120);
             if (sigContradictsBassKw || sigContradictsNonBassKw || privateSfxProgram) {
-                prof.confidence = std::min<uint8_t>(prof.confidence, uint8_t{35});
+                prof.evidence.signal_conflict = true;
+                prof.evidence.verification = VerificationStatus::UnknownUnverified;
+                prof.confidence = std::min<uint8_t>(prof.confidence, uint8_t{34});
                 prof.rationale += "+private-bank-signal-conflict";
             }
         }
@@ -1327,25 +993,28 @@ inline TrackTimbreProfile profileTrackTimbre(
     // ── Signal 3: Musical Signal Disambiguator + Role Fallback ──
     if (isDrumTarget) {
         prof.inferred = {TimbreFamily::DrumKit, "Drum Kit", nameDnc};
+        prof.evidence.verification = VerificationStatus::CorpusObservedUnverified;
         prof.confidence = 70;
         prof.rationale = "role:drum";
         return prof;
     }
     if (isPercTarget) {
         prof.inferred = {TimbreFamily::PercussionKit, "Percussion Kit", nameDnc};
+        prof.evidence.verification = VerificationStatus::CorpusObservedUnverified;
         prof.confidence = 70;
         prof.rationale = "role:percussion";
         return prof;
     }
     if (korg_ch == kBassCh || role == uasf::TrackRole::Bass) {
         prof.inferred = {TimbreFamily::ElectricBass, "Electric Bass", nameDnc};
+        prof.evidence.verification = VerificationStatus::CorpusObservedUnverified;
         prof.confidence = 72;
         prof.rationale = "role:bass";
         return prof;
     }
 
     // An explicit non-standard vendor-private bank MSB that went unrecognized by Signal-1
-    // AND had no Signal-2 keyword match must fail closed (confidence <= 35) instead of
+    // AND had no Signal-2 keyword match must fail closed (confidence <= 34) instead of
     // auto-selecting Piano/Strings/Pad purely from polyphony heuristics.
     const bool isRecognizedBankMsb =
         (yamaha_msb == 0 || yamaha_msb == 8 || yamaha_msb == 104 ||
@@ -1355,8 +1024,11 @@ inline TrackTimbreProfile profileTrackTimbre(
     const bool unrecognizedPrivateBank = (yamaha_msb >= 0 && !isRecognizedBankMsb);
     auto capPrivateBank = [&](TrackTimbreProfile& p) noexcept {
         if (unrecognizedPrivateBank) {
-            p.confidence = std::min<uint8_t>(p.confidence, uint8_t{35});
+            p.evidence.verification = VerificationStatus::UnknownUnverified;
+            p.confidence = std::min<uint8_t>(p.confidence, uint8_t{34});
             p.rationale += "+private-bank-cap";
+        } else {
+            p.evidence.verification = VerificationStatus::CorpusObservedUnverified;
         }
     };
 
@@ -1485,11 +1157,20 @@ inline std::vector<TrackTimbreProfile> profileStyleTracks(
             }
 
             const auto voice = extractSectionYamahaVoice(tr.events);
-            const auto [msb, lsb, pc] = voice;
+            auto [msb, lsb, pc] = voice;
+            if (pc < 0) {
+                if (const auto xgit = style.xg_sysex.parts.find(src_ch); xgit != style.xg_sysex.parts.end()) {
+                    const auto& xp = xgit->second;
+                    if (msb < 0 && xp.bank_msb.has_value()) msb = static_cast<int>(*xp.bank_msb);
+                    if (lsb < 0 && xp.bank_lsb.has_value()) lsb = static_cast<int>(*xp.bank_lsb);
+                    if (xp.program.has_value()) pc = static_cast<int>(*xp.program);
+                }
+            }
+            const auto eff_voice = std::make_tuple(msb, lsb, pc);
             if (msb >= 0 || lsb >= 0 || pc >= 0) {
-                acc.element_voices[sec.type] = voice;
+                acc.element_voices[sec.type] = eff_voice;
                 if (pc >= 0) {
-                    acc.voice_freq[voice]++;
+                    acc.voice_freq[eff_voice]++;
                     if (acc.dominant_pc < 0) {
                         acc.dominant_msb = msb;
                         acc.dominant_lsb = lsb;

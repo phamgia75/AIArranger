@@ -1030,8 +1030,7 @@ inline OfflineAcceptanceEvidence buildOfflineAcceptanceEvidence(
     ev.hard_invariant_violations = extra_hard_invariant_violations;
 
     for (const auto& tr : manifest.track_resolutions) {
-        const bool resolved =
-            (tr.status == "USER_OVERRIDE" || tr.status == "EXACT" || tr.status == "APPROX");
+        const bool resolved = isResolvedMatchStatus(tr.status);
         if (!resolved) {
             ++ev.unresolved_total_sounds;
             if (isCriticalTrackKey(tr.track_key)) {
@@ -1041,6 +1040,9 @@ inline OfflineAcceptanceEvidence buildOfflineAcceptanceEvidence(
                 ev.unresolved_non_critical_tracks.push_back(tr.track_key + " (" + tr.status + ")");
             }
         }
+    }
+    if (manifest.cross_family_contaminations > 0u) {
+        ev.hard_invariant_violations += manifest.cross_family_contaminations;
     }
 
     if (analyzer_report != nullptr) {

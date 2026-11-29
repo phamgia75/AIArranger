@@ -3,6 +3,7 @@
 
 #include "engine/uasf/types.h"
 #include "exporters/korg/korg_style_smf.h"
+#include "exporters/korg/yamaha_voice_catalog.h"
 
 #include <algorithm>
 #include <array>
@@ -166,6 +167,42 @@ inline bool isSArtSignal2(int yamaha_msb, int yamaha_lsb,
     return sart_bank || containsAny(lower_name, {"s.art", "sa2"});
 }
 
+inline InstrumentClass instrumentClassFromTimbreFamily(TimbreFamily fam) noexcept {
+    switch (fam) {
+        case TimbreFamily::AcousticGuitar:
+        case TimbreFamily::ElectricGuitar:
+        case TimbreFamily::PluckedStrings:
+            return InstrumentClass::GuitarPlucked;
+        case TimbreFamily::AcousticBass:
+        case TimbreFamily::ElectricBass:
+            return InstrumentClass::BassPlucked;
+        case TimbreFamily::SynthBass:
+        case TimbreFamily::SynthLead:
+        case TimbreFamily::SynthPad:
+        case TimbreFamily::ChoirPad:
+            return InstrumentClass::SynthLeadPad;
+        case TimbreFamily::Piano:
+        case TimbreFamily::ElectricPiano:
+        case TimbreFamily::Organ:
+        case TimbreFamily::Accordion:
+        case TimbreFamily::MalletPerc:
+            return InstrumentClass::PianoKeyboard;
+        case TimbreFamily::Strings:
+            return InstrumentClass::StringsOrchestral;
+        case TimbreFamily::Brass:
+        case TimbreFamily::SaxReed:
+        case TimbreFamily::FlutePipe:
+            return InstrumentClass::BrassWoodwind;
+        case TimbreFamily::EthnicMelodic:
+            return InstrumentClass::GuitarPlucked;
+        case TimbreFamily::DrumKit:
+        case TimbreFamily::PercussionKit:
+        case TimbreFamily::Unknown:
+            return InstrumentClass::Unknown;
+    }
+    return InstrumentClass::Unknown;
+}
+
 inline InstrumentClass inferInstrumentClass(
     int yamaha_msb, int yamaha_lsb, int yamaha_pc,
     const std::string& lower_name,
@@ -182,52 +219,31 @@ inline InstrumentClass inferInstrumentClass(
         return InstrumentClass::BassPlucked;
     }
 
-    // 2. Track name keywords (ordered to resolve compounds like "synth bass", "harpsi" vs "harp",
-    // "organ" vs "reed", and "tbn bs").
+    // 2. Unified Yamaha abbreviation lexicon (recognizes StGt, NyGt, DsGt, 60sCl, PkBs, etc.;
+    //    eliminates RC-01 "60sCl" -> Clarinet & MSB=8 Piano veto false positives).
     if (!lower_name.empty()) {
-        if (containsAny(lower_name, {"synth bass", "synbs", "syn bs"})) {
-            return InstrumentClass::SynthLeadPad;
-        }
-        if (containsAny(lower_name, {"harpsi", "piano", "pno", "grand", "e.p", "ep ", "ep.",
-                                     "rhodes", "wurli", "clav", "organ", "org",
-                                     "accord", "celesta", "glock", "vibraph",
-                                     "marimba", "xyloph", "keys", "kbd"})) {
-            return InstrumentClass::PianoKeyboard;
-        }
-        if (containsAny(lower_name, {"brass", "trumpet", "trp", "tpt", "tp ",
-                                     "trombone", "tbn", "trb", "horn", "tuba",
-                                     "sax", "flute", "flt", "clarinet", "oboe",
-                                     "bassoon", "piccolo", "woodwind", "reed"})) {
-            return InstrumentClass::BrassWoodwind;
-        }
-        if (containsAny(lower_name, {"guitar", "gtr", "gt.", "gt ", "acgt", "clngt",
-                                     "nylon", "steel", "banjo", "harp", "ukulele",
-                                     "mandolin", "sitar", "plucked", "strum"})) {
-            return InstrumentClass::GuitarPlucked;
-        }
-        if (containsAny(lower_name, {"bass", "fingbs", "pickbs", "slapbs",
-                                     "acbs", "contrabs", "fretless", "upright"})) {
-            return InstrumentClass::BassPlucked;
-        }
-        if (containsAny(lower_name, {"string", "str", "violin", "viola",
-                                     "cello", "fiddle", "orch", "pizz"})) {
-            return InstrumentClass::StringsOrchestral;
-        }
-        if (containsAny(lower_name, {"synth", "syn", "lead", "pad", "saw",
-                                     "square", "choir", "vox"})) {
-            return InstrumentClass::SynthLeadPad;
+        const auto lex = classifyYamahaTrackName(lower_name, role, 0xFF);
+        if (lex.confidence > 0 && lex.sub.family != TimbreFamily::Unknown) {
+            const InstrumentClass cls = instrumentClassFromTimbreFamily(lex.sub.family);
+            if (cls != InstrumentClass::Unknown) return cls;
         }
     }
 
-    // 3. SFF2 Guitar CASM NTR == 2 implies GuitarPlucked.
+    // 3. Primary-doc verified Yamaha Voice Catalog (handles MSB=8 / MSB=104 verified entries safely).
+    if (const auto* cat = lookupVerifiedYamahaVoice(yamaha_msb, yamaha_lsb, yamaha_pc)) {
+        const InstrumentClass cls = instrumentClassFromTimbreFamily(cat->family);
+        if (cls != InstrumentClass::Unknown) return cls;
+    }
+
+    // 4. SFF2 Guitar CASM NTR == 2 implies GuitarPlucked.
     if (casm.has_casm && casm.ntr == 2) {
         return InstrumentClass::GuitarPlucked;
     }
 
-    // 4. GM / XG / Yamaha Panel Program Change family (exclude Drum/Mega banks).
-    const bool is_non_gm_bank = (yamaha_msb == 63 || yamaha_msb == 62 ||
-                                 yamaha_msb == 127 || yamaha_msb == 126);
-    if (!is_non_gm_bank && yamaha_pc >= 0 && yamaha_pc <= 127) {
+    // 5. GM / XG Program Change family — STRICTLY EXCLUDE non-GM Yamaha banks
+    //    (MSB=8 Panel/MegaVoice/S.Art, MSB=104 Panel, MSB=63 Mega, MSB=62 Revo, MSB=126/127 Drum/SFX).
+    const bool is_gm_aligned_bank = (yamaha_msb <= 0 || yamaha_msb == 121);
+    if (is_gm_aligned_bank && yamaha_pc >= 0 && yamaha_pc <= 127) {
         // 0..7 Piano, 8..15 Chromatic Percussion (Celesta/Glockenspiel/Vibes/Marimba/Bells), 16..23 Organ
         if (yamaha_pc >= 0 && yamaha_pc <= 23) {
             return InstrumentClass::PianoKeyboard;
@@ -258,7 +274,7 @@ inline InstrumentClass inferInstrumentClass(
         }
     }
 
-    // 5. TrackRole fallback.
+    // 6. TrackRole fallback.
     if (role == uasf::TrackRole::Bass) return InstrumentClass::BassPlucked;
     if (role == uasf::TrackRole::Pad)  return InstrumentClass::SynthLeadPad;
 

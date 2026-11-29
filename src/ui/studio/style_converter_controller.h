@@ -149,9 +149,11 @@ inline bool pathEqualsOrInside(const std::filesystem::path& candidate, const std
 
 } // namespace conv_detail
 
-// Exact Section 7.1 conversion mode labels (Mode A is ALWAYS default!).
+// Exact Section 7.1 conversion mode labels + Phase 7 Mode 0 Reference (Mode A is ALWAYS default!).
 inline const char* conversionModeUiLabel(intelligence::ArrangementMode m) noexcept {
     switch (m) {
+        case intelligence::ArrangementMode::Mode0_Reference:
+            return "Reference — strict faithful (lossless-first)";
         case intelligence::ArrangementMode::ModeA_Faithful:
             return "Faithful — preserve original arrangement";
         case intelligence::ArrangementMode::ModeB_IntelligentAdaptation:
@@ -549,9 +551,11 @@ private:
         }
         if (cancelled()) { out.cancelled = true; out.error = "Cancelled by user"; return out; }
 
-        // Stage 2: Full Phase 3-4 Deterministic Conversion (Mode A Faithful baseline)
-        setStage("Converting Stages 1-6b (Mode A Faithful)...", 0.38);
-        MapOptions mapOpt{};
+        // Stage 2: Deterministic Conversion (Mode 0 Reference OR Mode A Faithful baseline)
+        const bool isReferenceMode = (req.mode == intelligence::ArrangementMode::Mode0_Reference);
+        setStage(isReferenceMode ? "Converting (Mode 0 Reference — strict faithful)..."
+                                 : "Converting Stages 1-6b (Mode A Faithful)...", 0.38);
+        MapOptions mapOpt = isReferenceMode ? MapOptions::reference() : MapOptions{};
         mapOpt.ppqn = req.ppqn;
         mapOpt.break_policy = req.break_policy;
         mapOpt.route = routeFromCasm(parsed);
@@ -591,12 +595,14 @@ private:
         const Style* styleToWrite = &mapped.style;
         intelligence::QualityIntelligenceReport qiReport{};
         std::optional<intelligence::CandidateGateDecision> gateDec;
-        std::string effModeStr = intelligence::arrangementModeName(intelligence::ArrangementMode::ModeA_Faithful);
-        std::string gateStr = "BASELINE_MODE_A";
+        std::string effModeStr = intelligence::arrangementModeName(
+            isReferenceMode ? intelligence::ArrangementMode::Mode0_Reference
+                            : intelligence::ArrangementMode::ModeA_Faithful);
+        std::string gateStr = isReferenceMode ? "BASELINE_MODE_0_REFERENCE" : "BASELINE_MODE_A";
 
-        if (req.mode == intelligence::ArrangementMode::ModeA_Faithful) {
+        if (isReferenceMode || req.mode == intelligence::ArrangementMode::ModeA_Faithful) {
             qiReport = intelligence::evaluateQualityIntelligence(
-                mapped.style, mapped.report, targetProf, intelligence::ArrangementMode::ModeA_Faithful,
+                mapped.style, mapped.report, targetProf, req.mode,
                 &mapped.style, req.locked_channels, nullptr, nullptr, &sem);
         } else {
             gateDec = intelligence::evaluateCandidateAcceptance(
@@ -719,6 +725,21 @@ private:
             return failWrite(bundleDir / "unresolved_sounds.md");
         }
         addTextArt("unresolved_sounds", "unresolved_sounds.md", unresMd);
+
+        // Phase 7 P7-M2: Deterministic Event Provenance Ledger & Round-Trip Validation
+        auto ledgerToWrite = mapped.report.fidelity_ledger;
+        ledgerToWrite.style_name = baseName;
+        if (gateDec.has_value() && gateDec->accepted) {
+            ledgerToWrite.conversion_mode =
+                (reorch.effective_mode == intelligence::ArrangementMode::ModeC_CreativeEnhancement)
+                    ? "enhance"
+                    : "adapt";
+        }
+        const std::string ledgerJson = exporters::korg::quality::formatFidelityLedgerJson(ledgerToWrite);
+        if (!conv_detail::writeTextFile(bundleDir / "fidelity_ledger.json", ledgerJson)) {
+            return failWrite(bundleDir / "fidelity_ledger.json");
+        }
+        addTextArt("fidelity_ledger", "fidelity_ledger.json", ledgerJson);
 
         // Phase 5 reports
         const std::string semJson = intelligence::formatSemanticAnalysisJson(sem);

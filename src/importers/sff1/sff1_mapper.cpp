@@ -87,6 +87,31 @@ bool markerSectionType(const std::string& m, uasf::SectionType& out) {
         if (m == e.name) { out = e.type; return true; }
     return false;
 }
+
+bool casmSectionMatchesName(const CasmSection& cs, const std::string& targetName) noexcept {
+    if (cs.name == targetName) return true;
+    if (!cs.section_names.empty()) {
+        for (const auto& sn : cs.section_names) {
+            if (sn == targetName) return true;
+        }
+        return false;
+    }
+    // Fallback if CasmSection was constructed manually with a comma-separated `name`
+    // without pre-populating `section_names`.
+    size_t start = 0;
+    while (start <= cs.name.size()) {
+        const size_t comma = cs.name.find(',', start);
+        const size_t end = (comma == std::string::npos) ? cs.name.size() : comma;
+        size_t s = start;
+        size_t e = end;
+        while (s < e && static_cast<uint8_t>(cs.name[s]) <= 32) ++s;
+        while (e > s && static_cast<uint8_t>(cs.name[e - 1]) <= 32) --e;
+        if (e > s && cs.name.compare(s, e - s, targetName) == 0) return true;
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return false;
+}
 } // namespace
 
 SffToUasfResult Sff1ToUasfMapper::map(const ParseResult& parseResult) noexcept {
@@ -277,8 +302,16 @@ SffToUasfResult Sff1ToUasfMapper::map(const ParseResult& parseResult) noexcept {
         track.articulation.fidelity = uasf::FidelityRequirement::High;
 
         const CasmTrackConfig* cfg = nullptr;
-        if (cfgs) { auto it = cfgs->find(ch); if (it != cfgs->end()) cfg = it->second; }
-        if (!cfg) { auto it = chanConfig.find(ch); if (it != chanConfig.end()) cfg = it->second; }
+        if (cfgs) {
+            // Section has explicit matching CSEG(s): do NOT bleed another sibling
+            // CSEG's channel config (e.g. Main CondPad) into this section.
+            auto it = cfgs->find(ch);
+            if (it != cfgs->end()) cfg = it->second;
+        } else {
+            // No section-scoped CSEG matched this section: fall back to global CASM map.
+            auto it = chanConfig.find(ch);
+            if (it != chanConfig.end()) cfg = it->second;
+        }
         if (cfg) {
             track.name = cfg->name;
             track.role = mapCasmTrackRole(*cfg);
@@ -465,13 +498,13 @@ SffToUasfResult Sff1ToUasfMapper::map(const ParseResult& parseResult) noexcept {
                     evs.emplace_back(e, e->tick - r.start);
             }
 
-            // Section-specific CASM configs (same name as the marker).
+            // Section-specific CASM configs: match both single-section and
+            // comma-separated multi-section Sdec declarations cleanly.
             std::map<uint8_t, const CasmTrackConfig*> secCfg;
             for (const auto& cs : parseResult.casm_sections) {
-                if (cs.name != r.name) continue;
+                if (!casmSectionMatchesName(cs, r.name)) continue;
                 for (const auto& t : cs.tracks)
                     if (t.source_channel <= 15) secCfg.emplace(t.source_channel, &t);
-                break;
             }
 
             uasf::SectionDefinition section;

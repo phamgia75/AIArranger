@@ -1,0 +1,357 @@
+// Phase 7 (P7-M2): Unit & Regression Tests for MODE_0_REFERENCE, Event Provenance Ledger,
+// Source Round-Trip Accounting Conservation, Melodic Intro/Ending Protection (RC-04),
+// CLI --mode reference, and StyleConverterController Mode 0 Reference.
+// 100% synthetic fixtures, zero private data or local paths.
+
+#include "exporters/korg/fidelity_ledger.h"
+#include "exporters/korg/genos_to_korg.h"
+#include "exporters/korg/korg_style_smf.h"
+#include "exporters/korg/source_chord_normalizer.h"
+#include "ui/studio/style_converter_controller.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace ai_arranger;
+using namespace ai_arranger::exporters::korg;
+using namespace ai_arranger::exporters::korg::quality;
+using ai_arranger::uasf::MidiEvent;
+using ai_arranger::uasf::MidiEventType;
+using ai_arranger::uasf::SectionDefinition;
+using ai_arranger::uasf::SectionType;
+using ai_arranger::uasf::StyleDefinition;
+using ai_arranger::uasf::TrackDefinition;
+using ai_arranger::uasf::TrackRole;
+namespace fs = std::filesystem;
+
+namespace {
+
+int failures = 0;
+int passes   = 0;
+
+#define TEST(name, expr) do { \
+    if (!(expr)) { std::fprintf(stderr, "  FAIL: %s (line %d)\n", name, __LINE__); ++failures; } \
+    else { std::printf("  PASS: %s\n", name); ++passes; } } while (0)
+
+const Element* findElem(const Style& s, const std::string& marker) {
+    for (const auto& el : s.elements) {
+        if (el.marker == marker) return &el;
+    }
+    return nullptr;
+}
+
+std::vector<uint8_t> collectPitches(const Element& el, uint8_t ch) {
+    std::vector<uint8_t> out;
+    for (const auto& e : el.events) {
+        if (e.status == static_cast<uint8_t>(0x90u | ch) && e.d2 > 0) {
+            out.push_back(e.d1);
+        }
+    }
+    return out;
+}
+
+TrackDefinition makeMelodicTrack(uint8_t ch, const char* name, TrackRole role,
+                                 int msb, int lsb, int pc,
+                                 uint8_t ntr, uint8_t ntt,
+                                 const std::vector<std::tuple<uint32_t, uint32_t, uint8_t, uint8_t>>& notes,
+                                 const std::vector<std::tuple<uint32_t, uint8_t, uint8_t>>& ccs = {}) {
+    TrackDefinition tr{};
+    tr.midi_channel = ch;
+    tr.name = name;
+    tr.role = role;
+    tr.is_drum = (role == TrackRole::Drum || role == TrackRole::Percussion);
+    tr.articulation.has_casm_meta = true;
+    tr.articulation.dest_channel = ch;
+    tr.articulation.ntr = ntr;
+    tr.articulation.ntt = ntt;
+    tr.articulation.note_mute_mask = 0x0FFF;
+    tr.articulation.chord_mute_mask = 0x3FFFFFFFFULL;
+    if (msb >= 0) tr.events.push_back({MidiEventType::ControlChange, ch, 0, static_cast<uint8_t>(msb), 0});
+    if (lsb >= 0) tr.events.push_back({MidiEventType::ControlChange, ch, 32, static_cast<uint8_t>(lsb), 0});
+    if (pc >= 0)  tr.events.push_back({MidiEventType::ProgramChange, ch, static_cast<uint8_t>(pc), 0, 0});
+    for (const auto& [tk, cc, val] : ccs) {
+        tr.events.push_back({MidiEventType::ControlChange, ch, cc, val, tk});
+    }
+    for (const auto& [on, off, pitch, vel] : notes) {
+        tr.events.push_back({MidiEventType::NoteOn, ch, pitch, vel, on});
+        tr.events.push_back({MidiEventType::NoteOff, ch, pitch, 0, off});
+    }
+    return tr;
+}
+
+} // namespace
+
+int main() {
+    std::printf("Test: Phase 7 P7-M2 Mode 0 Reference, Fidelity Ledger & Melodic Protection\n");
+
+    // ── 1. MapOptions::reference() Contract ──
+    {
+        const MapOptions ref = MapOptions::reference();
+        TEST("MapOptions::reference() sets lossless-first structural defaults",
+             ref.reference_mode &&
+             ref.enable_casm_track_allocator &&
+             !ref.enable_cv_split &&
+             !ref.enable_drum_remap &&
+             ref.megavoice_mode == MegaVoiceMode::Preserve &&
+             !ref.enable_source_chord_normalization &&
+             ref.enable_sound_matching &&
+             !ref.enable_mix_groove_normalization &&
+             !ref.enable_headroom_normalization);
+    }
+
+    // ── 2. Build Multi-Section Synthetic Style Testing Mode 0, RC-04 Melodic Protection & CC Hygiene ──
+    StyleDefinition style{};
+    style.name = "P7_SYNTH_MODE0_MELODIC";
+    style.tempo_bpm = 84;
+    style.resolution = 480;
+
+    // Intro 1: high melodic phrase (pitches 81, 84, 86, 88 > 79) + LIL chord (40, 44) + duplicate CC7 at tick 0
+    {
+        SectionDefinition sec{};
+        sec.type = SectionType::Intro1;
+        sec.name = "Intro A";
+        sec.bars = 2;
+        sec.resolution = 480;
+        sec.beats_per_bar = 4;
+        sec.beat_note = 4;
+        // Piano melody climbing above G5 (79) + low third (40, 44)
+        sec.tracks.push_back(makeMelodicTrack(
+            11, "Piano", TrackRole::Chord, 0, 0, 0, 0, 2,
+            {{0, 480, 40, 80}, {0, 480, 44, 80},
+             {480, 960, 81, 90}, {960, 1440, 84, 92}, {1440, 1920, 86, 95}, {1920, 2400, 88, 96}},
+            {{0, 7, 90}, {0, 7, 108}, {0, 11, 110}, {0, 11, 120}}));
+        // MegaVoice steel guitar with vel 1..20 (Open Soft) + mandatory chord-band note 5
+        sec.tracks.push_back(makeMelodicTrack(
+            12, "StGt", TrackRole::Chord, 8, 0, 1, 2, 0,
+            {{0, 240, 5, 80}, {0, 480, 52, 12}, {480, 960, 55, 18}, {960, 1440, 60, 50}}));
+        // Ending-like CC11 fade-out to 0 on Acc1 at end of Intro1 to test cross-section CC11 safety init!
+        sec.tracks[0].events.push_back({MidiEventType::ControlChange, 11, 11, 0, 3800});
+        style.sections.push_back(std::move(sec));
+    }
+
+    // Main 1: normal chord track (no tick-0 CC11 -> MUST receive CC11=127 boundary init after Intro1's CC11=0!)
+    {
+        SectionDefinition sec{};
+        sec.type = SectionType::Main1;
+        sec.name = "Main A";
+        sec.bars = 2;
+        sec.resolution = 480;
+        sec.beats_per_bar = 4;
+        sec.beat_note = 4;
+        sec.tracks.push_back(makeMelodicTrack(
+            9, "Rhythm2", TrackRole::Drum, 127, 0, 0, 1, 0,
+            {{0, 240, 36, 100}, {480, 720, 38, 105}, {960, 1200, 13, 90}}));
+        sec.tracks.push_back(makeMelodicTrack(
+            10, "Bass", TrackRole::Bass, 0, 0, 33, 0, 2,
+            {{0, 480, 36, 95}, {480, 960, 43, 90}}));
+        // Chord track with extreme high outlier (92) to verify Main1 STILL normalizes register in Mode A!
+        sec.tracks.push_back(makeMelodicTrack(
+            11, "Piano", TrackRole::Chord, 0, 0, 0, 0, 2,
+            {{0, 480, 60, 88}, {0, 480, 64, 88}, {0, 480, 92, 88}}));
+        style.sections.push_back(std::move(sec));
+    }
+
+    // Ending 1: high melodic resolution notes (83, 84, 88)
+    {
+        SectionDefinition sec{};
+        sec.type = SectionType::Ending1;
+        sec.name = "Ending A";
+        sec.bars = 1;
+        sec.resolution = 480;
+        sec.beats_per_bar = 4;
+        sec.beat_note = 4;
+        sec.tracks.push_back(makeMelodicTrack(
+            11, "Piano", TrackRole::Chord, 0, 0, 0, 0, 2,
+            {{0, 480, 83, 90}, {480, 960, 84, 92}, {960, 1440, 88, 95}}));
+        style.sections.push_back(std::move(sec));
+    }
+
+    // ── 3. Verify MODE_0_REFERENCE End-to-End ──
+    {
+        MapOptions opt = MapOptions::reference();
+        opt.ppqn = 384;
+        opt.break_policy = BreakPolicy::Yamaha1BarCap;
+        const auto res = mapToKorg(style, opt);
+        TEST("Mode 0 Reference maps cleanly and passes SMF validator",
+             res.ok && validate(res.style).empty());
+        TEST("Mode 0 Reference produces exact 1:1 section count (no CV cloning)",
+             res.style.elements.size() == 3 && res.report.cv_splits_created == 0);
+
+        const Element* i1 = findElem(res.style, "i1cv1");
+        const Element* v1 = findElem(res.style, "v1cv1");
+        const Element* e1 = findElem(res.style, "e1cv1");
+        TEST("Mode 0 Reference preserves all Intro1 & Ending1 melodic pitches (>79) & LIL (40,44) verbatim",
+             i1 && e1 &&
+             collectPitches(*i1, 11) == std::vector<uint8_t>({40, 44, 81, 84, 86, 88}) &&
+             collectPitches(*e1, 11) == std::vector<uint8_t>({83, 84, 88}));
+
+        // Check vel 1..20 preserved verbatim on StGt in Mode 0, while mandatory 0..11 note 5 is stripped
+        std::vector<uint8_t> stgtVels;
+        bool sawNote5 = false;
+        if (i1) {
+            for (const auto& ev : i1->events) {
+                if (ev.status == static_cast<uint8_t>(0x90u | 12) && ev.d2 > 0) {
+                    if (ev.d1 == 5) sawNote5 = true;
+                    stgtVels.push_back(ev.d2);
+                }
+            }
+        }
+        TEST("Mode 0 Reference strips mandatory 0..11 chord-band note & preserves vel 1..20 verbatim",
+             !sawNote5 && stgtVels == std::vector<uint8_t>({12, 18, 50}));
+
+        // Check non-GM drum note 13 preserved untouched in Mode 0
+        TEST("Mode 0 Reference preserves raw drum note 13 without remapping",
+             v1 && collectPitches(*v1, kDrumCh) == std::vector<uint8_t>({36, 38, 13}));
+
+        // Check same-tick CC7/CC11 conflict resolution & cross-section CC11 boundary safety init
+        uint32_t i1Tick0Cc7 = 0, i1Tick0Cc11 = 0;
+        uint8_t i1Cc7Val = 0, i1Cc11Val = 0;
+        if (i1) {
+            for (const auto& ev : i1->events) {
+                if (ev.tick == 0 && ev.status == (0xB0u | 11u) && ev.d1 == 7u) { ++i1Tick0Cc7; i1Cc7Val = ev.d2; }
+                if (ev.tick == 0 && ev.status == (0xB0u | 11u) && ev.d1 == 11u) { ++i1Tick0Cc11; i1Cc11Val = ev.d2; }
+            }
+        }
+        bool v1HasCc11Init = false;
+        if (v1) {
+            for (const auto& ev : v1->events) {
+                if (ev.tick == 0 && ev.status == (0xB0u | 11u) && ev.d1 == 11u && ev.d2 == 127u) {
+                    v1HasCc11Init = true;
+                }
+            }
+        }
+        TEST("Mode 0 Reference deduplicates same-tick CC7/CC11 (last-wins) and prevents CC11=0 cross-section leakage",
+             i1Tick0Cc7 == 1 && i1Cc7Val == 108 &&
+             i1Tick0Cc11 == 1 && i1Cc11Val == 120 &&
+             v1HasCc11Init &&
+             res.report.same_tick_cc_conflicts_resolved >= 2 &&
+             res.report.section_boundary_cc11_inits >= 1);
+
+        // Source Round-Trip Accounting Conservation Law
+        const auto rt = validateSourceRoundTrip(res.report.fidelity_ledger);
+        const std::string ledgerJson = formatFidelityLedgerJson(res.report.fidelity_ledger);
+        TEST("Mode 0 Reference FidelityLedger passes Source Round-Trip Conservation (0 silent drops)",
+             rt.conservation_ok &&
+             rt.unaccounted_silent_drops == 0 &&
+             rt.unreasoned_suppressions == 0 &&
+             rt.event_delta == 0 &&
+             rt.note_delta == 0 &&
+             res.report.fidelity_ledger.conversion_mode == "reference" &&
+             ledgerJson.find("\"conservation_ok\": true") != std::string::npos &&
+             ledgerJson.find("\"megavoice_chord_range_0_11\": 1") != std::string::npos &&
+             ledgerJson.find("\"section_boundary_cc11_init\": 1") != std::string::npos);
+    }
+
+    // ── 4. Verify RC-04 Melodic Intro & Ending Protection in Mode A Faithful ──
+    {
+        MapOptions opt = MapOptions::quality();
+        opt.ppqn = 384;
+        opt.break_policy = BreakPolicy::Yamaha1BarCap;
+        const auto res = mapToKorg(style, opt);
+        TEST("Mode A Faithful maps cleanly and passes SMF validator",
+             res.ok && validate(res.style).empty());
+
+        const Element* i1 = findElem(res.style, "i1cv1");
+        const Element* v1 = findElem(res.style, "v1cv1");
+        const Element* e1 = findElem(res.style, "e1cv1");
+        // Intro1 and Ending1 MUST keep all >79 pitches and LIL (40,44) unclamped!
+        TEST("RC-04 Mode A: Intro1 & Ending1 exempt from destructive octave clamping & LIL mud lift",
+             i1 && e1 &&
+             collectPitches(*i1, 11) == std::vector<uint8_t>({40, 44, 81, 84, 86, 88}) &&
+             collectPitches(*e1, 11) == std::vector<uint8_t>({83, 84, 88}));
+        // Main1 chord track STILL folds extreme high outlier (92 -> <= 79)!
+        bool main1Folded92 = false;
+        if (v1) {
+            const auto mp = collectPitches(*v1, 11);
+            main1Folded92 = (std::find(mp.begin(), mp.end(), 92u) == mp.end()) && !mp.empty();
+        }
+        TEST("RC-04 Mode A: Main1 chord track still applies 12-root register safety (outlier 92 folded)",
+             main1Folded92);
+
+        const auto rt = validateSourceRoundTrip(res.report.fidelity_ledger);
+        TEST("Mode A Faithful FidelityLedger passes Source Round-Trip Conservation (0 silent drops)",
+             rt.conservation_ok && rt.unaccounted_silent_drops == 0 && rt.unreasoned_suppressions == 0);
+    }
+
+    // ── 5. Direct source_chord_normalizer.h exempt_melodic_clamping Unit Check ──
+    {
+        CasmTrackView casm{};
+        casm.has_casm = true;
+        casm.ntr = 0;
+        casm.ntt = 2;
+        std::vector<NoteSpan> mel = {
+            {0, 480, 40, 80, false}, {0, 480, 44, 80, false},
+            {480, 960, 84, 90, false}, {960, 1440, 88, 92, false}
+        };
+        const auto clamped = normalizeTrackToPa5xReference(mel, 11, TrackRole::Chord, casm, arranger::ChordType::Major, false);
+        const auto protectedMel = normalizeTrackToPa5xReference(mel, 11, TrackRole::Chord, casm, arranger::ChordType::Major, true);
+        TEST("normalizeTrackToPa5xReference(exempt_melodic_clamping=true) preserves high melody & LIL intact",
+             clamped.register_violations_fixed > 0 &&
+             protectedMel.register_violations_fixed == 0 &&
+             protectedMel.notes.size() == 4 &&
+             protectedMel.notes[0].pitch == 40 && protectedMel.notes[1].pitch == 44 &&
+             protectedMel.notes[2].pitch == 84 && protectedMel.notes[3].pitch == 88);
+    }
+
+    // ── 6. CLI --mode reference & StyleConverterController Mode 0 Reference ──
+    {
+        const fs::path fixture = fs::path(REPO_DIR) / "fixtures" / "synthetic" / "SYNTH_POP_SFF2.sty";
+        if (fs::is_regular_file(fixture)) {
+            const fs::path tmpRoot = fs::temp_directory_path() / "p7_test_mode0_ref";
+            std::error_code ec;
+            fs::remove_all(tmpRoot, ec);
+            const fs::path cliBundle = tmpRoot / "cli_ref_bundle";
+            const fs::path ctrlBundle = tmpRoot / "ctrl_ref_bundle";
+
+            const std::string cmd = std::string("\"") + CONVERT_BIN + "\" --input \"" + fixture.string() +
+                                    "\" --out-bundle \"" + cliBundle.string() +
+                                    "\" --mode reference --break-policy cap --ppqn 384 >/dev/null 2>&1";
+            const int rc = std::system(cmd.c_str());
+            std::string ledgerText;
+            {
+                std::ifstream in(cliBundle / "fidelity_ledger.json");
+                std::ostringstream ss;
+                ss << in.rdbuf();
+                ledgerText = ss.str();
+            }
+            TEST("CLI --mode reference exits 0 and emits validated bundle + fidelity_ledger.json",
+                 rc == 0 &&
+                 fs::is_regular_file(cliBundle / "converted.mid") &&
+                 fs::is_regular_file(cliBundle / "fidelity_ledger.json") &&
+                 ledgerText.find("\"conversion_mode\": \"reference\"") != std::string::npos &&
+                 ledgerText.find("\"conservation_ok\": true") != std::string::npos);
+
+            // StyleConverterController Mode 0 Reference (while default stays ModeA_Faithful!)
+            ui::studio::StyleConvertRequest defReq{};
+            TEST("StyleConvertRequest default mode remains ModeA_Faithful (Mode 0 is explicit opt-in)",
+                 defReq.mode == intelligence::ArrangementMode::ModeA_Faithful &&
+                 std::string(ui::studio::conversionModeUiLabel(intelligence::ArrangementMode::Mode0_Reference))
+                     .find("Reference") != std::string::npos);
+
+            ui::studio::StyleConverterController ctrl;
+            ui::studio::StyleConvertRequest refReq{};
+            refReq.source_path = fixture;
+            refReq.output_dir = ctrlBundle;
+            refReq.mode = intelligence::ArrangementMode::Mode0_Reference;
+            std::string err;
+            const bool started = ctrl.start(refReq, {}, &err);
+            ctrl.waitForCompletion();
+            const auto snap = ctrl.snapshot();
+            TEST("StyleConverterController Mode 0 Reference runs async cleanly & emits fidelity_ledger.json",
+                 started && snap.finished && snap.ok &&
+                 snap.effective_mode_label == "Mode0_Reference" &&
+                 fs::is_regular_file(ctrlBundle / "converted.mid") &&
+                 fs::is_regular_file(ctrlBundle / "fidelity_ledger.json"));
+
+            fs::remove_all(tmpRoot, ec);
+        }
+    }
+
+    std::printf("\n%d passed, %d failed\n", passes, failures);
+    return failures ? 1 : 0;
+}
