@@ -594,6 +594,9 @@ int main(int argc, char** argv) {
                  " --ppqn 384 --p5-mode faithful") == 1 &&
              run("--batch-dir " + q(p5BatchIn) + " --out-dir " + q(p5BatchOut) +
                  " --ppqn 384 --p5-mode faithful --allow-overwrite") == 0);
+        TEST("P2-2 Safe batch CLI refuses --out-dir inside --batch-dir even when subdir starts with '..' ('..foo')",
+             run("--batch-dir " + q(p5BatchIn) + " --out-dir " + q(p5BatchIn / "..foo") +
+                 " --ppqn 384 --p5-mode faithful") == 1);
 
         const fs::path p5AdaptDir = dir / "p5_adapt_reports";
         TEST("--p5-mode adapt + --p5-lock-tracks bass,drum exits 0 and emits candidate gate summary",

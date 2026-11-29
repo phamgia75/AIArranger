@@ -197,7 +197,7 @@ int main() {
             unsup << "unsupported text file\n";
         }
 
-        // Source protection: refuse writing inside source folder!
+        // Source protection: refuse writing inside source folder (including '..foo' component edge case)!
         StyleConverterController ctrl;
         StyleConvertRequest badReq{};
         badReq.source_path = batchIn;
@@ -206,6 +206,31 @@ int main() {
         std::string protErr;
         TEST("Safe batch refuses output directory inside source directory",
              !ctrl.start(badReq, {}, &protErr) && protErr.find("source protection") != std::string::npos);
+
+        StyleConvertRequest dotDotFooReq = badReq;
+        dotDotFooReq.output_dir = batchIn / "..foo";
+        std::string dotDotErr;
+        TEST("P2-2 path-containment guard refuses '..foo' directory inside source directory (not misclassified as parent)",
+             conv_detail::pathEqualsOrInside(batchIn / "..foo", batchIn) &&
+             !conv_detail::pathEqualsOrInside(tmpRoot / "batch_in_sibling", batchIn) &&
+             !ctrl.start(dotDotFooReq, {}, &dotDotErr) && dotDotErr.find("source protection") != std::string::npos);
+
+        // P2-2 write failure propagation: pre-creating a directory where soundmap.txt must be written
+        // forces writeTextFile() to fail -> controller MUST report snap.ok == false with non-empty error!
+        {
+            const fs::path writeFailOut = tmpRoot / "write_fail_out";
+            fs::create_directories(writeFailOut / "soundmap.txt", ec);
+            StyleConvertRequest wfReq{};
+            wfReq.source_path = synthFull;
+            wfReq.output_dir = writeFailOut;
+            wfReq.allow_overwrite = true;
+            StyleConverterController wfCtrl;
+            const bool wfStarted = wfCtrl.start(wfReq);
+            wfCtrl.waitForCompletion();
+            const auto wfSnap = wfCtrl.snapshot();
+            TEST("P2-2 StyleConverterController propagates writeTextFile I/O failure as snap.ok==false",
+                 wfStarted && wfSnap.finished && !wfSnap.ok && !wfSnap.error.empty());
+        }
 
         // Run real mixed batch in Mode B
         StyleConvertRequest batchReq{};

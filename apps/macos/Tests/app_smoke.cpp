@@ -2475,11 +2475,21 @@ int main() {
             // P6-M4: Async Style Converter segment inside Style Studio (< 500 ms non-blocking dispatch + Phase 5 report!)
             {
                 st.showDomain(D::StyleStudio, 1);
-                TEST("P6-M4 studio: Style Studio exposes Style Converter segment",
+                auto* convPg = st.currentPage();
+                TEST("P6-M4 studio: Style Studio exposes visible, non-zero-bounds Style Converter page",
                      st.segmentNames(D::StyleStudio).joinIntoString("|") == "Style Editor|Style Converter" &&
-                     st.segment() == 1);
+                     st.segment() == 1 &&
+                     convPg != nullptr && convPg->isVisible() &&
+                     convPg->getWidth() > 0 && convPg->getHeight() > 0);
                 const fs::path convOut = root / "p6_gui_conv_out";
+                const auto tDet0 = std::chrono::steady_clock::now();
                 st.setConverterSource(juce::File(sty.string()));
+                const auto detDispatchMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - tDet0).count();
+                waitIdle(5000);
+                pump(50);
+                TEST("P6-M4 studio: setConverterSource scans off UI thread (< 50 ms dispatch) and lands source info",
+                     detDispatchMs < 50 && st.converterSourceLabelText().contains("Yamaha"));
                 st.setConverterOutputDir(juce::File(convOut.string()));
                 st.setConverterMode(intelligence::ArrangementMode::ModeA_Faithful);
                 st.setConverterTarget(intelligence::TargetPlatformId::KorgPa5X);
@@ -2498,6 +2508,8 @@ int main() {
                      st.converterReportText().contains("L2 OFFLINE PASS") &&
                      st.converterReportText().contains("HOLD"));
                 st.showDomain(D::StyleStudio, 0);
+                TEST("P6-M4 studio: switching back to Style Editor hides Style Converter page cleanly",
+                     !convPg->isVisible() && st.currentPage() != nullptr && st.currentPage()->isVisible());
             }
 
             // Codex C2: opening another Style while edits are unwritten asks Save / Discard / Cancel; Cancel keeps it all

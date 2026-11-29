@@ -80,9 +80,10 @@ public:
     void attachL3Record(const juce::File& record);
     juce::String validatorUnavailable(Validator v) const;   // "" when it can run now
     bool busy() const {   // a finished export job counts until it has landed on its page (message thread); also the Library Manager,
-                          // Style Converter worker and all Sounds & Resources work (its own busy() is the one list)
+                          // Style Converter worker/scanner and all Sounds & Resources work (its own busy() is the one list)
         return jobs_ > 0 || !queue_->idle() || std::any_of(jobHomes_.begin(), jobHomes_.end(), [](const auto& h) { return !h.second.landed; }) ||
-               converter_.isRunning() || manager_.busy() || manager_.computing() || kitSheet_.busy() || res_.busy() || (otherBusy_ && otherBusy_());
+               converter_.isRunning() || convDetectShown_ != convDetectGen_ ||
+               manager_.busy() || manager_.computing() || kitSheet_.busy() || res_.busy() || (otherBusy_ && otherBusy_());
     }
 
     // Phase 2, also driven by the UI smoke test. Every write is a NEW local folder or file; jobs are asynchronous.
@@ -317,6 +318,9 @@ private:
     juce::File convSourcePath_, convOutputDir_;
     bool convSourceIsDir_ = false;
     bool convSourceSupported_ = false;
+    uint64_t convDetectGen_ = 0;
+    uint64_t convDetectShown_ = 0;
+    std::shared_ptr<std::atomic<uint64_t>> convDetectLatest_ = std::make_shared<std::atomic<uint64_t>>(0);
     std::shared_ptr<std::atomic<bool>> convPosted_ = std::make_shared<std::atomic<bool>>(false);
     void refreshConverterUi();
 

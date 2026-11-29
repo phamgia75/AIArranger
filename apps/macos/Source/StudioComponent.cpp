@@ -4,6 +4,7 @@
 #include "jobs/export_specs.h"
 #include "jobs/import_kit.h"
 #include "media/sf2_check.h"
+#include <limits>
 #include <thread>
 
 namespace ai_arranger::app {
@@ -583,6 +584,7 @@ StudioComponent::StudioComponent(std::function<void()> showLiveHost) : showLiveH
 
 StudioComponent::~StudioComponent() {
     res_.tabs().getTabbedButtonBar().removeChangeListener(this);
+    convDetectLatest_->store(std::numeric_limits<uint64_t>::max(), std::memory_order_release);
     converter_.cancel();
     *alive_ = false;
 }
@@ -624,7 +626,7 @@ void StudioComponent::showDomain(Domain d, int segment) {
 
     const auto& seg = segs[size_t(segment)];
     for (auto* p : {(juce::Component*)&sourcesPage_, (juce::Component*)&ioPage_, (juce::Component*)&qualityPage_, (juce::Component*)&kmpPage_,
-                    (juce::Component*)&labPage_, (juce::Component*)&stylePage_, (juce::Component*)&validationPage_, (juce::Component*)&reportsPage_,
+                    (juce::Component*)&labPage_, (juce::Component*)&stylePage_, (juce::Component*)&converterPage_, (juce::Component*)&validationPage_, (juce::Component*)&reportsPage_,
                     (juce::Component*)&manager_, (juce::Component*)&kitSheet_})
         p->setVisible(p == seg.page);
     res_.setVisible(seg.resTab >= 0);
@@ -1511,13 +1513,16 @@ void StudioComponent::refreshAvailability() {
     setUnavailable(*exportSmfBtn_, noStyle);
     setUnavailable(*saveUasfBtn_, noStyle);
     const bool convBusy = converter_.isRunning();
+    const bool convDetecting = (convDetectShown_ != convDetectGen_);
     const bool hasOutDir = convOutputDir_ != juce::File();
     setUnavailable(*convSingleBtn_, convBusy ? "Needs: current conversion to finish or cancel"
+                                  : convDetecting ? "Needs: source detection to finish"
                                   : convSourcePath_ == juce::File() ? "Needs: a source Yamaha style file"
                                   : convSourceIsDir_ ? "Needs: a single style file (folder selected — use Convert Batch Folder)"
                                   : !convSourceSupported_ ? "Needs: a supported Yamaha .sty/.prs/.sst/.bcs/.pcs/.fps file"
                                   : !hasOutDir ? "Needs: an output folder" : "");
     setUnavailable(*convBatchBtn_, convBusy ? "Needs: current conversion to finish or cancel"
+                                 : convDetecting ? "Needs: source folder scan to finish"
                                  : convSourcePath_ == juce::File() ? "Needs: a source batch folder"
                                  : !convSourceIsDir_ ? "Needs: a folder of style files (single file selected — use Convert Single Style)"
                                  : !convSourceSupported_ ? "Needs: at least one Yamaha style file in the chosen folder"
@@ -1610,12 +1615,41 @@ void StudioComponent::resized() {
 // ── Style Studio › Style Converter (Phase 6 P6-M4) ──
 void StudioComponent::setConverterSource(const juce::File& fileOrFolder) {
     convSourcePath_ = fileOrFolder;
-    const auto det = st::detectStyleSource(fileOrFolder.getFullPathName().toStdString());
-    convSourceIsDir_ = det.is_batch_folder;
-    convSourceSupported_ = det.supported;
-    convSourceInfo_.setText("Source: " + fileOrFolder.getFileName() + " — " + juce::String::fromUTF8(det.platform_label.c_str()),
+    const auto gen = ++convDetectGen_;
+    convDetectLatest_->store(gen, std::memory_order_release);
+    convSourceIsDir_ = false;
+    convSourceSupported_ = false;
+    convSourceInfo_.setText("Source: " + fileOrFolder.getFileName() + " — scanning (read-only, off UI thread)...",
                             juce::dontSendNotification);
     refreshAvailability();
+
+    std::weak_ptr<bool> alive = alive_;
+    std::thread([this, alive, gen, latest = convDetectLatest_,
+                 path = fileOrFolder.getFullPathName().toStdString(),
+                 fileName = fileOrFolder.getFileName()] {
+        auto det = std::make_shared<st::SourceDetectionResult>();
+        try {
+            const auto shouldCancel = [alive, latest, gen] {
+                return alive.expired() || latest->load(std::memory_order_acquire) != gen;
+            };
+            *det = st::detectStyleSource(path, shouldCancel);
+        } catch (const std::exception& e) {
+            det->supported = false;
+            det->platform_label = std::string("Source scan failed: ") + e.what();
+        } catch (...) {
+            det->supported = false;
+            det->platform_label = "Source scan failed";
+        }
+        juce::MessageManager::callAsync([this, alive, gen, det, fileName] {
+            if (alive.expired() || gen != convDetectGen_) return;   // newer source selection wins
+            convDetectShown_ = gen;
+            convSourceIsDir_ = det->is_batch_folder;
+            convSourceSupported_ = det->supported;
+            convSourceInfo_.setText("Source: " + fileName + " — " + juce::String::fromUTF8(det->platform_label.c_str()),
+                                    juce::dontSendNotification);
+            refreshAvailability();
+        });
+    }).detach();
 }
 
 void StudioComponent::setConverterOutputDir(const juce::File& dir) {

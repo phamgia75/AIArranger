@@ -122,16 +122,29 @@ inline bool sanitizeStem(const std::filesystem::path& relPath, std::string& outS
 }
 
 inline bool pathEqualsOrInside(const std::filesystem::path& candidate, const std::filesystem::path& base) {
-    std::error_code ec;
-    const auto absCand = std::filesystem::weakly_canonical(candidate, ec);
-    if (ec) return false;
-    const auto absBase = std::filesystem::weakly_canonical(base, ec);
-    if (ec) return false;
-    if (absCand == absBase) return true;
-    const auto rel = std::filesystem::relative(absCand, absBase, ec);
-    if (ec || rel.empty()) return false;
-    const std::string s = rel.generic_string();
-    return s != ".." && s.rfind("../", 0) != 0;
+    auto normalize = [](const std::filesystem::path& p) -> std::filesystem::path {
+        std::error_code ec;
+        const auto canon = std::filesystem::weakly_canonical(p, ec);
+        if (!ec && !canon.empty()) return canon.lexically_normal();
+        std::error_code aec;
+        const auto abs = std::filesystem::absolute(p, aec);
+        return (!aec && !abs.empty()) ? abs.lexically_normal() : p.lexically_normal();
+    };
+    auto components = [](const std::filesystem::path& p) {
+        std::vector<std::filesystem::path> out;
+        for (const auto& part : p) {
+            if (part.empty() || part == ".") continue;
+            out.push_back(part);
+        }
+        return out;
+    };
+    const auto candParts = components(normalize(candidate));
+    const auto baseParts = components(normalize(base));
+    if (baseParts.empty() || candParts.size() < baseParts.size()) return false;
+    for (size_t i = 0; i < baseParts.size(); ++i) {
+        if (candParts[i] != baseParts[i]) return false;
+    }
+    return true;
 }
 
 } // namespace conv_detail
@@ -176,14 +189,22 @@ inline std::string nonPa5xExportNotice(intelligence::TargetPlatformId id) {
 struct SourceDetectionResult {
     bool        supported = false;
     bool        is_batch_folder = false;
+    bool        cancelled = false;
     std::string platform_label;
     uint32_t    detected_style_files = 0;
     uint32_t    unsupported_files = 0;
 };
 
 // Fast read-only source platform & format detector (never modifies source!).
-inline SourceDetectionResult detectStyleSource(const std::filesystem::path& path) {
+// Supports an optional cooperative cancellation callback for background folder scans.
+inline SourceDetectionResult detectStyleSource(
+    const std::filesystem::path& path,
+    const std::function<bool()>& shouldCancel = {}) {
     SourceDetectionResult res{};
+    if (shouldCancel && shouldCancel()) {
+        res.cancelled = true;
+        return res;
+    }
     std::error_code ec;
     if (!std::filesystem::exists(path, ec)) {
         res.platform_label = "Source path not found";
@@ -193,6 +214,10 @@ inline SourceDetectionResult detectStyleSource(const std::filesystem::path& path
         res.is_batch_folder = true;
         for (const auto& de : std::filesystem::recursive_directory_iterator(
                  path, std::filesystem::directory_options::skip_permission_denied, ec)) {
+            if (shouldCancel && shouldCancel()) {
+                res.cancelled = true;
+                return res;
+            }
             std::error_code eec;
             if (de.is_symlink(eec) || !de.is_regular_file(eec)) continue;
             if (conv_detail::isYamahaStyleExt(de.path())) {
@@ -649,19 +674,31 @@ private:
         }
         addMemArt("smf", "converted.mid", written.bytes);
 
+        auto failWrite = [&](const std::filesystem::path& p) -> SingleExecResult {
+            out.ok = false;
+            out.error = "Failed to write output file: " + p.string();
+            out.manifest.ok = false;
+            out.manifest.error = out.error;
+            return out;
+        };
+
         uasf::UasfSerializer uasfSer;
         const auto serRes = uasfSer.serialize(canon.style);
-        if (serRes.success && conv_detail::writeBytesFile(bundleDir / "style.uasf", serRes.data)) {
+        if (serRes.success) {
+            const auto uasfPath = bundleDir / "style.uasf";
+            if (!conv_detail::writeBytesFile(uasfPath, serRes.data)) return failWrite(uasfPath);
             addMemArt("uasf", "style.uasf", serRes.data);
         }
 
         const std::string soundmapText = mapped.report.soundmap_dump.empty()
                                              ? soundMapTemplate(mapped.report, baseName)
                                              : mapped.report.soundmap_dump;
-        conv_detail::writeTextFile(bundleDir / "soundmap.txt", soundmapText);
+        if (!conv_detail::writeTextFile(bundleDir / "soundmap.txt", soundmapText)) return failWrite(bundleDir / "soundmap.txt");
         addTextArt("soundmap", "soundmap.txt", soundmapText);
 
-        conv_detail::writeTextFile(bundleDir / "style_edit_sheet.md", mapped.report.style_edit_sheet_md);
+        if (!conv_detail::writeTextFile(bundleDir / "style_edit_sheet.md", mapped.report.style_edit_sheet_md)) {
+            return failWrite(bundleDir / "style_edit_sheet.md");
+        }
         addTextArt("style_edit_sheet", "style_edit_sheet.md", mapped.report.style_edit_sheet_md);
 
         std::string reportMd = "Input: " + baseName + "\nTarget: " + std::string(targetPlatformUiLabel(req.target)) + "\n";
@@ -671,14 +708,16 @@ private:
         reportMd += "Status: L2 OFFLINE PASS — Hardware Validation HOLD / NOT_TESTED | Native .STY/.KST Export: HOLD\n\n";
         reportMd += formatReport(mapped.report, *styleToWrite);
         reportMd += "\nValidator: PASS (" + std::to_string(reparsed.style.elements.size()) + " elements)\n";
-        conv_detail::writeTextFile(bundleDir / "report.md", reportMd);
+        if (!conv_detail::writeTextFile(bundleDir / "report.md", reportMd)) return failWrite(bundleDir / "report.md");
         addTextArt("report", "report.md", reportMd);
 
         const auto prelim = buildConversionManifest(
             baseName, inputSize, inputSha, optRecord, mapped.report, *styleToWrite,
             parsed.warnings, parsed.xg_sysex.malformed_count, {});
         const std::string unresMd = formatUnresolvedSoundsMd(prelim);
-        conv_detail::writeTextFile(bundleDir / "unresolved_sounds.md", unresMd);
+        if (!conv_detail::writeTextFile(bundleDir / "unresolved_sounds.md", unresMd)) {
+            return failWrite(bundleDir / "unresolved_sounds.md");
+        }
         addTextArt("unresolved_sounds", "unresolved_sounds.md", unresMd);
 
         // Phase 5 reports
@@ -689,13 +728,13 @@ private:
         const std::string roJson  = intelligence::formatReorchestrationAuditJson(reorch);
         const std::string qiJson  = intelligence::formatQualityIntelligenceJson(qiReport);
         const std::string qiMd    = intelligence::formatQualityIntelligenceMd(qiReport);
-        conv_detail::writeTextFile(p5Dir / "semantic_analysis.json", semJson);
-        conv_detail::writeTextFile(p5Dir / "semantic_analysis.md", semMd);
-        conv_detail::writeTextFile(p5Dir / "context_sound_match.json", csmJson);
-        conv_detail::writeTextFile(p5Dir / "context_sound_match.md", csmMd);
-        conv_detail::writeTextFile(p5Dir / "reorchestration_audit.json", roJson);
-        conv_detail::writeTextFile(p5Dir / "quality_intelligence.json", qiJson);
-        conv_detail::writeTextFile(p5Dir / "quality_intelligence.md", qiMd);
+        if (!conv_detail::writeTextFile(p5Dir / "semantic_analysis.json", semJson)) return failWrite(p5Dir / "semantic_analysis.json");
+        if (!conv_detail::writeTextFile(p5Dir / "semantic_analysis.md", semMd)) return failWrite(p5Dir / "semantic_analysis.md");
+        if (!conv_detail::writeTextFile(p5Dir / "context_sound_match.json", csmJson)) return failWrite(p5Dir / "context_sound_match.json");
+        if (!conv_detail::writeTextFile(p5Dir / "context_sound_match.md", csmMd)) return failWrite(p5Dir / "context_sound_match.md");
+        if (!conv_detail::writeTextFile(p5Dir / "reorchestration_audit.json", roJson)) return failWrite(p5Dir / "reorchestration_audit.json");
+        if (!conv_detail::writeTextFile(p5Dir / "quality_intelligence.json", qiJson)) return failWrite(p5Dir / "quality_intelligence.json");
+        if (!conv_detail::writeTextFile(p5Dir / "quality_intelligence.md", qiMd)) return failWrite(p5Dir / "quality_intelligence.md");
         addTextArt("p5_semantic_json", "p5_intelligence/semantic_analysis.json", semJson);
         addTextArt("p5_semantic_md", "p5_intelligence/semantic_analysis.md", semMd);
         addTextArt("p5_context_sound_json", "p5_intelligence/context_sound_match.json", csmJson);
@@ -746,7 +785,9 @@ private:
             }
         }
         const std::string gateText = gateMd.str();
-        conv_detail::writeTextFile(p5Dir / "candidate_gate_summary.md", gateText);
+        if (!conv_detail::writeTextFile(p5Dir / "candidate_gate_summary.md", gateText)) {
+            return failWrite(p5Dir / "candidate_gate_summary.md");
+        }
         addTextArt("p5_candidate_gate_md", "p5_intelligence/candidate_gate_summary.md", gateText);
 
         out.manifest = buildConversionManifest(
@@ -765,7 +806,9 @@ private:
         if (!targetNotice.empty()) {
             out.manifest.output_format = "TARGET_CAPABILITY_PLAN_ONLY — PA5X_SMF0_FORMAT_EXPORTED";
         }
-        conv_detail::writeTextFile(bundleDir / "manifest.json", formatConversionManifestJson(out.manifest));
+        if (!conv_detail::writeTextFile(bundleDir / "manifest.json", formatConversionManifestJson(out.manifest))) {
+            return failWrite(bundleDir / "manifest.json");
+        }
 
         // Build clean UI inspection views
         out.effective_mode_label = effModeStr;
@@ -995,9 +1038,14 @@ private:
         const std::filesystem::path sumJsonPath = req.output_dir / "batch_summary.json";
         const std::filesystem::path manJsonPath = req.output_dir / "batch_manifest.json";
         const std::filesystem::path sumMdPath   = req.output_dir / "BATCH_SUMMARY.md";
-        conv_detail::writeTextFile(manJsonPath, batchJson);
-        conv_detail::writeTextFile(sumJsonPath, batchJson);
-        conv_detail::writeTextFile(sumMdPath, batchMd);
+        std::string batchWriteErr;
+        if (!conv_detail::writeTextFile(manJsonPath, batchJson)) {
+            batchWriteErr = "Failed to write output file: " + manJsonPath.string();
+        } else if (!conv_detail::writeTextFile(sumJsonPath, batchJson)) {
+            batchWriteErr = "Failed to write output file: " + sumJsonPath.string();
+        } else if (!conv_detail::writeTextFile(sumMdPath, batchMd)) {
+            batchWriteErr = "Failed to write output file: " + sumMdPath.string();
+        }
 
         const bool wasCancelled = (cancelledRemaining > 0u) || cancelled();
         {
@@ -1005,9 +1053,12 @@ private:
             snap_.running = false;
             snap_.finished = true;
             snap_.cancelled = wasCancelled;
-            snap_.ok = (!wasCancelled && batch.failed == 0u && batch.succeeded > 0u);
-            snap_.progress_0_1 = wasCancelled ? snap_.progress_0_1 : 1.0;
-            snap_.stage_text = wasCancelled
+            snap_.ok = (!wasCancelled && batchWriteErr.empty() && batch.failed == 0u && batch.succeeded > 0u);
+            snap_.error = batchWriteErr;
+            snap_.progress_0_1 = (wasCancelled || !batchWriteErr.empty()) ? snap_.progress_0_1 : 1.0;
+            snap_.stage_text = !batchWriteErr.empty()
+                                   ? "Failed (batch summary write error)"
+                                   : wasCancelled
                                    ? ("Cancelled (" + std::to_string(batch.succeeded) + " done, " +
                                       std::to_string(cancelledRemaining) + " remaining)")
                                    : ("Batch complete: " + std::to_string(batch.succeeded) + "/" +

@@ -1123,10 +1123,14 @@ inline void applyDrumGhostDynamics(Style& style,
         if (!already_dynamic_drum && !applied_fill_crescendo &&
             opt.enhance_fill_crescendo && is_fill && el.length >= 2u) {
             const uint32_t half = el.length / 2u;
+            std::vector<uint8_t> h1_vels;
             std::vector<size_t> roll_idx;
             std::vector<uint8_t> roll_vel;
             for (size_t i = 0; i < notes.size(); ++i) {
-                if (notes[i].on_tick < half) continue;
+                if (notes[i].on_tick < half) {
+                    h1_vels.push_back(notes[i].vel);
+                    continue;
+                }
                 const uint8_t p = notes[i].pitch;
                 const bool is_snare_or_tom =
                     (p == 38u || p == 40u || p == 41u || p == 43u || p == 45u ||
@@ -1158,7 +1162,23 @@ inline void applyDrumGhostDynamics(Style& style,
                         new_roll.push_back(clampMidi7(static_cast<int>(notes[idx].vel) + d, lo_b, hi_b));
                     }
                     const double roll_std_after = computeStddevVel(new_roll);
-                    if (roll_std_after >= 2.2 && new_roll.back() > new_roll.front()) {
+                    // Guard strict Pass-2 idempotence under high-velocity 127 clamping:
+                    // never allow the shaped roll to drop/leave 2nd-half drum mean <= 1st-half mean
+                    // (which would cause Sub-step 3 to trigger on Pass 2!).
+                    bool preserves_half_crescendo = true;
+                    if (!h1_vels.empty()) {
+                        std::vector<uint8_t> post_vel(notes.size());
+                        for (size_t i = 0; i < notes.size(); ++i) post_vel[i] = notes[i].vel;
+                        for (size_t k = 0; k < n_roll; ++k) post_vel[roll_idx[k]] = new_roll[k];
+                        std::vector<uint8_t> post_h2;
+                        for (size_t i = 0; i < notes.size(); ++i) {
+                            if (notes[i].on_tick >= half) post_h2.push_back(post_vel[i]);
+                        }
+                        if (!post_h2.empty() && computeMeanVel(post_h2) <= computeMeanVel(h1_vels)) {
+                            preserves_half_crescendo = false;
+                        }
+                    }
+                    if (roll_std_after >= 2.2 && new_roll.back() > new_roll.front() && preserves_half_crescendo) {
                         for (size_t k = 0; k < n_roll; ++k) {
                             if (notes[roll_idx[k]].vel != new_roll[k]) {
                                 notes[roll_idx[k]].vel = new_roll[k];

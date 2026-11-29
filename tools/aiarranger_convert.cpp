@@ -1755,16 +1755,31 @@ int main(int argc, char** argv) {
     // Refuse if outRoot equals or is inside inRoot, OR if outRoot already contains prior batch outputs
     // unless --allow-overwrite is explicitly passed!
     {
-        std::error_code cec;
-        const fs::path absIn = fs::weakly_canonical(inRoot, cec);
-        const fs::path absOut = fs::weakly_canonical(outRoot, cec);
-        if (!cec) {
-            const fs::path relCheck = fs::relative(absOut, absIn, cec);
-            const bool outInsideIn = !cec && (absOut == absIn || (!relCheck.empty() && relCheck.generic_string().rfind("..", 0) != 0));
-            if (outInsideIn) {
-                std::cerr << "refused: batch --out-dir must not equal or be inside --batch-dir (source protection)\n";
-                return 1;
+        auto normalizePath = [](const fs::path& p) -> fs::path {
+            std::error_code nec;
+            const fs::path canon = fs::weakly_canonical(p, nec);
+            if (!nec && !canon.empty()) return canon.lexically_normal();
+            std::error_code aec;
+            const fs::path abs = fs::absolute(p, aec);
+            return (!aec && !abs.empty()) ? abs.lexically_normal() : p.lexically_normal();
+        };
+        auto pathComponents = [](const fs::path& p) {
+            std::vector<fs::path> parts;
+            for (const auto& part : p) {
+                if (part.empty() || part == ".") continue;
+                parts.push_back(part);
             }
+            return parts;
+        };
+        const auto inParts  = pathComponents(normalizePath(inRoot));
+        const auto outParts = pathComponents(normalizePath(outRoot));
+        bool outInsideIn = !inParts.empty() && outParts.size() >= inParts.size();
+        for (size_t i = 0; outInsideIn && i < inParts.size(); ++i) {
+            if (outParts[i] != inParts[i]) outInsideIn = false;
+        }
+        if (outInsideIn) {
+            std::cerr << "refused: batch --out-dir must not equal or be inside --batch-dir (source protection)\n";
+            return 1;
         }
         if (!allowOverwrite && fs::exists(outRoot, ec)) {
             if (fs::exists(outRoot / "batch_summary.json", ec) ||
