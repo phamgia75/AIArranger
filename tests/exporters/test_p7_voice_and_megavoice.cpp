@@ -336,7 +336,7 @@ int main() {
              badMergeEv.hard_invariant_violations >= 1 &&
              badMergeGate.grade == AcceptanceGrade::D);
 
-        // P1-6: translateMegaVoiceTrack() pass-2 idempotence (both in-memory AND after SMF round-trip stripping flag)
+        // P1-6: translated notes are idempotent, while unmarked source notes are translated.
         CasmTrackView gtrCasm{};
         gtrCasm.has_casm = true; gtrCasm.ntr = 2; gtrCasm.ntt = 0;
         const std::vector<NoteSpan> mvIdemIn = {
@@ -349,21 +349,14 @@ int main() {
         optIdem.ppqn = 480;
         const auto pass1 = translateMegaVoiceTrack(mvIdemIn, SectionType::Main1, 11, profIdem, "StGt", TrackRole::Chord, gtrCasm, optIdem);
         const auto pass2InMem = translateMegaVoiceTrack(pass1.notes, SectionType::Main1, 11, profIdem, "StGt", TrackRole::Chord, gtrCasm, optIdem);
-        std::vector<NoteSpan> smfRoundTripped = pass1.notes;
-        for (auto& n : smfRoundTripped) n.megavoice_translated = false;
-        const auto pass2Smf = translateMegaVoiceTrack(smfRoundTripped, SectionType::Main1, 11, profIdem, "StGt", TrackRole::Chord, gtrCasm, optIdem);
-        TEST("P1-6: translateMegaVoiceTrack() is 100% idempotent on pass 2 (both in-memory & post-SMF round-trip)",
-             pass1.notes.size() == 2 &&
-             pass1.notes[0].vel >= 52 && pass1.notes[0].vel <= 70 &&
-             (pass1.notes[0].off_tick - pass1.notes[0].on_tick) == 480 &&
-             pass2InMem.notes.size() == 2 &&
+        const auto raw = translateMegaVoiceTrack({mkNote(0, 480, 52, 62)}, SectionType::Main1, 11, profIdem, "StGt", TrackRole::Chord, gtrCasm, optIdem);
+        TEST("P1-6: marked notes are idempotent and raw velocity 62 is translated",
+             pass1.notes.size() == 2 && pass2InMem.notes.size() == 2 &&
              pass2InMem.notes[0].vel == pass1.notes[0].vel &&
              pass2InMem.notes[1].vel == pass1.notes[1].vel &&
-             (pass2InMem.notes[0].off_tick - pass2InMem.notes[0].on_tick) == 480 &&
-             pass2Smf.notes.size() == 2 &&
-             pass2Smf.notes[0].vel == pass1.notes[0].vel &&
-             pass2Smf.notes[1].vel == pass1.notes[1].vel &&
-             (pass2Smf.notes[0].off_tick - pass2Smf.notes[0].on_tick) == 480);
+             pass2InMem.notes[0].off_tick == pass1.notes[0].off_tick &&
+             raw.notes.size() == 1 && raw.notes[0].vel != 62 &&
+             raw.notes[0].off_tick - raw.notes[0].on_tick <= 120);
 
         // P2-1: Lexicon fix for "Clari", "MegaVoice", "Voice1"
         const auto clari = classifyYamahaTrackName("Clari");

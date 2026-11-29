@@ -283,6 +283,14 @@ inline MergeCompatibilityReport evaluateMergeCompatibility(
         return rep;
     }
 
+    // 3. Dedicated FX trigger vs non-FX melodic track -> STRICTLY FORBIDDEN (P1-2).
+    if (is_fx_a != is_fx_b) {
+        rep.verdict = MergeVerdict::ForbiddenIncompatible;
+        rep.compromise_required = true;
+        rep.reason = "dedicated MegaVoice FX trigger track cannot merge onto playable melodic track";
+        return rep;
+    }
+
     // 2. Same section: check Yamaha CASM chord_mute_mask & note_mute_mask exclusivity.
     if (casm_a.has_casm && casm_b.has_casm) {
         if ((casm_a.chord_mute_mask & casm_b.chord_mute_mask) == 0ULL) {
@@ -303,14 +311,6 @@ inline MergeCompatibilityReport evaluateMergeCompatibility(
 
     rep.relation = ChannelPairRelation::SameTimeOverlap;
     rep.overlapping_ticks = allocator_detail::countOverlappingTicks(notes_a, notes_b);
-
-    // 3. Dedicated FX trigger vs non-FX melodic track -> STRICTLY FORBIDDEN (P1-2).
-    if (is_fx_a != is_fx_b) {
-        rep.verdict = MergeVerdict::ForbiddenIncompatible;
-        rep.compromise_required = true;
-        rep.reason = "dedicated MegaVoice FX trigger track cannot merge onto playable melodic track";
-        return rep;
-    }
 
     // 4. Percussive vs melodic/unknown domain mismatch -> STRICTLY FORBIDDEN (P0-2).
     if (domainMismatch) {

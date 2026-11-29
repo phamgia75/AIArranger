@@ -374,11 +374,15 @@ int main() {
                                                          11, TimbreFamily::Piano, cPlain, {}, kDrumCh, true);
         const auto mFxNonFx = evaluateMergeCompatibility(11, TimbreFamily::AcousticGuitar, cPlain, {},
                                                          1, TimbreFamily::AcousticGuitar, cPlain, {}, 11, true, false, true);
+        auto cDisjoint = cPlain; cDisjoint.chord_mute_mask = 0;
+        const auto mFxDisjoint = evaluateMergeCompatibility(11, TimbreFamily::AcousticGuitar, cPlain, {},
+                                                            1, TimbreFamily::AcousticGuitar, cDisjoint, {}, 11, true, false, true);
         TEST("P0-2b & P1-2: Unknown+Unknown, Drum+Unknown, Drum+Piano & DedicatedFx+Melodic all return ForbiddenIncompatible",
              mUnkUnk.verdict == MergeVerdict::ForbiddenIncompatible &&
              mDrumUnk.verdict == MergeVerdict::ForbiddenIncompatible &&
              mDrumPno.verdict == MergeVerdict::ForbiddenIncompatible &&
-             mFxNonFx.verdict == MergeVerdict::ForbiddenIncompatible);
+             mFxNonFx.verdict == MergeVerdict::ForbiddenIncompatible &&
+             mFxDisjoint.verdict == MergeVerdict::ForbiddenIncompatible);
 
         // P0-2a: Multi-occupant blind spot (Strings Maj + StGt Min on Acc1; Brass Min MUST NOT merge with StGt Min!)
         {
