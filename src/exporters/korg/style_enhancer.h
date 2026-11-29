@@ -562,15 +562,25 @@ inline void applyJazzCvMelodySplit(Style& style,
         const auto bass_notes = extractChannelNotes(el, kBassCh);
         if (bass_notes.size() >= 4u) {
             uint32_t non_rf = 0, root_cnt = 0;
+            std::array<bool, 12> non_rf_pcs{};
             for (const auto& n : bass_notes) {
                 const uint8_t pc = static_cast<uint8_t>(n.pitch % 12u);
                 if (pc == 0u) ++root_cnt;
-                if (pc != 0u && pc != 7u) ++non_rf;
+                if (pc != 0u && pc != 7u) {
+                    ++non_rf;
+                    non_rf_pcs[pc] = true;
+                }
                 if (pc == 4u) has_bass_pc4 = true;
                 if (pc == 7u) has_bass_pc7 = true;
             }
+            uint32_t distinct_non_rf_pcs = 0;
+            for (bool seen : non_rf_pcs) {
+                if (seen) ++distinct_non_rf_pcs;
+            }
             const double pct = 100.0 * static_cast<double>(non_rf) / static_cast<double>(bass_notes.size());
-            if (root_cnt > 0u && pct >= 15.0 && (has_bass_pc4 || has_bass_pc7)) {
+            // BUG-P6-03: Require >= 2 distinct non-root-fifth pitch classes so a syncopated
+            // Funk slap bass with only a single passing 3rd (E2) does not falsely trigger Jazz CV split.
+            if (root_cnt > 0u && pct >= 15.0 && distinct_non_rf_pcs >= 2u && (has_bass_pc4 || has_bass_pc7)) {
                 has_walking_bass = true;
             }
         }
@@ -1034,6 +1044,7 @@ inline void applyDrumGhostDynamics(Style& style,
         }
 
         // 3. Optional gentle 2nd-half Fill turnaround crescendo (zero invented notes; skips dynamic drums!)
+        bool applied_fill_crescendo = false;
         if (!already_dynamic_drum && opt.enhance_fill_crescendo && is_fill && el.length >= 2u) {
             const uint32_t half = el.length / 2u;
             std::vector<uint8_t> h1, h2;
@@ -1086,6 +1097,7 @@ inline void applyDrumGhostDynamics(Style& style,
                                 }
                             }
                             el_changed = true;
+                            applied_fill_crescendo = true;
                             EnhancementAction act;
                             act.rule_id = "drum_ghost_dynamics";
                             act.section = el.marker;
@@ -1099,6 +1111,96 @@ inline void applyDrumGhostDynamics(Style& style,
                             act.reversible = true;
                             actions.push_back(std::move(act));
                         }
+                    }
+                }
+            }
+        }
+
+        // 3b. BUG-P6-04: Independent flat 2nd-half Snare/Tom fill roll crescendo.
+        // Even when overall 2nd-half drum mean > 1st-half (e.g. softer hi-hats in 1st half vs louder
+        // robotic identical-velocity 16th-note snares in 2nd half), detect robotic snare/tom rolls
+        // (count >= 4, vel_stddev < 2.0) and apply a clean bounded crescendo ramp (Pass-2 idempotent!).
+        if (!already_dynamic_drum && !applied_fill_crescendo &&
+            opt.enhance_fill_crescendo && is_fill && el.length >= 2u) {
+            const uint32_t half = el.length / 2u;
+            std::vector<uint8_t> h1_vels;
+            std::vector<size_t> roll_idx;
+            std::vector<uint8_t> roll_vel;
+            for (size_t i = 0; i < notes.size(); ++i) {
+                if (notes[i].on_tick < half) {
+                    h1_vels.push_back(notes[i].vel);
+                    continue;
+                }
+                const uint8_t p = notes[i].pitch;
+                const bool is_snare_or_tom =
+                    (p == 38u || p == 40u || p == 41u || p == 43u || p == 45u ||
+                     p == 47u || p == 48u || p == 50u);
+                if (is_snare_or_tom) {
+                    roll_idx.push_back(i);
+                    roll_vel.push_back(notes[i].vel);
+                }
+            }
+            if (roll_idx.size() >= 4u) {
+                const double roll_std_before = computeStddevVel(roll_vel);
+                // Strictly only shape truly flat/decrescendo robotic snare/tom rolls — NEVER touch
+                // an already-rising snare turnaround (preserves P3-M6b F1 invariant!).
+                if (roll_std_before < 2.0 && roll_vel.back() <= roll_vel.front()) {
+                    const int lo_shift = -std::min(max_delta, 4);
+                    const int hi_shift = std::min(max_delta, 6);
+                    std::vector<uint8_t> new_roll;
+                    new_roll.reserve(roll_idx.size());
+                    const size_t n_roll = roll_idx.size();
+                    for (size_t k = 0; k < n_roll; ++k) {
+                        const double frac = (n_roll > 1u)
+                                                ? (static_cast<double>(k) / static_cast<double>(n_roll - 1u))
+                                                : 1.0;
+                        const int d = static_cast<int>(std::lround(
+                            static_cast<double>(lo_shift) + frac * static_cast<double>(hi_shift - lo_shift)));
+                        const size_t idx = roll_idx[k];
+                        const uint8_t lo_b = clampMidi7(static_cast<int>(orig_vel[idx]) - max_delta, 1u, 127u);
+                        const uint8_t hi_b = clampMidi7(static_cast<int>(orig_vel[idx]) + max_delta, 1u, 127u);
+                        new_roll.push_back(clampMidi7(static_cast<int>(notes[idx].vel) + d, lo_b, hi_b));
+                    }
+                    const double roll_std_after = computeStddevVel(new_roll);
+                    // Guard strict Pass-2 idempotence under high-velocity 127 clamping:
+                    // never allow the shaped roll to drop/leave 2nd-half drum mean <= 1st-half mean
+                    // (which would cause Sub-step 3 to trigger on Pass 2!).
+                    bool preserves_half_crescendo = true;
+                    if (!h1_vels.empty()) {
+                        std::vector<uint8_t> post_vel(notes.size());
+                        for (size_t i = 0; i < notes.size(); ++i) post_vel[i] = notes[i].vel;
+                        for (size_t k = 0; k < n_roll; ++k) post_vel[roll_idx[k]] = new_roll[k];
+                        std::vector<uint8_t> post_h2;
+                        for (size_t i = 0; i < notes.size(); ++i) {
+                            if (notes[i].on_tick >= half) post_h2.push_back(post_vel[i]);
+                        }
+                        if (!post_h2.empty() && computeMeanVel(post_h2) <= computeMeanVel(h1_vels)) {
+                            preserves_half_crescendo = false;
+                        }
+                    }
+                    if (roll_std_after >= 2.2 && new_roll.back() > new_roll.front() && preserves_half_crescendo) {
+                        for (size_t k = 0; k < n_roll; ++k) {
+                            if (notes[roll_idx[k]].vel != new_roll[k]) {
+                                notes[roll_idx[k]].vel = new_roll[k];
+                                ++stats.notes_velocity_adjusted;
+                            }
+                        }
+                        el_changed = true;
+                        EnhancementAction act;
+                        act.rule_id = "drum_ghost_dynamics";
+                        act.section = el.marker;
+                        act.korg_ch = kDrumCh;
+                        act.track = korgTrackName(kDrumCh);
+                        act.bar = 1;
+                        act.tick = notes[roll_idx.front()].on_tick;
+                        act.before_summary = "flat 2nd-half snare/tom roll (n=" + std::to_string(n_roll) +
+                                             ", vel_std=" + fmt2(roll_std_before) + ")";
+                        act.after_summary = "crescendo roll (vel_std=" + fmt2(roll_std_after) + ", " +
+                                            std::to_string(new_roll.front()) + "->" +
+                                            std::to_string(new_roll.back()) + ")";
+                        act.musical_reason = "Applied bounded crescendo ramp to robotic flat 2nd-half snare/tom fill roll";
+                        act.reversible = true;
+                        actions.push_back(std::move(act));
                     }
                 }
             }

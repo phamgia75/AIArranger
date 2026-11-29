@@ -554,20 +554,57 @@ int main(int argc, char** argv) {
              p5QiJson.find("\"soundMappingConfidence\": 0.00") == std::string::npos &&
              p5QiJson.find("\"unresolvedSoundCount\": 0") != std::string::npos);
 
-        // P2-1: --p5-* combined with --validation-bundle MUST fail closed (exit 1), NEVER silently swallow!
-        const fs::path p5VbBad = dir / "p5_vb_bad";
+        // GAP-P6-04: --p5-target korg_pa (advertised in usage()) MUST be accepted cleanly!
+        TEST("GAP-P6-04 --p5-target korg_pa exits 0 and emits non-Pa5X capability plan stamp",
+             run(base + "--p5-mode faithful --p5-target korg_pa --out-bundle " + q(dir / "p5_korg_pa_bundle")) == 0 &&
+             readTextFile(dir / "p5_korg_pa_bundle" / "manifest.json").find("TARGET_CAPABILITY_PLAN_ONLY") != std::string::npos &&
+             readTextFile(dir / "p5_korg_pa_bundle" / "manifest.json").find("\"phase5\"") != std::string::npos &&
+             fs::exists(dir / "p5_korg_pa_bundle" / "p5_intelligence" / "quality_intelligence.json"));
+
+        // GAP-P6-05: --p5-* combined with --validation-bundle MUST work cleanly (never ignored)!
+        const fs::path p5VbDir = dir / "p5_vb_ok";
         const fs::path p5VbRep = dir / "p5_vb_rep";
-        TEST("P2-1 --p5-* combined with --validation-bundle exits 1 (fail-closed, never swallowed)",
-             run("--input " + q(pop) + " --ppqn 384 --validation-bundle " + q(p5VbBad) +
-                 " --p5-mode faithful --p5-intelligence-report " + q(p5VbRep)) == 1 &&
-             !fs::exists(p5VbRep));
+        TEST("GAP-P6-05 --p5-* combined with --validation-bundle exits 0 and writes p5_intelligence + candidate_c_p5",
+             run("--input " + q(pop) + " --ppqn 384 --validation-bundle " + q(p5VbDir) +
+                 " --p5-mode adapt --p5-target pa5x --p5-intelligence-report " + q(p5VbRep)) == 0 &&
+             fs::exists(p5VbDir / "p5_intelligence" / "quality_intelligence.json") &&
+             fs::exists(p5VbDir / "candidate_c_p5" / "converted.mid") &&
+             fs::exists(p5VbRep / "candidate_gate_summary.md") &&
+             readTextFile(p5VbDir / "VALIDATION_SUMMARY.md").find("Phase 5 Musical Intelligence") != std::string::npos);
+
+        // GAP-P6-05 + Safe Batch: --batch-dir + --p5-mode + unsupported file + overwrite protection!
+        const fs::path p5BatchIn = dir / "p5_batch_in";
+        const fs::path p5BatchOut = dir / "p5_batch_out";
+        fs::create_directories(p5BatchIn);
+        fs::copy_file(pop, p5BatchIn / "pop_demo.sty", fs::copy_options::overwrite_existing);
+        {
+            std::ofstream unsup(p5BatchIn / "notes.txt");
+            unsup << "not a style\n";
+        }
+        TEST("GAP-P6-05 --batch-dir + --p5-mode adapt exits 0, writes batch_summary.json & records unsupported file",
+             run("--batch-dir " + q(p5BatchIn) + " --out-dir " + q(p5BatchOut) +
+                 " --ppqn 384 --break-policy cap --p5-mode adapt --p5-target genos2") == 0 &&
+             fs::exists(p5BatchOut / "batch_summary.json") &&
+             fs::exists(p5BatchOut / "BATCH_SUMMARY.md") &&
+             fs::exists(p5BatchOut / "pop_demo" / "p5_intelligence" / "quality_intelligence.json") &&
+             readTextFile(p5BatchOut / "batch_summary.json").find("\"skippedUnsupported\": 1") != std::string::npos &&
+             readTextFile(p5BatchOut / "batch_summary.json").find("TARGET_CAPABILITY_PLAN_ONLY") != std::string::npos);
+        TEST("Safe batch refuses to overwrite existing output directory unless --allow-overwrite is passed",
+             run("--batch-dir " + q(p5BatchIn) + " --out-dir " + q(p5BatchOut) +
+                 " --ppqn 384 --p5-mode faithful") == 1 &&
+             run("--batch-dir " + q(p5BatchIn) + " --out-dir " + q(p5BatchOut) +
+                 " --ppqn 384 --p5-mode faithful --allow-overwrite") == 0);
+        TEST("P2-2 Safe batch CLI refuses --out-dir inside --batch-dir even when subdir starts with '..' ('..foo')",
+             run("--batch-dir " + q(p5BatchIn) + " --out-dir " + q(p5BatchIn / "..foo") +
+                 " --ppqn 384 --p5-mode faithful") == 1);
 
         const fs::path p5AdaptDir = dir / "p5_adapt_reports";
         TEST("--p5-mode adapt + --p5-lock-tracks bass,drum exits 0 and emits candidate gate summary",
              run(base + "--p5-mode adapt --p5-target genos2 --p5-lock-tracks bass,drum --output " +
                  q(dir / "p5_adapt.mid") + " --p5-intelligence-report " + q(p5AdaptDir)) == 0 &&
              fs::exists(dir / "p5_adapt.mid") &&
-             fs::exists(p5AdaptDir / "candidate_gate_summary.md"));
+             fs::exists(p5AdaptDir / "candidate_gate_summary.md") &&
+             readTextFile(p5AdaptDir / "candidate_gate_summary.md").find("TARGET_CAPABILITY_PLAN_ONLY") != std::string::npos);
     }
 
     fs::remove_all(dir);

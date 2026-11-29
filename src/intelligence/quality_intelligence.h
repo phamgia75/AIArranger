@@ -126,11 +126,14 @@ struct QualityIntelligenceReport {
 
 struct RejectionGateOptions {
     double min_ntt_conformance = 0.85;
-    double min_identity_preservation = 85.0;  // [0..100]
-    double min_net_gain_for_adapt = 0.05;     // Mode B must beat A cleanly (zero-noise tolerance)
-    double min_net_gain_for_creative = 0.25;  // Mode C / AI must show clear net positive gain
+    double min_identity_preservation = 85.0;       // [0..100]
+    double min_net_gain_for_adapt = 0.35;          // Mode B must beat A cleanly (zero-noise tolerance)
+    double min_net_gain_for_creative = 1.00;       // Mode C / AI must show clear non-trivial net positive gain
+    double min_net_gain_no_defect_fix = 1.50;      // BUG-P6-05: Restraint/parsimony floor on already-clean styles
+    double min_creative_margin_over_adapt = 0.75;  // BUG-P6-05: Mode C must beat Mode B materially, not by +0.05 vel noise
+    bool   reject_pure_velocity_arc_nudge = true;  // BUG-P6-05: Block circular V1/V4 velocity-only gaming
     bool   reject_any_new_warning = false;
-    bool   reject_any_new_critical = true;    // Hard invariant
+    bool   reject_any_new_critical = true;         // Hard invariant
     bool   require_locked_tracks_bit_exact = true; // Hard invariant
 };
 
@@ -252,7 +255,8 @@ inline bool verifyDeterministicSmfRoundtrip(const exporters::korg::Style& style)
 }
 
 // Continuous anti-ceiling-compression variation differentiation score [0..100]
-// (avoids pinning at 100.0 when variations have nearly flat energy!).
+// (avoids pinning at 100.0 when variations have nearly flat energy, and soft-saturates above
+// healthy spread >= 18.0 so minor -3/+4 velocity nudges cannot circularly game the gate — BUG-P6-05!).
 inline double scoreVariationDifferentiationDecompressed(
     const exporters::korg::quality::MusicalQualityReport& mq) noexcept {
     if (mq.variation_curve.size() < 2u) return 75.0;
@@ -266,8 +270,11 @@ inline double scoreVariationDifferentiationDecompressed(
         if (i > 0u && e + 1.5 < mq.variation_curve[i - 1u].composite_energy) ++drops;
     }
     const double spread = e_max - e_min;
-    // Reward natural dynamic build across V1..V4 (ideal spread ~20..50 points), penalize flatness or inversions
-    const double spread_score = std::min(100.0, 52.0 + spread * 1.15);
+    // Reward natural dynamic build across V1..V4 up to healthy spread (~18 pts), then strongly
+    // diminish returns so mechanical Mode C -3/+4 velocity tweaks do not artificially inflate score.
+    const double spread_score = (spread <= 18.0)
+                                    ? (52.0 + spread * 2.0)
+                                    : std::min(100.0, 88.0 + (spread - 18.0) * 0.20);
     const double mono_penalty = static_cast<double>(drops) * 10.0;
     return clamp0_100(spread_score - mono_penalty);
 }
@@ -303,7 +310,8 @@ inline QualityIntelligenceReport evaluateQualityIntelligence(
     const exporters::korg::Style* reference_faithful = nullptr,
     const std::set<uint8_t>& locked_channels = {},
     const exporters::korg::quality::HumanListeningRecord* listening = nullptr,
-    const ContextSoundMatchResult* context_sounds = nullptr) {
+    const ContextSoundMatchResult* context_sounds = nullptr,
+    const SemanticArrangementAnalysis* semantics = nullptr) {
     using namespace qi_detail;
 
     QualityIntelligenceReport out{};
@@ -386,8 +394,8 @@ inline QualityIntelligenceReport evaluateQualityIntelligence(
     l2.harmonic_correctness_score = clamp0_100(
         (0.65 * ntt_audit.chord_tone_conformance + 0.35 * ntt_audit.bass_root_accuracy) * 100.0 - clash_pen);
 
-    // 2.2 Bass behavior (D02 + bass register + Bass/Piano < C3 separation)
-    const uint32_t bp_coll = reorch_detail::countBassPianoLowCollisionsInStyle(style, &report, nullptr);
+    // 2.2 Bass behavior (D02 + bass register + Bass/Piano < C3 separation, BUG-P6-02: pass semantics!)
+    const uint32_t bp_coll = reorch_detail::countBassPianoLowCollisionsInStyle(style, &report, semantics);
     const double bass_reg_pen = std::min(30.0, static_cast<double>(ntt_audit.bass_out_of_register_notes) * 3.0);
     const double bp_coll_pen  = std::min(20.0, static_cast<double>(bp_coll) * 2.0);
     l2.bass_behavior_score = clamp0_100(
@@ -650,16 +658,17 @@ inline CandidateGateDecision evaluateCandidateAcceptance(
     const RejectionGateOptions& opt = {},
     const exporters::korg::quality::HumanListeningRecord* listening = nullptr,
     const std::set<uint8_t>& locked_channels = {},
-    const ContextSoundMatchResult* context_sounds = nullptr) {
+    const ContextSoundMatchResult* context_sounds = nullptr,
+    const SemanticArrangementAnalysis* semantics = nullptr) {
     using namespace qi_detail;
 
     CandidateGateDecision dec{};
     dec.baseline_report = evaluateQualityIntelligence(
         faithful_style, faithful_report, target_profile, ArrangementMode::ModeA_Faithful,
-        &faithful_style, locked_channels, listening, context_sounds);
+        &faithful_style, locked_channels, listening, context_sounds, semantics);
     dec.candidate_report = evaluateQualityIntelligence(
         candidate.style, faithful_report, target_profile, candidate.effective_mode,
-        &faithful_style, locked_channels, listening, context_sounds);
+        &faithful_style, locked_channels, listening, context_sounds, semantics);
 
     dec.musical_delta = round2(dec.candidate_report.layer2_musical.decompressed_musical_score -
                                dec.baseline_report.layer2_musical.decompressed_musical_score);
@@ -725,7 +734,8 @@ inline CandidateGateDecision evaluateCandidateAcceptance(
             " < " + fmt2(opt.min_identity_preservation) + ").");
     }
 
-    // 7. Net improvement over Deterministic Mode A (rejects regressions & zero-value noise!)
+    // 7. Net improvement over Deterministic Mode A (BUG-P6-05: rejects regressions, zero-value noise,
+    //    and circular pure-velocity-arc nudges on already-clean well-balanced styles!)
     if (candidate.requested_mode != ArrangementMode::ModeA_Faithful) {
         const double combined_delta = round2(dec.musical_delta + dec.target_delta);
         const double req_gain = (candidate.requested_mode == ArrangementMode::ModeC_CreativeEnhancement)
@@ -739,10 +749,69 @@ inline CandidateGateDecision evaluateCandidateAcceptance(
             dec.rejection_reasons.push_back(
                 "Layer 3 Target Suitability regressed vs Mode A (delta=" + fmt2(dec.target_delta) + ").");
         }
-        if (combined_delta < req_gain) {
+
+        // Check whether candidate resolved at least one concrete structural/register/voicing/articulation/fill defect.
+        const bool reduced_bass_oor =
+            dec.candidate_report.layer2_musical.ntt_audit.bass_out_of_register_notes <
+            dec.baseline_report.layer2_musical.ntt_audit.bass_out_of_register_notes;
+        const bool reduced_bp_coll =
+            candidate.bass_piano_collisions_after < candidate.bass_piano_collisions_before;
+        const bool reduced_idiom_oor =
+            dec.candidate_report.layer3_target.register_out_of_idiom_notes <
+            dec.baseline_report.layer3_target.register_out_of_idiom_notes;
+        const bool reduced_findings =
+            (dec.candidate_report.layer2_musical.critical_findings +
+             dec.candidate_report.layer2_musical.warning_findings) <
+            (dec.baseline_report.layer2_musical.critical_findings +
+             dec.baseline_report.layer2_musical.warning_findings);
+        const bool improved_ntt = dec.ntt_conformance_delta >= 0.005;
+
+        bool has_concrete_fix_action = false;
+        bool has_non_vel_arc_action = false;
+        for (const auto& act : candidate.plan_actions) {
+            if (act.action_id != "mode_c_variation_arc" && act.action_id != "context_sound_advisory") {
+                has_non_vel_arc_action = true;
+            }
+            if (act.domain == "register_correction" ||
+                act.domain == "chord_voicing" ||
+                act.domain == "guitar_articulation" ||
+                act.domain == "density_optimization" ||
+                act.domain == "transition_cc_hygiene" ||
+                act.domain == "generative_proposal" ||
+                act.domain == "drum_perc_adaptation" ||
+                act.domain == "mode_b_base_bass_register" ||
+                act.domain == "mode_b_base_piano_mud" ||
+                act.domain == "mode_b_base_loop_boundary_hygiene" ||
+                act.domain == "mode_b_base_jazz_cv_melody_split") {
+                has_concrete_fix_action = true;
+            } else if (act.domain == "mode_b_base_drum_ghost_dynamics" &&
+                       (act.after_metric.find("crescendo") != std::string::npos ||
+                        act.after_metric.find("fill 2nd-half") != std::string::npos)) {
+                has_concrete_fix_action = true;
+            }
+        }
+        const bool any_concrete_defect_fixed =
+            reduced_bass_oor || reduced_bp_coll || reduced_idiom_oor ||
+            reduced_findings || improved_ntt || has_concrete_fix_action;
+
+        // Guard 7a: Reject Mode C when its ONLY mutation is a mechanical V1/V4 velocity-arc nudge
+        // on a style that already has healthy variation differentiation (prevents circular gaming).
+        if (opt.reject_pure_velocity_arc_nudge &&
+            candidate.requested_mode == ArrangementMode::ModeC_CreativeEnhancement &&
+            !candidate.plan_actions.empty() && !has_non_vel_arc_action &&
+            dec.baseline_report.layer2_musical.section_differentiation_score >= 70.0) {
+            dec.rejection_reasons.push_back(
+                "Mode C velocity-arc-only nudge rejected on already-differentiated style (restraint guard) -> keeping Mode A.");
+        }
+
+        // Guard 7b: Restraint / parsimony guard — when no concrete defect was fixed, require a
+        // stronger clear musical gain before mutating a clean deterministic Mode A style.
+        const double effective_req_gain =
+            any_concrete_defect_fixed ? req_gain : std::max(req_gain, opt.min_net_gain_no_defect_fix);
+        if (combined_delta < effective_req_gain) {
             dec.rejection_reasons.push_back(
                 "Candidate failed to beat Mode A by required margin (L2+L3 delta=" + fmt2(combined_delta) +
-                " < " + fmt2(req_gain) + ") -> keeping deterministic Mode A.");
+                " < " + fmt2(effective_req_gain) + ") -> keeping deterministic Mode A.");
         }
     }
 
@@ -761,13 +830,14 @@ inline AbcSelectionDecision selectBestCandidate(
     const TargetCapabilityProfile& target_profile,
     const RejectionGateOptions& opt = {},
     const std::set<uint8_t>& locked_channels = {},
-    const ContextSoundMatchResult* context_sounds = nullptr) {
+    const ContextSoundMatchResult* context_sounds = nullptr,
+    const SemanticArrangementAnalysis* semantics = nullptr) {
     using namespace qi_detail;
     AbcSelectionDecision sel{};
     sel.mode_b_decision = evaluateCandidateAcceptance(
-        faithful_style, faithful_report, mode_b_result, target_profile, opt, nullptr, locked_channels, context_sounds);
+        faithful_style, faithful_report, mode_b_result, target_profile, opt, nullptr, locked_channels, context_sounds, semantics);
     sel.mode_c_decision = evaluateCandidateAcceptance(
-        faithful_style, faithful_report, mode_c_result, target_profile, opt, nullptr, locked_channels, context_sounds);
+        faithful_style, faithful_report, mode_c_result, target_profile, opt, nullptr, locked_channels, context_sounds, semantics);
 
     // Start with Deterministic Mode A as the authoritative default
     sel.selected_mode = ArrangementMode::ModeA_Faithful;
@@ -785,8 +855,14 @@ inline AbcSelectionDecision selectBestCandidate(
         sel.selected_report = sel.mode_b_decision.candidate_report;
     }
 
+    // BUG-P6-05: Mode C only overrides Mode B when it beats Mode B by a material margin
+    // (>= min_creative_margin_over_adapt), preventing mechanical -3/+4 velocity shifts from winning by +0.06.
+    const double c_required_margin =
+        (sel.selected_mode == ArrangementMode::ModeB_IntelligentAdaptation)
+            ? opt.min_creative_margin_over_adapt
+            : 0.0;
     if (sel.mode_c_decision.accepted &&
-        sel.mode_c_decision.candidate_report.offline_composite > best_score + 0.05) {
+        sel.mode_c_decision.candidate_report.offline_composite > best_score + c_required_margin) {
         sel.selected_mode = ArrangementMode::ModeC_CreativeEnhancement;
         sel.selected_label = arrangementModeName(sel.selected_mode);
         sel.deterministic_a_won = false;

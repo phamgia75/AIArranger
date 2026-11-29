@@ -765,7 +765,8 @@ inline std::optional<TargetPlatformId> parseTargetPlatformId(std::string_view to
     if (t == "yamaha_genos2" || t == "genos2" || t == "genos" || t == "yamaha-genos2") {
         return TargetPlatformId::YamahaGenos2;
     }
-    if (t == "korg_pa4x_pa1000" || t == "korg_pa_series" || t == "pa4x" || t == "pa1000" || t == "pa700") {
+    if (t == "korg_pa4x_pa1000" || t == "korg_pa_series" || t == "korg_pa" || t == "korg-pa" ||
+        t == "pa4x" || t == "pa1000" || t == "pa700") {
         return TargetPlatformId::KorgPa4XPa1000;
     }
     if (t == "ketron_event" || t == "ketron" || t == "ketron-event") {

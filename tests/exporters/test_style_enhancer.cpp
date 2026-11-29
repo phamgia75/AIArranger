@@ -1099,6 +1099,59 @@ int main() {
              write(r_zero.style).bytes == mode_a_w.bytes);
     }
 
+    // ── 21. Phase 6 P6-M4 Round-2: BUG-P6-04 Step 3b High-Velocity 125/127 Clamping Pass-2 Idempotence ──
+    {
+        EnhanceOptions opt;
+        opt.mode = ConversionMode::IntelligentEnhance;
+        opt.enhance_drum_ghost_dynamics = true;
+        opt.enhance_fill_crescendo = true;
+
+        auto makeHighVelFill = [](const std::vector<uint8_t>& h1Vels, const std::vector<uint8_t>& h2SnareVels) {
+            Style s;
+            s.ppqn = 384; s.mpqn = 500000;
+            Element f1{"f1cv1", 4, 4, 1536, {}};
+            addVoice(f1, kDrumCh, 120, 0, 0);
+            for (size_t i = 0; i < h1Vels.size(); ++i) {
+                const uint32_t tk = static_cast<uint32_t>((i * 700u) / std::max<size_t>(1u, h1Vels.size()));
+                addNote(f1, kDrumCh, tk, tk + 40u, 36, h1Vels[i]);
+            }
+            for (size_t k = 0; k < h2SnareVels.size(); ++k) {
+                const uint32_t tk = 768u + static_cast<uint32_t>(k * 192u);
+                addNote(f1, kDrumCh, tk, tk + 60u, 38, h2SnareVels[k]);
+            }
+            sortEl(f1);
+            s.elements.push_back(std::move(f1));
+            return s;
+        };
+
+        // (a) Borderline high-vel clamping: m1 = 124.9, 4 snares at 125 -> clamped ramp {121,124,127,127}
+        //     would have mean 124.75 <= 124.9 and cause Sub-step 3 to fire on Pass 2 if unguarded!
+        const Style sClampDrop = makeHighVelFill(
+            {125, 125, 125, 125, 125, 125, 125, 125, 125, 124},
+            {125, 125, 125, 125});
+        const auto r1a = enhanceStyle(sClampDrop, opt);
+        const auto r2a = enhanceStyle(r1a.style, opt);
+        TEST("BUG-P6-04 high-vel 125 clamping (m1=124.9, m2=125) is strictly Pass-2 idempotent (p2_actions=0)",
+             r1a.ok && r2a.ok && r2a.actions.empty() &&
+             write(r2a.style).bytes == write(r1a.style).bytes);
+
+        // (b) Ceiling 127 roll: m1 = 127, 4 snares at 127 -> must stay strictly Pass-2 idempotent!
+        const Style sCeil127 = makeHighVelFill({127, 127, 127, 127}, {127, 127, 127, 127});
+        const auto r1b = enhanceStyle(sCeil127, opt);
+        const auto r2b = enhanceStyle(r1b.style, opt);
+        TEST("BUG-P6-04 ceiling vel=127 snare roll is strictly Pass-2 idempotent (p2_actions=0)",
+             r1b.ok && r2b.ok && r2b.actions.empty() &&
+             write(r2b.style).bytes == write(r1b.style).bytes);
+
+        // (c) High-vel 125 roll with m1=120 (safe headroom): Pass 1 shapes crescendo cleanly, Pass 2 is 0 actions!
+        const Style sHeadroom = makeHighVelFill({120, 120, 120, 120}, {125, 125, 125, 125});
+        const auto r1c = enhanceStyle(sHeadroom, opt);
+        const auto r2c = enhanceStyle(r1c.style, opt);
+        TEST("BUG-P6-04 high-vel 125 roll with m1=120 shapes Pass-1 crescendo and is strictly Pass-2 idempotent",
+             r1c.ok && r1c.actions.size() == 1u && r2c.ok && r2c.actions.empty() &&
+             write(r2c.style).bytes == write(r1c.style).bytes);
+    }
+
     std::printf("\nSummary: %d passed, %d failed\n", passes, failures);
     return failures == 0 ? 0 : 1;
 }

@@ -261,7 +261,9 @@ inline void targetRegisterBounds(uint8_t korg_ch,
                                  const CasmTrackView& casm,
                                  uint8_t& out_lo,
                                  uint8_t& out_hi) noexcept {
-    if (korg_ch == kBassCh || role == uasf::TrackRole::Bass) {
+    // BUG-P6-01: Never force non-Bass Korg accompaniment channels (kAcc1Ch..15) into Bass
+    // register bounds [24..55] solely because a misleading track name set TrackRole::Bass.
+    if (korg_ch == kBassCh || (korg_ch == 0xFF && role == uasf::TrackRole::Bass)) {
         out_lo = 24;  // C1
         out_hi = 55;  // G3
     } else if (casm.has_casm && casm.ntr == 2) {

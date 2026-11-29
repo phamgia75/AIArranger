@@ -335,6 +335,54 @@ inline ExportSpec styleSmf(std::string styleName, style_edit::SmfExport x, fs::p
     return s;
 }
 
+// GAP-P6-02: Asynchronous Style as Pa5X SMF (runs exportPa5xSmf strictly on the E6 worker thread,
+// NEVER blocking the JUCE message thread!).
+inline ExportSpec styleSmfAsync(std::string styleName,
+                                uasf::StyleDefinition styleSnapshot,
+                                std::vector<std::string> sourceNotes,
+                                fs::path dest,
+                                fs::path sourceFile = {}) {
+    struct State {
+        style_edit::SmfExport exported;
+    };
+    const auto st = std::make_shared<State>();
+    ExportSpec s;
+    s.type = "Style as Pa5X SMF (EXPERIMENTAL)";
+    s.source = styleName;
+    if (!sourceFile.empty()) s.sources = {sourceFile};
+    s.dest = std::move(dest);
+    s.validate = [st, styleName, snap = std::move(styleSnapshot), notes = std::move(sourceNotes)]() mutable {
+        auto x = style_edit::exportPa5xSmf(snap);
+        std::string head = "Conversion: " + styleName + " -> Korg Pa5X Style SMF separated by markers\n"
+                           "Status: structurally valid (our reader + Korg Style SMF validator), not verified on a Pa5X\n";
+        for (const auto& n : notes) head += n + "\n";
+        x.report = head + "\n" + x.report;
+        st->exported = std::move(x);
+        return st->exported.ok ? std::string() : ("export refused: " + st->exported.error);
+    };
+    s.dependencies = [](auto& notes, auto&) {
+        notes.push_back("Sounds are referenced by bank/program number and resolved on the Pa5X: UNPROVEN until an owner test");
+        return std::vector<std::string>{};
+    };
+    s.preview = [st, d = s.dest] {
+        return std::vector<OutFile>{{d.filename().string(), st->exported.bytes.size()}};
+    };
+    s.write = [st](const fs::path& out, auto&) {
+        auto e = media::writeNewFile(out, st->exported.bytes);
+        return WriteResult{e, e.empty() ? st->exported.report : ""};
+    };
+    s.verify = [st](const fs::path& out) {
+        if (const auto bad = detail::readBackMismatch(out, st->exported.bytes); !bad.empty()) {
+            Verification v;
+            v.l1 = {Check::Failed, bad};
+            return std::pair<Verification, std::string>{v, bad};
+        }
+        const auto v = st::StyleStudioModel::checkStyleSmf(out);
+        return std::pair<Verification, std::string>{v, "Style SMF: " + v.l1.detail + " (EXPERIMENTAL; structurally valid, not verified on a Pa5X)"};
+    };
+    return s;
+}
+
 // Style as UASF (AIArranger's own format; no Pa5X level applies).
 inline ExportSpec styleUasf(std::string styleName, std::vector<uint8_t> uasf, fs::path dest, fs::path sourceFile = {}) {
     ExportSpec s;
