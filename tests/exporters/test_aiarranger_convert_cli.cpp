@@ -605,6 +605,15 @@ int main(int argc, char** argv) {
              fs::exists(dir / "p5_adapt.mid") &&
              fs::exists(p5AdaptDir / "candidate_gate_summary.md") &&
              readTextFile(p5AdaptDir / "candidate_gate_summary.md").find("TARGET_CAPABILITY_PLAN_ONLY") != std::string::npos);
+
+        // P2-3: Repeated --mode flag MUST NOT stick in reference mode (`--mode reference --mode faithful` -> faithful!)
+        const fs::path repModeBundle = dir / "p7_repeated_mode_bundle";
+        TEST("P2-3 CLI repeated --mode reference --mode faithful resets reference mode and emits faithful ledger",
+             run("--input " + q(pop) + " --out-bundle " + q(repModeBundle) +
+                 " --ppqn 384 --break-policy cap --mode reference --mode faithful") == 0 &&
+             readTextFile(repModeBundle / "fidelity_ledger.json").find("\"conversion_mode\": \"faithful\"") != std::string::npos &&
+             readTextFile(repModeBundle / "fidelity_ledger.json").find("\"conservation_ok\": true") != std::string::npos &&
+             readTextFile(repModeBundle / "fidelity_ledger.json").find("\"output_note_delta\": 0") != std::string::npos);
     }
 
     fs::remove_all(dir);

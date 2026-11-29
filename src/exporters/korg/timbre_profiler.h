@@ -553,6 +553,53 @@ inline TrackTimbreProfile profileTrackTimbre(
     }
 
     // ── Signal 1: Primary-Doc Verified Yamaha Voice Catalog + Bank Taxonomy ──
+    // Phase 7 (P1-4): Handle MSB == 8 non-GM Yamaha Panel / MegaVoice / S.Art bank
+    // REGARDLESS of whether CC32 (LSB) was present (`yamaha_lsb == -1`), so missing LSB
+    // can NEVER bypass the non-GM guard and fall through to Signal-3 Piano polyphony guessing!
+    if (yamaha_msb == 8 && (!validBank || !validPc)) {
+        const int eff_lsb = (yamaha_lsb >= 0 && yamaha_lsb <= 127) ? yamaha_lsb : 0;
+        const bool isSArt = (yamaha_lsb >= 64);
+        const bool isMegaLsb = (yamaha_lsb == 0 || yamaha_lsb == 60);
+        if (isDrumTarget || isPercTarget) {
+            TimbreSubFamily sub{};
+            sub.family = isPercTarget ? TimbreFamily::PercussionKit : TimbreFamily::DrumKit;
+            sub.sub_family = (kw.confidence > 0 && kw.sub.family == sub.family)
+                                 ? kw.sub.sub_family
+                                 : (isPercTarget ? "Percussion Kit" : "Drum Kit");
+            sub.prefers_dnc = nameDnc || isSArt;
+            prof.inferred = std::move(sub);
+            prof.evidence.verification = VerificationStatus::SemanticCorroborated;
+            prof.confidence = 80;
+            prof.rationale = "yamaha-bank:8-drum-role-guard";
+            return prof;
+        }
+        if (kw.confidence > 0 && kw.sub.family != TimbreFamily::Unknown) {
+            TimbreSubFamily sub = kw.sub;
+            sub.prefers_dnc = sub.prefers_dnc || isSArt || isMegaLsb || nameDnc;
+            prof.inferred = std::move(sub);
+            prof.evidence.is_fx_only_track = kw.is_fx_candidate;
+            prof.evidence.is_catalog_megavoice = isMegaLsb;
+            prof.evidence.is_catalog_sart = isSArt;
+            prof.evidence.verification = VerificationStatus::SemanticCorroborated;
+            prof.confidence = std::min<uint8_t>(kw.confidence, uint8_t{84});
+            prof.rationale = (eff_lsb == 0) ? "yamaha-bank:8-panel-semantic-missing-lsb"
+                                            : "yamaha-bank:8-panel-semantic";
+            return prof;
+        }
+        if (korg_ch == kBassCh || role == uasf::TrackRole::Bass) {
+            prof.inferred = {TimbreFamily::ElectricBass, "Finger Electric Bass", isSArt || isMegaLsb || nameDnc};
+            prof.evidence.verification = VerificationStatus::SemanticCorroborated;
+            prof.confidence = 78;
+            prof.rationale = "yamaha-bank:8-panel-bass-role";
+            return prof;
+        }
+        prof.inferred = {TimbreFamily::Unknown, "Unverified Yamaha MSB=8 Voice", isSArt || isMegaLsb || nameDnc};
+        prof.evidence.verification = VerificationStatus::UnknownUnverified;
+        prof.confidence = 0;
+        prof.rationale = "yamaha-bank:8-non-gm-unverified-missing-lsb";
+        return prof;
+    }
+
     if (validBank && validPc) {
         // 1.0 Primary-Doc Verified Yamaha Voice Catalog (handles MSB=8, MSB=104, MSB=127/8, MSB=126/8, MSB=0).
         if (const auto* cat = lookupVerifiedYamahaVoice(yamaha_msb, yamaha_lsb, yamaha_pc)) {
@@ -1017,7 +1064,7 @@ inline TrackTimbreProfile profileTrackTimbre(
     // AND had no Signal-2 keyword match must fail closed (confidence <= 34) instead of
     // auto-selecting Piano/Strings/Pad purely from polyphony heuristics.
     const bool isRecognizedBankMsb =
-        (yamaha_msb == 0 || yamaha_msb == 8 || yamaha_msb == 104 ||
+        (yamaha_msb == 0 || yamaha_msb == 104 ||
          yamaha_msb == 120 || yamaha_msb == 121 || yamaha_msb == 126 || yamaha_msb == 127 ||
          (yamaha_msb == 62 && yamaha_lsb == 100) ||
          (yamaha_msb == 63 && (yamaha_lsb == 60 || yamaha_lsb == 120)));

@@ -730,10 +730,14 @@ SingleConvertOutcome convertOneStyle(
     auto ledgerToWrite = mapped.report.fidelity_ledger;
     ledgerToWrite.style_name = baseStyleName;
     if (p5GateDecision.has_value() && p5GateDecision->accepted && p5Reorch.has_value()) {
-        ledgerToWrite.conversion_mode =
+        const std::string effMode =
             (p5Reorch->effective_mode == intelligence::ArrangementMode::ModeC_CreativeEnhancement)
                 ? "enhance"
                 : "adapt";
+        quality::reconcileLedgerForReorchestratedStyle(ledgerToWrite, mapped.style, *styleToWrite, effMode);
+    } else if (styleToWrite != &mapped.style) {
+        quality::reconcileLedgerForReorchestratedStyle(
+            ledgerToWrite, mapped.style, *styleToWrite, ledgerToWrite.conversion_mode);
     }
     const std::string fidelityLedgerJson = quality::formatFidelityLedgerJson(ledgerToWrite);
 
@@ -1167,8 +1171,10 @@ int main(int argc, char** argv) {
                 referenceModeRequested = true;
                 p5ModeArg = "reference";
             } else if (v == "faithful" || v == "adapt" || v == "enhance") {
+                referenceModeRequested = false;
                 p5ModeArg = v;
             } else if (v == "intelligent") {
+                referenceModeRequested = false;
                 p5ModeArg = "adapt";
             } else {
                 std::cerr << "invalid flags: " << a << " must be 'reference', 'faithful', 'adapt'/'intelligent', or 'enhance' (got '" << v << "')\n";

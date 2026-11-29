@@ -297,6 +297,84 @@ int main() {
              resPno.notes[0].vel == 15 && resPno.notes[3].pitch == 96 && resPno.notes[3].vel == 120);
     }
 
+    // ── Round-2 Regression Tests (P1-4 MSB=8 Missing LSB, P1-5 Manifest/Gate, P1-6 MV Idempotence, P2-1 Lexicon) ──
+    {
+        // P1-4: Missing LSB (CC32 absent, lsb == -1) on MSB=8 MUST fail closed, NEVER fall into Signal-3 Piano!
+        const std::vector<NoteSpan> triadNotes = {
+            mkNote(0, 480, 60, 80), mkNote(0, 480, 64, 80), mkNote(0, 480, 67, 80),
+            mkNote(480, 960, 60, 82), mkNote(480, 960, 65, 82), mkNote(480, 960, 69, 82)
+        };
+        const auto pNoLsb = profileTrackTimbre(8, -1, 1, "Chord1", TrackRole::Chord, triadNotes, {}, 11, 11);
+        const auto mNoLsb = matchTrackSound(pNoLsb, {}, nullptr, optAuto);
+        TEST("P1-4: MSB=8 with missing LSB (-1) & triad notes fails closed as UnknownUnverified (NEVER Signal-3 Piano)",
+             pNoLsb.inferred.family == TimbreFamily::Unknown &&
+             pNoLsb.evidence.verification == VerificationStatus::UnknownUnverified &&
+             pNoLsb.confidence <= 34 &&
+             !mNoLsb.selected.has_value());
+
+        // P1-5: Manifest JSON serializes crossFamilyContaminations & allocationCompromises, and AcceptanceGate enforces Grade C/D
+        ConversionManifest compMan{};
+        compMan.ok = true;
+        compMan.allocation_compromises = 2;
+        compMan.cross_family_contaminations = 0;
+        const std::string compJson = formatConversionManifestJson(compMan);
+        const auto compEv = buildOfflineAcceptanceEvidence("SYNTH_ALLOC_COMP", compMan);
+        const auto compGate = evaluateAcceptanceGate(compEv);
+        TEST("P1-5a: Manifest JSON serializes allocationCompromises/crossFamilyContaminations & AcceptanceGate assigns Grade C on allocation compromise",
+             compJson.find("\"crossFamilyContaminations\": 0") != std::string::npos &&
+             compJson.find("\"allocationCompromises\": 2") != std::string::npos &&
+             compEv.allocation_compromises == 2 &&
+             compGate.grade == AcceptanceGrade::C);
+
+        ConversionManifest badMergeMan{};
+        badMergeMan.ok = true;
+        badMergeMan.quality_diagnostics.push_back("STYLE_QUAL_INCOMPATIBLE_TRACK_MERGE");
+        const auto badMergeEv = buildOfflineAcceptanceEvidence("SYNTH_BAD_MERGE", badMergeMan);
+        const auto badMergeGate = evaluateAcceptanceGate(badMergeEv);
+        TEST("P1-5b: AcceptanceGate assigns Grade D on STYLE_QUAL_INCOMPATIBLE_TRACK_MERGE",
+             badMergeEv.incompatible_track_merges == 1 &&
+             badMergeEv.hard_invariant_violations >= 1 &&
+             badMergeGate.grade == AcceptanceGrade::D);
+
+        // P1-6: translateMegaVoiceTrack() pass-2 idempotence (both in-memory AND after SMF round-trip stripping flag)
+        CasmTrackView gtrCasm{};
+        gtrCasm.has_casm = true; gtrCasm.ntr = 2; gtrCasm.ntt = 0;
+        const std::vector<NoteSpan> mvIdemIn = {
+            mkNote(0, 480, 52, 12),   // Open Soft -> vel 62, dur 480
+            mkNote(480, 960, 55, 45)  // Open Hard -> vel 93, dur 480
+        };
+        const auto profIdem = profileTrackTimbre(8, 0, 1, "StGt", TrackRole::Chord, mvIdemIn, {}, 11, 11);
+        MegaVoiceTranslateOptions optIdem{};
+        optIdem.mode = MegaVoiceConversionMode::ModeA_Faithful;
+        optIdem.ppqn = 480;
+        const auto pass1 = translateMegaVoiceTrack(mvIdemIn, SectionType::Main1, 11, profIdem, "StGt", TrackRole::Chord, gtrCasm, optIdem);
+        const auto pass2InMem = translateMegaVoiceTrack(pass1.notes, SectionType::Main1, 11, profIdem, "StGt", TrackRole::Chord, gtrCasm, optIdem);
+        std::vector<NoteSpan> smfRoundTripped = pass1.notes;
+        for (auto& n : smfRoundTripped) n.megavoice_translated = false;
+        const auto pass2Smf = translateMegaVoiceTrack(smfRoundTripped, SectionType::Main1, 11, profIdem, "StGt", TrackRole::Chord, gtrCasm, optIdem);
+        TEST("P1-6: translateMegaVoiceTrack() is 100% idempotent on pass 2 (both in-memory & post-SMF round-trip)",
+             pass1.notes.size() == 2 &&
+             pass1.notes[0].vel >= 52 && pass1.notes[0].vel <= 70 &&
+             (pass1.notes[0].off_tick - pass1.notes[0].on_tick) == 480 &&
+             pass2InMem.notes.size() == 2 &&
+             pass2InMem.notes[0].vel == pass1.notes[0].vel &&
+             pass2InMem.notes[1].vel == pass1.notes[1].vel &&
+             (pass2InMem.notes[0].off_tick - pass2InMem.notes[0].on_tick) == 480 &&
+             pass2Smf.notes.size() == 2 &&
+             pass2Smf.notes[0].vel == pass1.notes[0].vel &&
+             pass2Smf.notes[1].vel == pass1.notes[1].vel &&
+             (pass2Smf.notes[0].off_tick - pass2Smf.notes[0].on_tick) == 480);
+
+        // P2-1: Lexicon fix for "Clari", "MegaVoice", "Voice1"
+        const auto clari = classifyYamahaTrackName("Clari");
+        const auto megaV = classifyYamahaTrackName("MegaVoice");
+        const auto voice1 = classifyYamahaTrackName("Voice1");
+        TEST("P2-1: Lexicon maps 'Clari' -> Clarinet and does NOT map 'MegaVoice'/'Voice1' -> ChoirPad",
+             clari.sub.family == TimbreFamily::SaxReed && clari.sub.sub_family == "Clarinet" &&
+             megaV.sub.family == TimbreFamily::Unknown &&
+             voice1.sub.family == TimbreFamily::Unknown);
+    }
+
     std::printf("\n%d passed, %d failed\n", passes, failures);
     return failures ? 1 : 0;
 }

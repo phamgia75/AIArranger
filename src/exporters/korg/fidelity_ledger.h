@@ -132,6 +132,8 @@ struct RoundTripValidationResult {
     uint64_t source_note_count = 0;
     uint64_t accounted_source_notes = 0;
     int64_t  note_delta = 0;  // accounted - source (MUST be 0)
+    uint64_t actual_output_note_count = 0;
+    int64_t  output_note_delta = 0; // actual_output - ledger.output_note_count (MUST be 0 when verified)
     uint64_t unaccounted_silent_drops = 0;
     uint64_t unreasoned_suppressions = 0;
     std::string summary;
@@ -143,6 +145,7 @@ struct FidelityLedger {
     std::string conversion_mode = "faithful"; // "reference" | "faithful" | "adapt" | "enhance"
 
     // Total source event accounting (NoteOn + CC + PC + PitchBend + Pressure).
+    // Populated ONCE independently from the input StyleDefinition (never auto-incremented by add* mutators!).
     uint64_t source_total_events      = 0;
     uint64_t preserved_unchanged      = 0;
     uint64_t mandatory_target_adapted = 0;
@@ -152,13 +155,15 @@ struct FidelityLedger {
     uint64_t newly_synthesized        = 0;
 
     // Note-level accounting (NoteOn with vel > 0).
-    uint64_t source_note_count  = 0;
-    uint64_t output_note_count  = 0;
-    uint64_t notes_preserved    = 0;
-    uint64_t notes_adapted      = 0;
-    uint64_t notes_merged       = 0;
-    uint64_t notes_suppressed   = 0;
-    uint64_t notes_synthesized  = 0;
+    uint64_t source_note_count        = 0;
+    uint64_t output_note_count        = 0;
+    uint64_t actual_output_note_count = 0;
+    bool     output_note_count_verified = false;
+    uint64_t notes_preserved          = 0;
+    uint64_t notes_adapted            = 0;
+    uint64_t notes_merged             = 0;
+    uint64_t notes_suppressed         = 0;
+    uint64_t notes_synthesized        = 0;
 
     // Explicit reason histograms (no silent adaptations or drops).
     std::map<std::string, uint64_t> adaptation_reasons;
@@ -170,12 +175,25 @@ struct FidelityLedger {
     std::vector<TrackAllocationCompromise> compromises;
     std::vector<SectionFidelitySummary>    sections;
 
+    // Set independent source totals ONCE from raw input StyleDefinition.
+    void setSourceTotals(uint64_t total_events, uint64_t total_notes) noexcept {
+        source_total_events = total_events;
+        source_note_count = total_notes;
+    }
+
+    // Set independent emitted NoteOn count scanned directly from output Style elements.
+    void setActualOutputNotes(uint64_t actual_notes) noexcept {
+        actual_output_note_count = actual_notes;
+        output_note_count_verified = true;
+    }
+
     // Convenience recorders keeping aggregate counters & reason histograms synchronized.
+    // NOTE: These NEVER mutate source_total_events or source_note_count, so any silent
+    // drop or double-count causes validateSourceRoundTrip() to FAIL!
     void addPreservedEvents(uint64_t count, bool is_note = false) noexcept {
-        source_total_events += count;
+        if (count == 0) return;
         preserved_unchanged += count;
         if (is_note) {
-            source_note_count += count;
             notes_preserved += count;
             output_note_count += count;
         }
@@ -183,26 +201,23 @@ struct FidelityLedger {
 
     void addAdaptedEvents(uint64_t count, const std::string& reason, bool is_note = false) {
         if (count == 0) return;
-        source_total_events += count;
         mandatory_target_adapted += count;
         adaptation_reasons[reason.empty() ? "unspecified_adaptation" : reason] += count;
         if (is_note) {
-            source_note_count += count;
             notes_adapted += count;
             output_note_count += count;
         }
     }
 
     void addVoiceRemappedEvents(uint64_t count) noexcept {
-        source_total_events += count;
+        if (count == 0) return;
         voice_remapped += count;
     }
 
     void addMergedEvents(uint64_t count, bool is_note = false) noexcept {
-        source_total_events += count;
+        if (count == 0) return;
         merged_track += count;
         if (is_note) {
-            source_note_count += count;
             notes_merged += count;
             output_note_count += count;
         }
@@ -210,11 +225,9 @@ struct FidelityLedger {
 
     void addSuppressedEvents(uint64_t count, const std::string& reason, bool is_note = false) {
         if (count == 0) return;
-        source_total_events += count;
         suppressed_or_dropped += count;
         suppression_reasons[reason.empty() ? "unspecified_suppression" : reason] += count;
         if (is_note) {
-            source_note_count += count;
             notes_suppressed += count;
         }
     }
@@ -228,7 +241,204 @@ struct FidelityLedger {
             output_note_count += count;
         }
     }
+
+    // Reclassify already-counted source events/notes that were removed downstream
+    // (e.g., Stage 6b proprietary CC strip, same-tick CC dedup, post-groove last-tick drop,
+    // or Mode B/C note pruning) from preserved/adapted/merged into suppressed_or_dropped.
+    void reclassifySourceEventsToSuppressed(uint64_t count, const std::string& reason, bool is_note = false) {
+        if (count == 0) return;
+        const std::string rkey = reason.empty() ? "unspecified_suppression" : reason;
+        if (is_note) {
+            uint64_t rem = count;
+            auto takeFrom = [&](uint64_t& noteBucket, uint64_t& evBucket) {
+                const uint64_t take = (rem < noteBucket) ? rem : noteBucket;
+                noteBucket -= take;
+                if (evBucket >= take) evBucket -= take;
+                else evBucket = 0;
+                rem -= take;
+            };
+            takeFrom(notes_preserved, preserved_unchanged);
+            takeFrom(notes_adapted, mandatory_target_adapted);
+            takeFrom(notes_merged, merged_track);
+            const uint64_t moved = count - rem;
+            if (moved > 0) {
+                notes_suppressed += moved;
+                suppressed_or_dropped += moved;
+                suppression_reasons[rkey] += moved;
+                if (output_note_count >= moved) output_note_count -= moved;
+                else output_note_count = 0;
+            }
+            if (rem > 0) {
+                // Remaining notes came from synthesized CV clones rather than original source notes.
+                removeSynthesizedEvents(rem, "cv_clone_bar", true);
+            }
+        } else {
+            uint64_t rem = count;
+            auto takeFrom = [&](uint64_t& evBucket) {
+                const uint64_t take = (rem < evBucket) ? rem : evBucket;
+                evBucket -= take;
+                rem -= take;
+            };
+            // Only take from non-note portion of preserved/adapted/merged so note accounting stays intact.
+            const uint64_t availPres = (preserved_unchanged > notes_preserved) ? (preserved_unchanged - notes_preserved) : 0ULL;
+            const uint64_t tPres = (rem < availPres) ? rem : availPres;
+            preserved_unchanged -= tPres;
+            rem -= tPres;
+            const uint64_t availAdapt = (mandatory_target_adapted > notes_adapted) ? (mandatory_target_adapted - notes_adapted) : 0ULL;
+            const uint64_t tAdapt = (rem < availAdapt) ? rem : availAdapt;
+            mandatory_target_adapted -= tAdapt;
+            rem -= tAdapt;
+            const uint64_t availMerg = (merged_track > notes_merged) ? (merged_track - notes_merged) : 0ULL;
+            const uint64_t tMerg = (rem < availMerg) ? rem : availMerg;
+            merged_track -= tMerg;
+            rem -= tMerg;
+            const uint64_t moved = count - rem;
+            if (moved > 0) {
+                suppressed_or_dropped += moved;
+                suppression_reasons[rkey] += moved;
+            }
+            if (rem > 0) {
+                // Any excess CC removed came from synthesized events (e.g. loop resets or CV-cloned CCs).
+                takeFrom(newly_synthesized);
+            }
+        }
+    }
+
+    void removeSynthesizedEvents(uint64_t count, const std::string& reason, bool is_note = false) {
+        if (count == 0) return;
+        const uint64_t takeEv = (count < newly_synthesized) ? count : newly_synthesized;
+        newly_synthesized -= takeEv;
+        if (!reason.empty()) {
+            auto it = synthesis_reasons.find(reason);
+            if (it != synthesis_reasons.end()) {
+                if (it->second > takeEv) it->second -= takeEv;
+                else synthesis_reasons.erase(it);
+            }
+        }
+        if (is_note) {
+            const uint64_t takeNote = (count < notes_synthesized) ? count : notes_synthesized;
+            notes_synthesized -= takeNote;
+            if (output_note_count >= takeNote) output_note_count -= takeNote;
+            else output_note_count = 0;
+        }
+    }
 };
+
+// Independently count NoteOn (vel > 0) events in a Korg Style SMF.
+inline uint64_t countKorgStyleNoteOns(const Style& style) noexcept {
+    uint64_t total = 0;
+    for (const auto& el : style.elements) {
+        for (const auto& ev : el.events) {
+            if ((ev.status & 0xF0u) == 0x90u && ev.d2 > 0u) ++total;
+        }
+    }
+    return total;
+}
+
+// Reconcile a Mode A FidelityLedger against an accepted Mode B / Mode C re-orchestrated Style
+// so `fidelity_ledger.json` matches the actual emitted SMF NoteOn counts with ZERO discrepancy!
+inline void reconcileLedgerForReorchestratedStyle(
+    FidelityLedger& ledger,
+    const Style& baselineStyle,
+    const Style& candidateStyle,
+    const std::string& effectiveModeName) {
+    ledger.conversion_mode = effectiveModeName;
+
+    auto markerToSectionPrefix = [](const std::string& marker) -> std::string {
+        if (marker == "br") return "br";
+        if (marker.size() >= 2 &&
+            (marker[0] == 'i' || marker[0] == 'v' || marker[0] == 'f' || marker[0] == 'e') &&
+            marker[1] >= '1' && marker[1] <= '4') {
+            return marker.substr(0, 2);
+        }
+        return marker;
+    };
+    auto sectionTypeToPrefix = [](uasf::SectionType st) -> std::string {
+        switch (st) {
+            case uasf::SectionType::Intro1:  return "i1";
+            case uasf::SectionType::Intro2:  return "i2";
+            case uasf::SectionType::Intro3:  return "i3";
+            case uasf::SectionType::Main1:   return "v1";
+            case uasf::SectionType::Main2:   return "v2";
+            case uasf::SectionType::Main3:   return "v3";
+            case uasf::SectionType::Main4:   return "v4";
+            case uasf::SectionType::Fill1:   return "f1";
+            case uasf::SectionType::Fill2:   return "f2";
+            case uasf::SectionType::Fill3:   return "f3";
+            case uasf::SectionType::Fill4:   return "f4";
+            case uasf::SectionType::Break:   return "br";
+            case uasf::SectionType::Ending1: return "e1";
+            case uasf::SectionType::Ending2: return "e2";
+            case uasf::SectionType::Ending3: return "e3";
+            default: return "";
+        }
+    };
+
+    auto countByPrefix = [&](const Style& s) -> std::map<std::string, uint64_t> {
+        std::map<std::string, uint64_t> byPfx;
+        for (const auto& el : s.elements) {
+            uint64_t ct = 0;
+            for (const auto& ev : el.events) {
+                if ((ev.status & 0xF0u) == 0x90u && ev.d2 > 0u) ++ct;
+            }
+            byPfx[markerToSectionPrefix(el.marker)] += ct;
+        }
+        return byPfx;
+    };
+
+    const auto baseByPfx = countByPrefix(baselineStyle);
+    const auto candByPfx = countByPrefix(candidateStyle);
+
+    // Reconcile per-section summaries and aggregate note counts.
+    std::map<std::string, SectionFidelitySummary*> secByPfx;
+    for (auto& sf : ledger.sections) {
+        const std::string pfx = sectionTypeToPrefix(sf.section);
+        if (!pfx.empty()) secByPfx[pfx] = &sf;
+    }
+
+    uint64_t totalAdded = 0;
+    uint64_t totalRemoved = 0;
+    std::map<std::string, uint64_t> allPrefixes = baseByPfx;
+    for (const auto& [pfx, ct] : candByPfx) allPrefixes.try_emplace(pfx, 0ULL);
+
+    for (const auto& [pfx, baseCt] : allPrefixes) {
+        const uint64_t candCt = candByPfx.count(pfx) ? candByPfx.at(pfx) : 0ULL;
+        SectionFidelitySummary* sf = secByPfx.count(pfx) ? secByPfx.at(pfx) : nullptr;
+        if (candCt > baseCt) {
+            const uint64_t diff = candCt - baseCt;
+            totalAdded += diff;
+            if (sf) {
+                sf->notes_synthesized += diff;
+                sf->output_notes = candCt;
+            }
+        } else if (baseCt > candCt) {
+            const uint64_t diff = baseCt - candCt;
+            totalRemoved += diff;
+            if (sf) {
+                sf->notes_suppressed += diff;
+                sf->output_notes = candCt;
+            }
+        } else if (sf) {
+            sf->output_notes = candCt;
+        }
+    }
+
+    if (totalAdded > 0) {
+        ledger.addSynthesizedEvents(totalAdded, "mode_b_c_reorchestration", true);
+    }
+    if (totalRemoved > 0) {
+        ledger.reclassifySourceEventsToSuppressed(totalRemoved, "mode_b_c_reorchestration", true);
+    }
+
+    // Re-sync exact actual emitted NoteOn count from candidateStyle.
+    const uint64_t actualCandNotes = countKorgStyleNoteOns(candidateStyle);
+    if (actualCandNotes > ledger.output_note_count) {
+        ledger.addSynthesizedEvents(actualCandNotes - ledger.output_note_count, "mode_b_c_reorchestration", true);
+    } else if (ledger.output_note_count > actualCandNotes) {
+        ledger.reclassifySourceEventsToSuppressed(ledger.output_note_count - actualCandNotes, "mode_b_c_reorchestration", true);
+    }
+    ledger.setActualOutputNotes(actualCandNotes);
+}
 
 // Source Round-Trip Validator: verifies exact accounting conservation with zero silent drops.
 inline RoundTripValidationResult validateSourceRoundTrip(const FidelityLedger& ledger) {
@@ -252,6 +462,12 @@ inline RoundTripValidationResult validateSourceRoundTrip(const FidelityLedger& l
     r.note_delta = static_cast<int64_t>(r.accounted_source_notes) -
                    static_cast<int64_t>(r.source_note_count);
 
+    r.actual_output_note_count = ledger.output_note_count_verified
+                                     ? ledger.actual_output_note_count
+                                     : ledger.output_note_count;
+    r.output_note_delta = static_cast<int64_t>(r.actual_output_note_count) -
+                          static_cast<int64_t>(ledger.output_note_count);
+
     const uint64_t missing_events =
         (r.source_total_events > r.accounted_source_events)
             ? (r.source_total_events - r.accounted_source_events)
@@ -260,7 +476,11 @@ inline RoundTripValidationResult validateSourceRoundTrip(const FidelityLedger& l
         (r.source_note_count > r.accounted_source_notes)
             ? (r.source_note_count - r.accounted_source_notes)
             : 0ULL;
-    r.unaccounted_silent_drops = missing_events + missing_notes;
+    const uint64_t missing_output_notes =
+        (ledger.output_note_count_verified && ledger.output_note_count > ledger.actual_output_note_count)
+            ? (ledger.output_note_count - ledger.actual_output_note_count)
+            : 0ULL;
+    r.unaccounted_silent_drops = missing_events + missing_notes + missing_output_notes;
 
     uint64_t reasoned_suppressions = 0;
     for (const auto& [reason, ct] : ledger.suppression_reasons) {
@@ -275,6 +495,7 @@ inline RoundTripValidationResult validateSourceRoundTrip(const FidelityLedger& l
 
     r.conservation_ok = (r.event_delta == 0) &&
                         (r.note_delta == 0) &&
+                        (!ledger.output_note_count_verified || r.output_note_delta == 0) &&
                         (r.unaccounted_silent_drops == 0) &&
                         (r.unreasoned_suppressions == 0);
 
@@ -284,6 +505,7 @@ inline RoundTripValidationResult validateSourceRoundTrip(const FidelityLedger& l
         << " accounted=" << r.accounted_source_events
         << " source_notes=" << r.source_note_count
         << " output_notes=" << ledger.output_note_count
+        << " actual_output_notes=" << r.actual_output_note_count
         << " unaccounted_drops=" << r.unaccounted_silent_drops
         << " unreasoned_suppressions=" << r.unreasoned_suppressions;
     r.summary = oss.str();
@@ -351,6 +573,8 @@ inline std::string formatFidelityLedgerJson(const FidelityLedger& ledger) {
     os << "    \"source_note_count\": " << rt.source_note_count << ",\n";
     os << "    \"accounted_source_notes\": " << rt.accounted_source_notes << ",\n";
     os << "    \"note_delta\": " << rt.note_delta << ",\n";
+    os << "    \"actual_output_note_count\": " << rt.actual_output_note_count << ",\n";
+    os << "    \"output_note_delta\": " << rt.output_note_delta << ",\n";
     os << "    \"unaccounted_silent_drops\": " << rt.unaccounted_silent_drops << ",\n";
     os << "    \"unreasoned_suppressions\": " << rt.unreasoned_suppressions << ",\n";
     os << "    \"summary\": \"" << ledger_detail::jsonEscape(rt.summary) << "\"\n";

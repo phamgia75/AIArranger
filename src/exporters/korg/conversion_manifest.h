@@ -618,7 +618,9 @@ inline std::string formatConversionManifestJson(const ConversionManifest& m) {
     out << "    \"xgSysexRecognized\": " << m.xg_sysex_recognized << ",\n";
     out << "    \"xgSysexMalformed\": " << m.xg_sysex_malformed << ",\n";
     out << "    \"rhythmTracksSwapped\": " << (m.rhythm_tracks_swapped ? "true" : "false") << ",\n";
-    out << "    \"rubatoElementsBaked\": " << m.rubato_elements_baked << "\n";
+    out << "    \"rubatoElementsBaked\": " << m.rubato_elements_baked << ",\n";
+    out << "    \"crossFamilyContaminations\": " << m.cross_family_contaminations << ",\n";
+    out << "    \"allocationCompromises\": " << m.allocation_compromises << "\n";
     out << "  },\n";
 
     out << "  \"warnings\": ";

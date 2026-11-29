@@ -66,6 +66,7 @@ struct NoteSpan {
     uint8_t  pitch    = 60;  // 0..127
     uint8_t  vel      = 80;  // 1..127
     bool     from_guitar_ntr = false;
+    bool     megavoice_translated = false;
 };
 
 struct MegaVoiceClassification {

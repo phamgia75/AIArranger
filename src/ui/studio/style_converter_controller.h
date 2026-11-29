@@ -730,10 +730,12 @@ private:
         auto ledgerToWrite = mapped.report.fidelity_ledger;
         ledgerToWrite.style_name = baseName;
         if (gateDec.has_value() && gateDec->accepted) {
-            ledgerToWrite.conversion_mode =
+            const std::string effMode =
                 (reorch.effective_mode == intelligence::ArrangementMode::ModeC_CreativeEnhancement)
                     ? "enhance"
                     : "adapt";
+            exporters::korg::quality::reconcileLedgerForReorchestratedStyle(
+                ledgerToWrite, mapped.style, *styleToWrite, effMode);
         }
         const std::string ledgerJson = exporters::korg::quality::formatFidelityLedgerJson(ledgerToWrite);
         if (!conv_detail::writeTextFile(bundleDir / "fidelity_ledger.json", ledgerJson)) {

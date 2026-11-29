@@ -807,11 +807,11 @@ inline YamahaTrackNameMatch classifyYamahaTrackName(
         else if (hasAnyToken(tokens, {"bari", "baritone", "barisax", "bsax"})) sub = "Baritone Sax";
         return {{TimbreFamily::SaxReed, std::move(sub), dncHint}, 86, "keyword:sax", false};
     }
-    if (hasAnyToken(tokens, {"oboe", "clarinet", "clar", "clt", "bassoon", "woodwind", "englhorn"}) ||
+    if (hasAnyToken(tokens, {"oboe", "clarinet", "clari", "clar", "clt", "bassoon", "woodwind", "englhorn"}) ||
         (hasToken(tokens, "reed") && !hasAnyToken(tokens, {"organ", "org", "orgel", "accordion", "accord", "harmonica"}))) {
         std::string sub = "Reed / Woodwind";
         if (hasToken(tokens, "oboe")) sub = "Oboe";
-        else if (hasAnyToken(tokens, {"clarinet", "clar", "clt"})) sub = "Clarinet";
+        else if (hasAnyToken(tokens, {"clarinet", "clari", "clar", "clt"})) sub = "Clarinet";
         else if (hasToken(tokens, "bassoon")) sub = "Bassoon";
         return {{TimbreFamily::SaxReed, std::move(sub), dncHint}, 84, "keyword:reed", false};
     }
@@ -888,8 +888,8 @@ inline YamahaTrackNameMatch classifyYamahaTrackName(
         return {{TimbreFamily::Strings, std::move(sub), dncHint}, 85, "keyword:strings", false};
     }
 
-    // ── Choir / Vocal Pad ──
-    if (hasAnyToken(tokens, {"choir", "chor", "chpad", "vocpad", "vox", "vocal", "voice", "aah", "aahs", "ooh", "oohs", "gospel"})) {
+    // ── Choir / Vocal Pad (NEVER bare "voice" — prevents "MegaVoice" / "Voice1" false positives!) ──
+    if (hasAnyToken(tokens, {"choir", "chor", "chpad", "vocpad", "vox", "vocal", "aah", "aahs", "ooh", "oohs", "gospel"})) {
         return {{TimbreFamily::ChoirPad, "Choir / Vocal Pad", dncHint}, 85, "keyword:choir", false};
     }
 

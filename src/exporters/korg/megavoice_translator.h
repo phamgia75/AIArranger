@@ -450,6 +450,42 @@ inline MegaVoiceTranslateResult translateMegaVoiceTrack(
             res.ledger.push_back(std::move(e));
         };
 
+        // Phase 7 (P1-6): Pass-2 idempotence guard.
+        // Detects already-translated MegaVoice tracks via BOTH the in-memory `megavoice_translated`
+        // NoteSpan flag AND post-translation distribution invariants (zero FX/keyswitch notes,
+        // zero vel <= 37 Open Soft/Med triggers, zero vel >= 107 slide/harmonic triggers, and zero
+        // long-duration vel <= 51 raw open notes — works even after an SMF round-trip!).
+        bool already_translated_megavoice = false;
+        if (is_mega && !is_mode0 && !notes.empty()) {
+            size_t valid_ct = 0;
+            size_t flagged_ct = 0;
+            bool has_raw_mv_signature = false;
+            const uint8_t high_fx_cut =
+                (res.assessment.kind == ArticulationTrackKind::MegaVoiceGuitar) ? 84u
+                : (res.assessment.kind == ArticulationTrackKind::MegaVoiceBass) ? 72u
+                                                                                : 96u;
+            for (const auto& orig : notes) {
+                if (orig.pitch > 127 || orig.vel == 0 || orig.vel > 127 ||
+                    orig.on_tick == std::numeric_limits<uint32_t>::max()) {
+                    continue;
+                }
+                ++valid_ct;
+                if (orig.megavoice_translated) ++flagged_ct;
+                const uint32_t dur = (orig.off_tick > orig.on_tick) ? (orig.off_tick - orig.on_tick) : 1u;
+                if (orig.pitch <= kChordEventNoteMax ||
+                    orig.pitch < low_floor ||
+                    orig.pitch >= high_fx_cut ||
+                    orig.vel <= 37u ||
+                    orig.vel >= 107u ||
+                    (orig.vel <= 51u && dur > mute_max_dur)) {
+                    has_raw_mv_signature = true;
+                }
+            }
+            if (valid_ct > 0 && (flagged_ct == valid_ct || !has_raw_mv_signature)) {
+                already_translated_megavoice = true;
+            }
+        }
+
         std::vector<detail::TrackedNote> tracked;
         tracked.reserve(notes.size());
 
@@ -466,6 +502,16 @@ inline MegaVoiceTranslateResult translateMegaVoiceTrack(
                 ++res.chord_band_stripped;
                 pushLedger(orig, NoteSpan{}, ArticulationLayerClass::KorgChordBandTrigger,
                            ArticulationOutcome::MegaVoiceFxSuppressed, "korg_chord_event_band_0_11");
+                continue;
+            }
+
+            if (already_translated_megavoice) {
+                NoteSpan kept = orig;
+                kept.megavoice_translated = true;
+                ++res.playable_preserved;
+                pushLedger(orig, kept, ArticulationLayerClass::PlayableOpenMedium,
+                           ArticulationOutcome::PreservedUnchanged, "megavoice_already_translated_idempotent");
+                tracked.push_back({kept, kept.vel});
                 continue;
             }
 
@@ -585,6 +631,7 @@ inline MegaVoiceTranslateResult translateMegaVoiceTrack(
                 // 5c. Playable Pitch Range Velocity-Layer Translation (ZERO playable notes deleted!)
                 //     Crucially: vel 1..20 (Open Soft) is PRESERVED and normalized to [52..70]!
                 NoteSpan dst = orig;
+                dst.megavoice_translated = true;
                 if (res.assessment.kind == ArticulationTrackKind::MegaVoiceGuitar) {
                     if (orig.vel <= 20) {
                         dst.vel = mv_trans_detail::lerpInt(orig.vel, 1, 20, 52, 70);

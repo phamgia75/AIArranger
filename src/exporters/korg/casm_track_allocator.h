@@ -219,6 +219,13 @@ inline int channelPriorityScore(const uasf::TrackDefinition& tr,
     if (desired_dest >= 8u && desired_dest <= 15u) score += 500;
     // Canonical Bass/Drum/Perc get highest priority.
     if (desired_dest == kDrumCh || desired_dest == kPercCh || desired_dest == kBassCh) score += 400;
+    // Unconditional full-chord foundation tracks beat conditional chord-muted overlays (e.g. OrchStr > CondPad).
+    const bool unconditional = !tr.articulation.has_casm_meta ||
+                               tr.articulation.chord_mute_mask == 0ULL ||
+                               tr.articulation.chord_mute_mask == 0x3FFFFFFFFULL;
+    if (unconditional) score += 80;
+    // Primary canonical channel (src == dest) beats auxiliary channel on tie.
+    if (tr.midi_channel == desired_dest) score += 40;
     // Melodic / Bypass tracks in Intro/Ending get strong priority over filler pads.
     if (tr.articulation.has_casm_meta && tr.articulation.ntr == 1 && (tr.articulation.ntt & 0x7Fu) == 0) {
         score += 150;
@@ -242,7 +249,9 @@ inline MergeCompatibilityReport evaluateMergeCompatibility(
     const CasmTrackView& casm_b,
     const std::vector<NoteSpan>& notes_b,
     uint8_t target_korg_ch,
-    bool same_section = true) {
+    bool same_section = true,
+    bool is_fx_a = false,
+    bool is_fx_b = false) {
     MergeCompatibilityReport rep{};
     rep.src_ch_a = src_ch_a;
     rep.src_ch_b = src_ch_b;
@@ -250,11 +259,20 @@ inline MergeCompatibilityReport evaluateMergeCompatibility(
     rep.overlapping_sections = same_section ? 1u : 0u;
     rep.ntr_ntt_compatible = allocator_detail::areNtrNttCompatible(casm_a, casm_b);
 
-    const FamilyCompatibility fcompat = (family_a == TimbreFamily::Unknown || family_b == TimbreFamily::Unknown)
-                                            ? ((family_a == family_b) ? FamilyCompatibility::SameFamily
-                                                                      : FamilyCompatibility::PermittedSubstitute)
-                                            : evaluateFamilyCompatibility(family_a, family_b);
-    rep.voice_family_compatible = (fcompat == FamilyCompatibility::SameFamily);
+    const bool isDrumSlot = (target_korg_ch == kDrumCh || target_korg_ch == kPercCh);
+    const bool percA = isPercussiveTimbreFamily(family_a);
+    const bool percB = isPercussiveTimbreFamily(family_b);
+    const bool domainMismatch =
+        (percA != percB) ||
+        (isDrumSlot && (family_a == TimbreFamily::Unknown || family_b == TimbreFamily::Unknown));
+
+    const FamilyCompatibility fcompat =
+        domainMismatch
+            ? FamilyCompatibility::ForbiddenCrossFamily
+            : ((family_a == TimbreFamily::Unknown || family_b == TimbreFamily::Unknown)
+                   ? FamilyCompatibility::ForbiddenCrossFamily
+                   : evaluateFamilyCompatibility(family_a, family_b));
+    rep.voice_family_compatible = (!domainMismatch && is_fx_a == is_fx_b && fcompat == FamilyCompatibility::SameFamily);
 
     // 1. Section-disjoint tracks are always safe to multiplex across sections.
     if (!same_section) {
@@ -286,7 +304,32 @@ inline MergeCompatibilityReport evaluateMergeCompatibility(
     rep.relation = ChannelPairRelation::SameTimeOverlap;
     rep.overlapping_ticks = allocator_detail::countOverlappingTicks(notes_a, notes_b);
 
-    // 3. Incompatible NTR/NTT or cross-family voices -> FORBIDDEN.
+    // 3. Dedicated FX trigger vs non-FX melodic track -> STRICTLY FORBIDDEN (P1-2).
+    if (is_fx_a != is_fx_b) {
+        rep.verdict = MergeVerdict::ForbiddenIncompatible;
+        rep.compromise_required = true;
+        rep.reason = "dedicated MegaVoice FX trigger track cannot merge onto playable melodic track";
+        return rep;
+    }
+
+    // 4. Percussive vs melodic/unknown domain mismatch -> STRICTLY FORBIDDEN (P0-2).
+    if (domainMismatch) {
+        rep.verdict = MergeVerdict::ForbiddenIncompatible;
+        rep.compromise_required = true;
+        rep.reason = std::string("incompatible percussive/melodic domain: ") +
+                     timbreFamilyName(family_a) + " vs " + timbreFamilyName(family_b);
+        return rep;
+    }
+
+    // 5. Unknown/unidentified family cannot merge simultaneously (including Unknown + Unknown, P0-2).
+    if (family_a == TimbreFamily::Unknown || family_b == TimbreFamily::Unknown) {
+        rep.verdict = MergeVerdict::ForbiddenIncompatible;
+        rep.compromise_required = true;
+        rep.reason = "unidentified/unknown timbre family cannot be safely merged simultaneously";
+        return rep;
+    }
+
+    // 6. Incompatible NTR/NTT or cross-family voices -> FORBIDDEN.
     if (!rep.ntr_ntt_compatible) {
         rep.verdict = MergeVerdict::ForbiddenIncompatible;
         rep.compromise_required = true;
@@ -301,7 +344,7 @@ inline MergeCompatibilityReport evaluateMergeCompatibility(
         return rep;
     }
 
-    // 4. Same family (and compatible NTR/NTT): compatible merge.
+    // 7. Same family (and compatible NTR/NTT): compatible merge.
     if (fcompat == FamilyCompatibility::SameFamily) {
         rep.verdict = MergeVerdict::CompatibleSameFamily;
         rep.compromise_required = false;
@@ -309,7 +352,7 @@ inline MergeCompatibilityReport evaluateMergeCompatibility(
         return rep;
     }
 
-    // 5. Permitted substitute (close family) -> risky, prefer free slot if available.
+    // 8. Permitted substitute (close family) -> risky, reject silent merge.
     rep.verdict = MergeVerdict::RiskyCloseFamily;
     rep.compromise_required = true;
     rep.reason = std::string("close-family merge requires review: ") +
@@ -489,6 +532,38 @@ inline StyleAllocationPlan planStyleTrackAllocation(
             plan.assignments.push_back(std::move(a));
         };
 
+        // Evaluate merge compatibility against EVERY existing occupant on `target_kch`
+        // and return the worst verdict (ForbiddenIncompatible > RiskyCloseFamily >
+        // CompatibleSameFamily > SafeDisjointMultiplex), eliminating the occ.front() blind spot (P0-2).
+        auto verdictSeverity = [](MergeVerdict v) noexcept -> int {
+            switch (v) {
+                case MergeVerdict::SafeDisjointMultiplex: return 0;
+                case MergeVerdict::CompatibleSameFamily:  return 1;
+                case MergeVerdict::RiskyCloseFamily:      return 2;
+                case MergeVerdict::ForbiddenIncompatible: return 3;
+            }
+            return 3;
+        };
+        auto evaluateAgainstAllOccupants = [&](const std::vector<size_t>& occ,
+                                               const ActiveCand& cand,
+                                               uint8_t target_kch) -> MergeCompatibilityReport {
+            MergeCompatibilityReport worst{};
+            int worstSev = -1;
+            for (size_t occ_idx : occ) {
+                const auto& existing = active[occ_idx];
+                const auto mrep = evaluateMergeCompatibility(
+                    existing.src_ch, existing.family, existing.casm, existing.spans,
+                    cand.src_ch, cand.family, cand.casm, cand.spans,
+                    target_kch, true, existing.is_dedicated_fx, cand.is_dedicated_fx);
+                const int sev = verdictSeverity(mrep.verdict);
+                if (sev > worstSev) {
+                    worstSev = sev;
+                    worst = mrep;
+                }
+            }
+            return worst;
+        };
+
         // Pass 1: Place dedicated FX suppression (Mode A/B), explicit canonical slots (8..15),
         // and queue dest < 8 or colliding tracks for Pass 2 free-slot reallocation!
         for (size_t i = 0; i < active.size(); ++i) {
@@ -540,28 +615,22 @@ inline StyleAllocationPlan planStyleTrackAllocation(
                     prev_other ? "section-disjoint multiplex on canonical Korg slot"
                                : "direct canonical Korg slot");
             } else {
-                // Collision in the same section! Evaluate merge compatibility against existing occupant(s).
-                const auto& existing = active[occ.front()];
-                const auto mrep = evaluateMergeCompatibility(
-                    existing.src_ch, existing.family, existing.casm, existing.spans,
-                    c.src_ch, c.family, c.casm, c.spans, c.preferred_korg, true);
-
+                // Collision in the same section! Evaluate merge compatibility against EVERY occupant.
+                const auto mrep = evaluateAgainstAllOccupants(occ, c, c.preferred_korg);
                 const bool isPercOrDrumSlot = (c.preferred_korg == kDrumCh || c.preferred_korg == kPercCh);
-                const bool isCvConditionalTrack =
-                    !opt.reference_mode && c.casm.has_casm &&
-                    c.casm.chord_mute_mask != 0ULL && c.casm.chord_mute_mask != 0x3FFFFFFFFULL;
 
+                // Only share in Pass 1 when strictly disjoint against ALL occupants
+                // (ChordMuteDisjoint / NoteMuteDisjoint -> CV splitter) OR compatible same-family on Drum/Perc.
+                // NEVER allow simultaneous RiskyCloseFamily (e.g. OrchStr + CondPad) or ForbiddenIncompatible!
                 if (mrep.verdict == MergeVerdict::SafeDisjointMultiplex ||
-                    (isPercOrDrumSlot && mrep.verdict == MergeVerdict::CompatibleSameFamily) ||
-                    (isCvConditionalTrack && mrep.verdict != MergeVerdict::ForbiddenIncompatible)) {
+                    (isPercOrDrumSlot && mrep.verdict == MergeVerdict::CompatibleSameFamily)) {
                     occ.push_back(i);
                     plan.merge_reports.push_back(mrep);
-                    recordAssignment(c, c.preferred_korg, AllocationOutcome::MergedCompatible, false,
-                                     isCvConditionalTrack ? "conditional chord-mute track routed to CV splitter"
-                                                          : mrep.reason);
+                    recordAssignment(c, c.preferred_korg, AllocationOutcome::MergedCompatible, false, mrep.reason);
                 } else {
                     // Prefer separating onto a free Acc slot in Pass 2 before merging or deferring!
-                    if (mrep.verdict == MergeVerdict::ForbiddenIncompatible) {
+                    if (mrep.verdict == MergeVerdict::ForbiddenIncompatible ||
+                        mrep.verdict == MergeVerdict::RiskyCloseFamily) {
                         ++plan.incompatible_merges_prevented;
                     }
                     deferred_for_realloc.push_back(i);
@@ -618,33 +687,30 @@ inline StyleAllocationPlan planStyleTrackAllocation(
             }
 
             // No free Acc slot in this section: search for a SAFE / COMPATIBLE merge slot ONLY
-            // (NEVER merge into a ForbiddenIncompatible slot!).
+            // evaluated against EVERY existing occupant (NEVER ForbiddenIncompatible or RiskyCloseFamily!).
             uint8_t best_compat_slot = allocator_detail::kUnassignedKorgCh;
             MergeCompatibilityReport best_mrep{};
-            const std::array<uint8_t, 5> kAccSlots = {11, 12, 13, 14, 15};
-            for (uint8_t slot : kAccSlots) {
-                const auto& occ = section_slot_occupants[slot];
-                if (occ.empty()) continue;
-                const auto& existing = active[occ.front()];
-                const auto mrep = evaluateMergeCompatibility(
-                    existing.src_ch, existing.family, existing.casm, existing.spans,
-                    c.src_ch, c.family, c.casm, c.spans, slot, true);
-                if (mrep.verdict == MergeVerdict::SafeDisjointMultiplex ||
-                    mrep.verdict == MergeVerdict::CompatibleSameFamily) {
-                    best_compat_slot = slot;
-                    best_mrep = mrep;
-                    break;
+            if (!isPercOrDrum && !c.is_dedicated_fx) {
+                const std::array<uint8_t, 5> kAccSlots = {11, 12, 13, 14, 15};
+                for (uint8_t slot : kAccSlots) {
+                    const auto& occ = section_slot_occupants[slot];
+                    if (occ.empty()) continue;
+                    const auto mrep = evaluateAgainstAllOccupants(occ, c, slot);
+                    if (mrep.verdict == MergeVerdict::SafeDisjointMultiplex ||
+                        mrep.verdict == MergeVerdict::CompatibleSameFamily) {
+                        best_compat_slot = slot;
+                        best_mrep = mrep;
+                        break;
+                    }
                 }
             }
 
-            // Also allow compatible drum/perc/bass merge if preferred_korg is 8/9/10 and compatible.
-            if (best_compat_slot == allocator_detail::kUnassignedKorgCh && c.preferred_korg >= 8u && c.preferred_korg <= 10u) {
+            // Also allow compatible drum/perc/bass merge if preferred_korg is 8/9/10 and compatible with ALL occupants.
+            if (best_compat_slot == allocator_detail::kUnassignedKorgCh &&
+                !c.is_dedicated_fx && c.preferred_korg >= 8u && c.preferred_korg <= 10u) {
                 const auto& occ = section_slot_occupants[c.preferred_korg];
                 if (!occ.empty()) {
-                    const auto& existing = active[occ.front()];
-                    const auto mrep = evaluateMergeCompatibility(
-                        existing.src_ch, existing.family, existing.casm, existing.spans,
-                        c.src_ch, c.family, c.casm, c.spans, c.preferred_korg, true);
+                    const auto mrep = evaluateAgainstAllOccupants(occ, c, c.preferred_korg);
                     if (mrep.verdict == MergeVerdict::SafeDisjointMultiplex ||
                         mrep.verdict == MergeVerdict::CompatibleSameFamily) {
                         best_compat_slot = c.preferred_korg;

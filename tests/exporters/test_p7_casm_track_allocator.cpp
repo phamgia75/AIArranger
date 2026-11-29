@@ -362,6 +362,133 @@ int main() {
              rt.conservation_ok && rt.unaccounted_silent_drops == 0);
     }
 
+    // ── Round-2 Regression Tests (P0-2 Multi-Occupant & Unknown/Domain, P1-1 Ghost Tracks, P1-2 Mode 0 FX, P2-2 Multiplex Switch) ──
+    {
+        // P0-2b: Unknown+Unknown, DrumKit+Unknown, DrumKit+Piano, and DedicatedFx+NonFx MUST all be ForbiddenIncompatible
+        CasmTrackView cPlain{}; cPlain.has_casm = true; cPlain.ntr = 0; cPlain.ntt = 2; cPlain.chord_mute_mask = 0x3FFFFFFFFULL;
+        const auto mUnkUnk = evaluateMergeCompatibility(11, TimbreFamily::Unknown, cPlain, {},
+                                                        12, TimbreFamily::Unknown, cPlain, {}, 11, true);
+        const auto mDrumUnk = evaluateMergeCompatibility(9, TimbreFamily::DrumKit, cPlain, {},
+                                                         11, TimbreFamily::Unknown, cPlain, {}, kDrumCh, true);
+        const auto mDrumPno = evaluateMergeCompatibility(9, TimbreFamily::DrumKit, cPlain, {},
+                                                         11, TimbreFamily::Piano, cPlain, {}, kDrumCh, true);
+        const auto mFxNonFx = evaluateMergeCompatibility(11, TimbreFamily::AcousticGuitar, cPlain, {},
+                                                         1, TimbreFamily::AcousticGuitar, cPlain, {}, 11, true, false, true);
+        TEST("P0-2b & P1-2: Unknown+Unknown, Drum+Unknown, Drum+Piano & DedicatedFx+Melodic all return ForbiddenIncompatible",
+             mUnkUnk.verdict == MergeVerdict::ForbiddenIncompatible &&
+             mDrumUnk.verdict == MergeVerdict::ForbiddenIncompatible &&
+             mDrumPno.verdict == MergeVerdict::ForbiddenIncompatible &&
+             mFxNonFx.verdict == MergeVerdict::ForbiddenIncompatible);
+
+        // P0-2a: Multi-occupant blind spot (Strings Maj + StGt Min on Acc1; Brass Min MUST NOT merge with StGt Min!)
+        {
+            StyleDefinition multiOcc{};
+            multiOcc.name = "P7_MULTI_OCC_BLINDSPOT";
+            multiOcc.tempo_bpm = 100; multiOcc.resolution = 480;
+            SectionDefinition sec{};
+            sec.type = SectionType::Main1; sec.name = "Main A";
+            sec.bars = 1; sec.resolution = 480; sec.beats_per_bar = 4; sec.beat_note = 4;
+            sec.tracks = {
+                mkTrack(11, "Strings", TrackRole::Chord, 11, 0, 0, 48, 0, 2, {{0, 480, 60, 85}}, 0x000000001ULL),
+                mkTrack(12, "StGt",    TrackRole::Chord, 11, 8, 64, 1, 0, 2, {{0, 480, 52, 75}}, 0x000000002ULL),
+                mkTrack(13, "Brass",   TrackRole::Chord, 11, 0, 0, 61, 0, 2, {{0, 480, 64, 88}}, 0x000000002ULL)
+            };
+            multiOcc.sections.push_back(std::move(sec));
+            const auto profs = profileStyleTracks(multiOcc);
+            const auto plan = planStyleTrackAllocation(multiOcc, profs);
+            const auto a12 = plan.by_section_idx_and_src.at({0, 12});
+            const auto a13 = plan.by_section_idx_and_src.at({0, 13});
+            TEST("P0-2a: Multi-occupant check prevents simultaneous Guitar+Brass merge on Acc1 & separates Brass to free Acc",
+                 a12.korg_ch == 11 && a13.korg_ch != 11 &&
+                 a13.outcome == AllocationOutcome::ReallocatedToFreeAccSlot &&
+                 plan.incompatible_merges_prevented >= 1);
+        }
+
+        // P0-2c & P1-2: 5-Acc full section with OrchStr + CondPad (RiskyCloseFamily) AND Mode 0 StGt FX (DedicatedFxTrigger)
+        {
+            StyleDefinition full5{};
+            full5.name = "P7_FULL5_RISKY_AND_FX";
+            full5.tempo_bpm = 92; full5.resolution = 480;
+            SectionDefinition sec{};
+            sec.type = SectionType::Main4; sec.name = "Main D";
+            sec.bars = 1; sec.resolution = 480; sec.beats_per_bar = 4; sec.beat_note = 4;
+            sec.tracks = {
+                mkTrack(11, "StGt",     TrackRole::Chord, 11, 8, 64, 1,  2, 0, {{0, 480, 52, 55}}),
+                mkTrack(12, "DsGt 5th", TrackRole::Chord, 12, 8, 64, 5,  2, 0, {{0, 480, 48, 60}}),
+                mkTrack(13, "NyGt",     TrackRole::Chord, 13, 8, 64, 90, 2, 0, {{0, 480, 55, 65}}),
+                mkTrack(14, "60sCl",    TrackRole::Chord, 14, 8, 64, 5,  2, 0, {{0, 480, 60, 70}}),
+                mkTrack(15, "OrchStr",  TrackRole::Chord, 15, 0, 0,  48, 0, 2, {{0, 480, 67, 82}}, 0x3FFFFFFFFULL),
+                mkTrack(2,  "CondPad",  TrackRole::Pad,   15, 0, 0,  89, 0, 2, {{0, 480, 60, 75}}, 0x00000FF00ULL),
+                mkTrack(1,  "StGt FX",  TrackRole::Chord, 11, 8, 64, 1,  2, 0, {{0, 240, 90, 70}, {240, 480, 110, 75}})
+            };
+            full5.sections.push_back(std::move(sec));
+
+            const auto profs = profileStyleTracks(full5);
+            TrackAllocationOptions refOpt{};
+            refOpt.reference_mode = true;
+            refOpt.suppress_dedicated_fx = false;
+            const auto refPlan = planStyleTrackAllocation(full5, profs, refOpt);
+            const auto aCond = refPlan.by_section_idx_and_src.at({0, 2});
+            const auto aFx   = refPlan.by_section_idx_and_src.at({0, 1});
+            TEST("P0-2c & P1-2: CondPad (RiskyCloseFamily) & Mode 0 StGt FX (DedicatedFx) NEVER merge on overflow -> explicit compromise",
+                 aCond.outcome == AllocationOutcome::DeferredCapacityExceeded &&
+                 aFx.outcome == AllocationOutcome::DeferredCapacityExceeded &&
+                 refPlan.compromises.size() == 2);
+        }
+
+        // P1-1: 0-note SInt ghost track (CondPad with MINOR_MASK & CC7 only) MUST NOT create spurious CV2 or merge warnings!
+        {
+            StyleDefinition ghostStyle{};
+            ghostStyle.name = "P7_ZERO_NOTE_GHOST";
+            ghostStyle.tempo_bpm = 96; ghostStyle.resolution = 480;
+            SectionDefinition intro{};
+            intro.type = SectionType::Intro1; intro.name = "Intro A";
+            intro.bars = 1; intro.resolution = 480; intro.beats_per_bar = 4; intro.beat_note = 4;
+            auto orch = mkTrack(15, "OrchStr", TrackRole::Chord, 15, 0, 0, 48, 0, 2, {{0, 480, 60, 82}});
+            TrackDefinition ghostCond = mkTrack(2, "CondPad", TrackRole::Pad, 15, 0, 0, 89, 0, 2, {}, 0x00000FF00ULL);
+            ghostCond.events.push_back({MidiEventType::ControlChange, 2, 7, 90, 0}); // CC7 only, 0 notes!
+            intro.tracks = {orch, ghostCond};
+            ghostStyle.sections.push_back(std::move(intro));
+
+            const auto mr = mapToKorg(ghostStyle, MapOptions::quality());
+            const auto rt = validateSourceRoundTrip(mr.report.fidelity_ledger);
+            TEST("P1-1: 0-note SInt ghost track creates 0 spurious CV splits, 0 merge warnings & conserves ledger",
+                 mr.ok && mr.report.cv_splits_created == 0 &&
+                 mr.style.elements.size() == 1 &&
+                 rt.conservation_ok &&
+                 mr.report.fidelity_ledger.suppression_reasons.count("zero_note_ghost_track_cc") > 0);
+        }
+
+        // P2-2: Section-disjoint multiplexed sound switch recorded in element_sounds & Main owner wins default effectiveSounds
+        {
+            StyleDefinition muxStyle{};
+            muxStyle.name = "P7_SECTION_MUX_SWITCH";
+            muxStyle.tempo_bpm = 100; muxStyle.resolution = 480;
+            SectionDefinition intro{};
+            intro.type = SectionType::Intro1; intro.name = "Intro A";
+            intro.bars = 1; intro.resolution = 480; intro.beats_per_bar = 4; intro.beat_note = 4;
+            intro.tracks = {
+                mkTrack(3, "SoloVln", TrackRole::Phrase1, 15, 0, 0, 40, 1, 0, {{0, 480, 72, 85}, {480, 960, 76, 88}})
+            };
+            SectionDefinition main1{};
+            main1.type = SectionType::Main1; main1.name = "Main A";
+            main1.bars = 2; main1.resolution = 480; main1.beats_per_bar = 4; main1.beat_note = 4;
+            main1.tracks = {
+                mkTrack(15, "OrchStr", TrackRole::Chord, 15, 0, 0, 48, 0, 2,
+                        {{0, 480, 60, 82}, {480, 960, 64, 82}, {960, 1440, 67, 82}, {1440, 1920, 72, 82},
+                         {1920, 2400, 60, 82}, {2400, 2880, 64, 82}})
+            };
+            muxStyle.sections = {intro, main1};
+            const auto mr = mapToKorg(muxStyle, MapOptions::quality());
+            TEST("P2-2: Section-disjoint multiplex keeps Main OrchStr as default Acc5 & records Intro SoloVln element switch",
+                 mr.ok &&
+                 mr.report.resolved_sounds.count(15) && mr.report.resolved_sounds.at(15).pc == 49 &&
+                 mr.report.resolved_element_sounds.count({SectionType::Intro1, 15}) &&
+                 !mr.report.element_sounds.empty() &&
+                 mr.report.sound_match_stats.element_voice_switches >= 1);
+        }
+    }
+
     std::printf("\n%d passed, %d failed\n", passes, failures);
     return failures ? 1 : 0;
 }

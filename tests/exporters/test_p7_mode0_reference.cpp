@@ -352,6 +352,113 @@ int main() {
         }
     }
 
+    // ── 7. Round-2 Regression Tests (P0-1 Non-Tautological Ledger, Shadowed Drum Break, Mode B Parity, P1-3 CC11=40) ──
+    {
+        // P0-1a: Non-tautological FidelityLedger catches silent note drops AND actual_output_note mismatch
+        FidelityLedger badLedger{};
+        badLedger.setSourceTotals(10, 5);
+        badLedger.addPreservedEvents(4, true);
+        badLedger.addPreservedEvents(5, false);
+        const auto rtMissing = validateSourceRoundTrip(badLedger);
+        TEST("P0-1a: Non-tautological FidelityLedger FAILS when 1 source note is silently dropped",
+             !rtMissing.conservation_ok && rtMissing.note_delta == -1 && rtMissing.unaccounted_silent_drops >= 2);
+
+        FidelityLedger badOut{};
+        badOut.setSourceTotals(5, 5);
+        badOut.addPreservedEvents(5, true);
+        badOut.setActualOutputNotes(3); // 2 notes vanished between ledger and emitted SMF
+        const auto rtBadOut = validateSourceRoundTrip(badOut);
+        TEST("P0-1a: Non-tautological FidelityLedger FAILS when actual_output_notes != output_note_count",
+             !rtBadOut.conservation_ok && rtBadOut.output_note_delta == -2 && rtBadOut.unaccounted_silent_drops == 2);
+
+        // P0-1b: Shadowed drum track on Break (2 mutually exclusive drum tracks, 4 source notes -> 2 emitted)
+        StyleDefinition drumBreakStyle{};
+        drumBreakStyle.name = "P7_SHADOWED_DRUM_BREAK";
+        drumBreakStyle.tempo_bpm = 100;
+        drumBreakStyle.resolution = 480;
+        {
+            SectionDefinition br{};
+            br.type = SectionType::Break;
+            br.name = "Fill In BA";
+            br.bars = 1;
+            br.resolution = 480;
+            br.beats_per_bar = 4;
+            br.beat_note = 4;
+            auto d1 = makeMelodicTrack(9, "DrumMaj", TrackRole::Drum, 127, 0, 0, 1, 0,
+                                       {{0, 240, 36, 100}, {480, 720, 38, 100}});
+            d1.articulation.dest_channel = 9;
+            d1.articulation.chord_mute_mask = 0x000000001ULL; // Maj only
+            auto d2 = makeMelodicTrack(1, "DrumMin", TrackRole::Drum, 127, 0, 0, 1, 0,
+                                       {{0, 240, 42, 95}, {480, 720, 46, 95}});
+            d2.articulation.dest_channel = 9;
+            d2.articulation.chord_mute_mask = 0x000000002ULL; // Min only (mutually exclusive -> shadowed on 0-CV Break!)
+            br.tracks = {d1, d2};
+            drumBreakStyle.sections.push_back(std::move(br));
+        }
+        MapOptions brOpt = MapOptions::quality();
+        brOpt.break_policy = BreakPolicy::Yamaha1BarCap;
+        brOpt.enable_drum_remap = false;
+        const auto brRes = mapToKorg(drumBreakStyle, brOpt);
+        const auto brRt = validateSourceRoundTrip(brRes.report.fidelity_ledger);
+        TEST("P0-1b: Shadowed drum track on Break emits 2 NoteOns & conserves ledger (cv_shadowed_track=2, output_delta=0)",
+             brRes.ok && brRt.conservation_ok &&
+             brRt.source_note_count == 4 &&
+             brRes.report.fidelity_ledger.output_note_count == 2 &&
+             brRt.actual_output_note_count == 2 &&
+             brRt.output_note_delta == 0 &&
+             brRes.report.fidelity_ledger.suppression_reasons.count("cv_shadowed_track") &&
+             brRes.report.fidelity_ledger.suppression_reasons.at("cv_shadowed_track") == 2);
+
+        // P0-1c: Mode B ledger reconciliation matches reorchestrated Style NoteOn count with 0 discrepancy
+        Style candStyle = brRes.style;
+        Element extraCv = candStyle.elements[0];
+        extraCv.marker = "v1cv2";
+        candStyle.elements.push_back(extraCv); // adds +2 notes
+        FidelityLedger modBLedger = brRes.report.fidelity_ledger;
+        reconcileLedgerForReorchestratedStyle(modBLedger, brRes.style, candStyle, "adapt");
+        const auto modBRt = validateSourceRoundTrip(modBLedger);
+        TEST("P0-1c: Mode B ledger reconciliation matches candidate Style NoteOn count (output_note_delta == 0)",
+             modBRt.conservation_ok &&
+             modBLedger.conversion_mode == "adapt" &&
+             modBLedger.output_note_count == countKorgStyleNoteOns(candStyle) &&
+             modBRt.actual_output_note_count == 4 &&
+             modBRt.output_note_delta == 0);
+
+        // P1-3: Cross-section CC11 = 40 decrescendo reset (< 100 threshold!)
+        StyleDefinition cc40Style{};
+        cc40Style.name = "P7_CC11_40_LEAK";
+        cc40Style.tempo_bpm = 90;
+        cc40Style.resolution = 480;
+        {
+            SectionDefinition s1{};
+            s1.type = SectionType::Main1;
+            s1.name = "Main A";
+            s1.bars = 1; s1.resolution = 480; s1.beats_per_bar = 4; s1.beat_note = 4;
+            s1.tracks.push_back(makeMelodicTrack(14, "60sCl", TrackRole::Chord, 8, 64, 5, 2, 0,
+                                                 {{0, 480, 60, 80}}, {{1440, 11, 40}}));
+            SectionDefinition s2{};
+            s2.type = SectionType::Main2;
+            s2.name = "Main B";
+            s2.bars = 1; s2.resolution = 480; s2.beats_per_bar = 4; s2.beat_note = 4;
+            s2.tracks.push_back(makeMelodicTrack(14, "60sCl", TrackRole::Chord, 8, 64, 5, 2, 0,
+                                                 {{0, 480, 64, 80}}));
+            cc40Style.sections = {s1, s2};
+        }
+        const auto ccRes = mapToKorg(cc40Style, MapOptions::reference());
+        const Element* v2El = findElem(ccRes.style, "v2cv1");
+        bool v2ResetCc11 = false;
+        if (v2El) {
+            for (const auto& ev : v2El->events) {
+                if (ev.tick == 0 && ev.status == (0xB0u | 14u) && ev.d1 == 11u && ev.d2 == 127u) {
+                    v2ResetCc11 = true;
+                }
+            }
+        }
+        TEST("P1-3: Cross-section CC11=40 decrescendo triggers tick-0 CC11=127 reset on subsequent section",
+             ccRes.ok && v2ResetCc11 && ccRes.report.section_boundary_cc11_inits >= 1 &&
+             validateSourceRoundTrip(ccRes.report.fidelity_ledger).conservation_ok);
+    }
+
     std::printf("\n%d passed, %d failed\n", passes, failures);
     return failures ? 1 : 0;
 }
