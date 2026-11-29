@@ -1293,6 +1293,34 @@ inline TrackTimbreProfile profileTrackTimbre(
         prof.inferred = kw.sub;
         prof.confidence = kw.confidence;
         prof.rationale = kw.matched_rule;
+
+        // BUG-P6-01 fail-closed guard: when an explicit private/expansion bank fell through Signal 1
+        // (e.g., unknown MSB=63 non-MegaVoice LSB, or private MSB>=112 non-drum/non-GM2), do NOT
+        // blindly auto-match a misleading track-name keyword when MIDI signal content contradicts it
+        // (or when a private bank carries an SFX-range program >= 120).
+        const bool isPrivateFallbackBank =
+            (yamaha_msb >= 0) &&
+            !(yamaha_msb == 0 || yamaha_msb == 8 || yamaha_msb == 104 ||
+              yamaha_msb == 120 || yamaha_msb == 121 || yamaha_msb == 126 || yamaha_msb == 127 ||
+              (yamaha_msb == 62 && yamaha_lsb == 100) ||
+              (yamaha_msb == 63 && (yamaha_lsb == 60 || yamaha_lsb == 120)));
+        if (isPrivateFallbackBank) {
+            const bool kwIsBass = (kw.sub.family == TimbreFamily::AcousticBass ||
+                                   kw.sub.family == TimbreFamily::ElectricBass ||
+                                   kw.sub.family == TimbreFamily::SynthBass);
+            const bool sigContradictsBassKw =
+                kwIsBass && (korg_ch >= kAcc1Ch) && (sig.note_count > 0) &&
+                (sig.max_polyphony >= 3u && sig.pitch_median >= 48u);
+            const bool sigContradictsNonBassKw =
+                !kwIsBass && (korg_ch == kBassCh) && (sig.note_count > 0) &&
+                (sig.max_polyphony <= 1u && sig.pitch_median <= 48u);
+            const bool privateSfxProgram =
+                (yamaha_msb >= 112 && yamaha_pc >= 120);
+            if (sigContradictsBassKw || sigContradictsNonBassKw || privateSfxProgram) {
+                prof.confidence = std::min<uint8_t>(prof.confidence, uint8_t{35});
+                prof.rationale += "+private-bank-signal-conflict";
+            }
+        }
         return prof;
     }
 
@@ -1320,9 +1348,10 @@ inline TrackTimbreProfile profileTrackTimbre(
     // AND had no Signal-2 keyword match must fail closed (confidence <= 35) instead of
     // auto-selecting Piano/Strings/Pad purely from polyphony heuristics.
     const bool isRecognizedBankMsb =
-        (yamaha_msb == 0 || yamaha_msb == 8 || yamaha_msb == 62 || yamaha_msb == 63 ||
-         yamaha_msb == 104 || yamaha_msb == 120 || yamaha_msb == 121 ||
-         yamaha_msb == 126 || yamaha_msb == 127);
+        (yamaha_msb == 0 || yamaha_msb == 8 || yamaha_msb == 104 ||
+         yamaha_msb == 120 || yamaha_msb == 121 || yamaha_msb == 126 || yamaha_msb == 127 ||
+         (yamaha_msb == 62 && yamaha_lsb == 100) ||
+         (yamaha_msb == 63 && (yamaha_lsb == 60 || yamaha_lsb == 120)));
     const bool unrecognizedPrivateBank = (yamaha_msb >= 0 && !isRecognizedBankMsb);
     auto capPrivateBank = [&](TrackTimbreProfile& p) noexcept {
         if (unrecognizedPrivateBank) {

@@ -170,7 +170,7 @@ StudioComponent::StudioComponent(std::function<void()> showLiveHost) : showLiveH
         exportRow("Verified KST backup", D::Library, 2, ExportJob::KstBackup, "Backup job...",
                   "The KST opened in Library Workspace > Sources: byte copy + SHA-256 manifest (also: Backup KST... in KST Library)"),
         route("Check a USB copy (read-only)", "Validation & Reports: Verify Package against its manifest", D::Validation, 0),
-        off("Pa5X KST export", "Not available: needs a KST writer and a KST L1 validator; neither exists yet (docs/PA5X_KST_EXPORT_PLAN.md)."),
+        off("Pa5X KST export", "Not available: needs an authorized native KST writer; LOCKED under Gate 4 / NATIVE_SOUND_WRITE_HOLD (use Pa5X SMF0 Import Kit instead)."),
         {{&button("Pa5X Import Kit (EXPERIMENTAL)...", [this] { showDomain(Domain::ImportExport, 1); }), 260},   // the guided sheet (BL-E1)
          {&label("Sound/Drum Kit packages, KMP folders and Style SMFs in one USB folder with KIT.md (import steps, manual pages): "
                  "STRUCTURALLY VALID, not verified on a Pa5X", kText2), 0}},
@@ -360,6 +360,81 @@ StudioComponent::StudioComponent(std::function<void()> showLiveHost) : showLiveH
     for (auto* b : {pendSave_, pendDiscard_, pendCancel_}) b->setVisible(false);
     stylePage_.addAndMakeVisible(styleReport_);
 
+    // ── Style Studio › Style Converter (Phase 6 P6-M4 async single & batch converter) ──
+    styleText(convReport_);
+    convReport_.setTitle("Style conversion report");
+    convReport_.setText(
+        "L2 OFFLINE PASS — Hardware Validation HOLD / NOT_TESTED | Native .STY/.KST Export: HOLD\n\n"
+        "Select a Yamaha Genos/Tyros .sty file (or a folder for safe offline batch conversion) and an output folder.\n"
+        "Default mode is Mode A: Faithful — preserve original arrangement. Sources are never modified.",
+        false);
+    convBanner_.setText("L2 OFFLINE PASS — Hardware Validation HOLD / NOT_TESTED | Native .STY/.KST Export: HOLD",
+                        juce::dontSendNotification);
+    convBanner_.setColour(juce::Label::textColourId, kPending);
+    convSourceInfo_.setText("Source: none chosen (auto-detects Yamaha Genos/Tyros SFF1/SFF2)", juce::dontSendNotification);
+    convSourceInfo_.setColour(juce::Label::textColourId, kText2);
+    convOutputInfo_.setText("Output folder: none chosen (refuses overwrite by default)", juce::dontSendNotification);
+    convOutputInfo_.setColour(juce::Label::textColourId, kText2);
+    convStatus_.setText("Status: Ready (background worker idle)", juce::dontSendNotification);
+    convStatus_.setColour(juce::Label::textColourId, kAccent);
+
+    auto& pickSrcFile = button("Choose Style File...", [this] {
+        chooseFolder("Yamaha style file to convert (read-only)", [this](juce::File f) { setConverterSource(f); },
+                     true, "*.sty;*.STY;*.prs;*.PRS;*.sst;*.SST;*.bcs;*.BCS;*.pcs;*.PCS;*.fps;*.FPS");
+    });
+    auto& pickSrcDir = button("Choose Batch Folder...", [this] {
+        chooseFolder("Folder of Yamaha style files for safe offline batch conversion (read-only)",
+                     [this](juce::File f) { setConverterSource(f); });
+    });
+    auto& pickOutDir = button("Choose Output Folder...", [this] {
+        chooseFolder("Output folder for converted bundle(s) (never overwrites source)",
+                     [this](juce::File f) { setConverterOutputDir(f); });
+    });
+
+    convTarget_.addItem(st::targetPlatformUiLabel(intelligence::TargetPlatformId::KorgPa5X), 1);
+    convTarget_.addItem(st::targetPlatformUiLabel(intelligence::TargetPlatformId::YamahaGenos2), 2);
+    convTarget_.addItem(st::targetPlatformUiLabel(intelligence::TargetPlatformId::KorgPa4XPa1000), 3);
+    convTarget_.addItem(st::targetPlatformUiLabel(intelligence::TargetPlatformId::KetronEvent), 4);
+    convTarget_.addItem(st::targetPlatformUiLabel(intelligence::TargetPlatformId::RolandEA7BK), 5);
+    convTarget_.setSelectedId(1, juce::dontSendNotification);
+
+    // Exact Section 7.1 labels; strictly defaults to Mode A (Faithful)!
+    convMode_.addItem(st::conversionModeUiLabel(intelligence::ArrangementMode::ModeA_Faithful), 1);
+    convMode_.addItem(st::conversionModeUiLabel(intelligence::ArrangementMode::ModeB_IntelligentAdaptation), 2);
+    convMode_.addItem(st::conversionModeUiLabel(intelligence::ArrangementMode::ModeC_CreativeEnhancement), 3);
+    convMode_.setSelectedId(1, juce::dontSendNotification);
+
+    convLockTracks_.setTextToShowWhenEmpty("Optional locked tracks CSV, e.g. bass,drum", kText2);
+    convAllowOverwrite_.setToggleState(false, juce::dontSendNotification);
+
+    convSingleBtn_ = &button("Convert Single Style", [this] { startStyleConversion(false); });
+    convBatchBtn_  = &button("Convert Batch Folder", [this] { startStyleConversion(true); });
+    convCancelBtn_ = &button("Cancel Conversion", [this] { cancelStyleConversion(); });
+    convOpenOutBtn_ = &button("Open Output Folder", [this] {
+        if (convOutputDir_.isDirectory()) convOutputDir_.revealToUser();
+    });
+
+    convReportTab_.addItem("Summary & Mode A/B/C Gate", 1);
+    convReportTab_.addItem("Track Roles & Sound Map", 2);
+    convReportTab_.addItem("Pa5X Style Edit Sheet", 3);
+    convReportTab_.addItem("Batch Summary", 4);
+    convReportTab_.setSelectedId(1, juce::dontSendNotification);
+    convReportTab_.onChange = [this] { refreshConverterUi(); };
+
+    converterPage_.rows = {
+        {{&convBanner_, 0}},
+        {{&pickSrcFile, 160}, {&pickSrcDir, 170}, {&convSourceInfo_, 0}},
+        {{&label("Target", kText2), 54}, {&convTarget_, 420}, {&label("Mode", kText2), 44}, {&convMode_, 0}},
+        {{&label("Lock", kText2), 54}, {&convLockTracks_, 240}, {&convAllowOverwrite_, 0}},
+        {{&pickOutDir, 170}, {convOpenOutBtn_, 150}, {&reasonFor(*convOpenOutBtn_), 150}, {&convOutputInfo_, 0}},
+        {{convSingleBtn_, 160}, {&reasonFor(*convSingleBtn_), 220}, {convBatchBtn_, 160}, {&reasonFor(*convBatchBtn_), 0}},
+        {{convCancelBtn_, 150}, {&reasonFor(*convCancelBtn_), 200}, {&label("Report", kText2), 54}, {&convReportTab_, 0}},
+        {{&convStatus_, 0}},
+    };
+    converterPage_.fill = &convReport_;
+    for (auto& row : converterPage_.rows) for (auto& [c, w] : row) converterPage_.addAndMakeVisible(c);
+    converterPage_.addAndMakeVisible(convReport_);
+
     // ── Validation & Reports ──
     styleText(jobsLog_);
     target_.setColour(juce::Label::textColourId, juce::Colours::white);
@@ -443,10 +518,10 @@ StudioComponent::StudioComponent(std::function<void()> showLiveHost) : showLiveH
     segments_[D::ImportExport] = {{"Routes", -1, &ioPage_}, {"Pa5X Import Kit", -1, &kitSheet_}};
     segments_[D::SampleLab] = {{"Convert Sound", 3}, {"Sample Plugin", 4}, {"Quality Report", -1, &qualityPage_},
                                {"KMP / KSF Writer", -1, &kmpPage_}, {"Tools", -1, &labPage_}};
-    segments_[D::StyleStudio] = {{"Style Editor", -1, &stylePage_}};
+    segments_[D::StyleStudio] = {{"Style Editor", -1, &stylePage_}, {"Style Converter", -1, &converterPage_}};
     segments_[D::Validation] = {{"Checks", -1, &validationPage_}, {"Reports", -1, &reportsPage_}};
     for (auto* p : {(juce::Component*)&sourcesPage_, (juce::Component*)&ioPage_, (juce::Component*)&qualityPage_, (juce::Component*)&kmpPage_,
-                    (juce::Component*)&labPage_, (juce::Component*)&stylePage_, (juce::Component*)&validationPage_, (juce::Component*)&reportsPage_,
+                    (juce::Component*)&labPage_, (juce::Component*)&stylePage_, (juce::Component*)&converterPage_, (juce::Component*)&validationPage_, (juce::Component*)&reportsPage_,
                     (juce::Component*)&manager_, (juce::Component*)&kitSheet_})
         addChildComponent(p);
     for (auto& [d, segs] : segments_)
@@ -496,7 +571,9 @@ StudioComponent::StudioComponent(std::function<void()> showLiveHost) : showLiveH
              {&inspector_, "Inspector"}, {&labBars_, "Bars"}, {&labBeats_, "Beats"}, {&labStart_, "Loop start"},
              {&labEnd_, "Loop end"}, {&labSnap_, "Loop snap"}, {&labXfade_, "Loop crossfade"},
              {&styleElem_, "Style element"}, {&styleTrack_, "Style track"}, {&styleOp_, "Edit operation"},
-             {&styleValue_, "Edit value"}, {&jobsLog_, "Validation results"}})
+             {&styleValue_, "Edit value"}, {&jobsLog_, "Validation results"},
+             {&convTarget_, "Target platform"}, {&convMode_, "Conversion mode"},
+             {&convLockTracks_, "Locked tracks"}, {&convReportTab_, "Conversion report view"}})
         c->setTitle(t);
     setWantsKeyboardFocus(true);
     refreshAvailability();
@@ -506,6 +583,7 @@ StudioComponent::StudioComponent(std::function<void()> showLiveHost) : showLiveH
 
 StudioComponent::~StudioComponent() {
     res_.tabs().getTabbedButtonBar().removeChangeListener(this);
+    converter_.cancel();
     *alive_ = false;
 }
 
@@ -668,6 +746,7 @@ void StudioComponent::askRunningWork(std::function<void()> quit) {
     for (const auto& j : queue_->snapshot()) n += !jobs::finished(j.phase);
     juce::StringArray what;
     if (n) what.add(juce::String(n) + " export job(s) running or queued");
+    if (converter_.isRunning()) what.add("a Style Converter background conversion");
     if (manager_.busy() || manager_.computing()) what.add("a Library Manager scan, report or plan");
     if (kitSheet_.busy()) what.add("a Pa5X Import Kit review or check");
     if (res_.backingUp()) what.add("a KST backup or backup check");
@@ -700,6 +779,7 @@ void StudioComponent::resolveRunningWork(WorkChoice c) {
     if (c == WorkChoice::CancelJobsAndQuit) {
         const auto all = queue_->snapshot();   // newest first: a queued job is cancelled before the running one can end and free the worker
         for (auto j = all.rbegin(); j != all.rend(); ++j) if (!jobs::finished(j->phase)) queue_->cancel(j->id);
+        converter_.cancel();
         manager_.stopWork();
         kitSheet_.stopWork();
         res_.cancelJobs();   // all Sounds & Resources work: a backup or check, a render, Convert Sound / Sample Plugin jobs (never published)
@@ -1256,10 +1336,12 @@ uint64_t StudioComponent::exportJob(ExportJob j, const juce::File& dest, std::fu
         case ExportJob::StyleUasf: {
             // The Style as it is now (the editor keeps working); once a UASF is written, these bytes count as written (staged -> 0).
             // A Pa5X SMF does not keep element names or track roles, so after it the edits stay staged.
+            // GAP-P6-02: StyleSmf runs exportPa5xSmf strictly off the message thread via jobs::styleSmfAsync!
             const auto uasf = style_.uasfBytes();
             const auto path = style_.path();
-            auto spec = j == ExportJob::StyleSmf ? jobs::styleSmf(path.filename().string(), style_.smfExport(), d, path)
-                                                 : jobs::styleUasf(path.filename().string(), uasf, d, path);
+            auto spec = j == ExportJob::StyleSmf
+                            ? jobs::styleSmfAsync(path.filename().string(), style_.style(), style_.notes(), d, path)
+                            : jobs::styleUasf(path.filename().string(), uasf, d, path);
             const bool smf = j == ExportJob::StyleSmf;
             return enqueue(std::move(spec), nullptr, [this, uasf, path, smf, landed = std::move(landed)](const jobs::JobState& s) {
                 const bool ok = s.phase == jobs::Phase::Done;
@@ -1428,6 +1510,20 @@ void StudioComponent::refreshAvailability() {
                                    : styleElem_.getSelectedId() < 2 || styleTrack_.getSelectedId() < 2 ? "Needs: one element and one track chosen" : "");
     setUnavailable(*exportSmfBtn_, noStyle);
     setUnavailable(*saveUasfBtn_, noStyle);
+    const bool convBusy = converter_.isRunning();
+    const bool hasOutDir = convOutputDir_ != juce::File();
+    setUnavailable(*convSingleBtn_, convBusy ? "Needs: current conversion to finish or cancel"
+                                  : convSourcePath_ == juce::File() ? "Needs: a source Yamaha style file"
+                                  : convSourceIsDir_ ? "Needs: a single style file (folder selected — use Convert Batch Folder)"
+                                  : !convSourceSupported_ ? "Needs: a supported Yamaha .sty/.prs/.sst/.bcs/.pcs/.fps file"
+                                  : !hasOutDir ? "Needs: an output folder" : "");
+    setUnavailable(*convBatchBtn_, convBusy ? "Needs: current conversion to finish or cancel"
+                                 : convSourcePath_ == juce::File() ? "Needs: a source batch folder"
+                                 : !convSourceIsDir_ ? "Needs: a folder of style files (single file selected — use Convert Single Style)"
+                                 : !convSourceSupported_ ? "Needs: at least one Yamaha style file in the chosen folder"
+                                 : !hasOutDir ? "Needs: an output folder" : "");
+    setUnavailable(*convCancelBtn_, convBusy ? "" : "No conversion running");
+    setUnavailable(*convOpenOutBtn_, convOutputDir_.isDirectory() ? "" : "Needs: an existing output folder");
     for (auto& [v, b] : validatorButtons_) setUnavailable(*b, validatorUnavailable(v));
     for (auto& [j, b] : exportButtons_) {
         setUnavailable(*b.first, exportUnavailable(j));
@@ -1506,9 +1602,131 @@ void StudioComponent::resized() {
     r.removeFromTop(10);
     if (leftovers_.isVisible()) { leftovers_.setBounds(r.removeFromTop(40)); r.removeFromTop(8); }
     for (auto* p : {(juce::Component*)&res_, (juce::Component*)&sourcesPage_, (juce::Component*)&ioPage_, (juce::Component*)&qualityPage_,
-                    (juce::Component*)&kmpPage_, (juce::Component*)&labPage_, (juce::Component*)&stylePage_, (juce::Component*)&validationPage_, (juce::Component*)&reportsPage_,
+                    (juce::Component*)&kmpPage_, (juce::Component*)&labPage_, (juce::Component*)&stylePage_, (juce::Component*)&converterPage_, (juce::Component*)&validationPage_, (juce::Component*)&reportsPage_,
                     (juce::Component*)&manager_, (juce::Component*)&kitSheet_})
         p->setBounds(r);
+}
+
+// ── Style Studio › Style Converter (Phase 6 P6-M4) ──
+void StudioComponent::setConverterSource(const juce::File& fileOrFolder) {
+    convSourcePath_ = fileOrFolder;
+    const auto det = st::detectStyleSource(fileOrFolder.getFullPathName().toStdString());
+    convSourceIsDir_ = det.is_batch_folder;
+    convSourceSupported_ = det.supported;
+    convSourceInfo_.setText("Source: " + fileOrFolder.getFileName() + " — " + juce::String::fromUTF8(det.platform_label.c_str()),
+                            juce::dontSendNotification);
+    refreshAvailability();
+}
+
+void StudioComponent::setConverterOutputDir(const juce::File& dir) {
+    convOutputDir_ = dir;
+    convOutputInfo_.setText("Output folder: " + dir.getFullPathName(), juce::dontSendNotification);
+    refreshAvailability();
+}
+
+void StudioComponent::setConverterMode(intelligence::ArrangementMode mode) {
+    const int id = (mode == intelligence::ArrangementMode::ModeB_IntelligentAdaptation) ? 2
+                 : (mode == intelligence::ArrangementMode::ModeC_CreativeEnhancement) ? 3 : 1;
+    convMode_.setSelectedId(id, juce::dontSendNotification);
+}
+
+void StudioComponent::setConverterTarget(intelligence::TargetPlatformId target) {
+    int id = 1;
+    switch (target) {
+        case intelligence::TargetPlatformId::KorgPa5X: id = 1; break;
+        case intelligence::TargetPlatformId::YamahaGenos2: id = 2; break;
+        case intelligence::TargetPlatformId::KorgPa4XPa1000: id = 3; break;
+        case intelligence::TargetPlatformId::KetronEvent: id = 4; break;
+        case intelligence::TargetPlatformId::RolandEA7BK: id = 5; break;
+    }
+    convTarget_.setSelectedId(id, juce::dontSendNotification);
+}
+
+void StudioComponent::setConverterLockedTracks(const juce::String& csv) {
+    convLockTracks_.setText(csv, juce::dontSendNotification);
+}
+
+void StudioComponent::setConverterAllowOverwrite(bool allow) {
+    convAllowOverwrite_.setToggleState(allow, juce::dontSendNotification);
+}
+
+void StudioComponent::setConverterReportTab(int tabIndex) {
+    convReportTab_.setSelectedId(std::clamp(tabIndex + 1, 1, 4), juce::dontSendNotification);
+    refreshConverterUi();
+}
+
+bool StudioComponent::startStyleConversion(bool batchMode) {
+    st::StyleConvertRequest req{};
+    req.source_path = convSourcePath_.getFullPathName().toStdString();
+    req.output_dir  = convOutputDir_.getFullPathName().toStdString();
+    req.batch_mode  = batchMode;
+    req.allow_overwrite = convAllowOverwrite_.getToggleState();
+
+    const int modeId = convMode_.getSelectedId();
+    req.mode = (modeId == 2) ? intelligence::ArrangementMode::ModeB_IntelligentAdaptation
+             : (modeId == 3) ? intelligence::ArrangementMode::ModeC_CreativeEnhancement
+                             : intelligence::ArrangementMode::ModeA_Faithful;
+
+    const int targetId = convTarget_.getSelectedId();
+    switch (targetId) {
+        case 2: req.target = intelligence::TargetPlatformId::YamahaGenos2; break;
+        case 3: req.target = intelligence::TargetPlatformId::KorgPa4XPa1000; break;
+        case 4: req.target = intelligence::TargetPlatformId::KetronEvent; break;
+        case 5: req.target = intelligence::TargetPlatformId::RolandEA7BK; break;
+        default: req.target = intelligence::TargetPlatformId::KorgPa5X; break;
+    }
+
+    const std::string lockCsv = convLockTracks_.getText().trim().toStdString();
+    if (!lockCsv.empty() && !st::parseLockedTracksCsv(lockCsv, req.locked_channels)) {
+        convStatus_.setText("Status: Invalid locked tracks CSV (use bass,drum,perc,acc1..acc5)", juce::dontSendNotification);
+        return false;
+    }
+
+    std::string err;
+    const bool started = converter_.start(req, [this, alive = std::weak_ptr<bool>(alive_), posted = convPosted_] {
+        if (posted->exchange(true)) return;
+        juce::MessageManager::callAsync([this, alive, posted] {
+            posted->store(false);
+            if (!alive.expired()) refreshConverterUi();
+        });
+    }, &err);
+    if (!started && !err.empty()) {
+        convStatus_.setText("Status: " + juce::String::fromUTF8(err.c_str()), juce::dontSendNotification);
+    }
+    refreshConverterUi();
+    return started;
+}
+
+void StudioComponent::cancelStyleConversion() {
+    converter_.cancel();
+    convStatus_.setText("Status: Cancelling background conversion...", juce::dontSendNotification);
+    refreshAvailability();
+}
+
+void StudioComponent::refreshConverterUi() {
+    const auto s = converter_.snapshot();
+    const int pct = static_cast<int>(std::clamp(s.progress_0_1, 0.0, 1.0) * 100.0);
+    juce::String status = "Status: " + juce::String::fromUTF8(s.stage_text.c_str());
+    if (s.running) status += " (" + juce::String(pct) + "%)";
+    if (!s.running && s.finished && !s.error.empty() && !s.ok) {
+        status += " — " + juce::String::fromUTF8(s.error.c_str());
+    }
+    convStatus_.setText(status, juce::dontSendNotification);
+
+    const int tab = convReportTab_.getSelectedId();
+    std::string body;
+    if (tab == 2) body = s.track_inspection_text.empty() ? s.summary_report_text : s.track_inspection_text;
+    else if (tab == 3) body = s.style_edit_sheet_text.empty() ? s.summary_report_text : s.style_edit_sheet_text;
+    else if (tab == 4) body = s.batch_summary_text.empty() ? s.summary_report_text : s.batch_summary_text;
+    else body = s.mode_comparison_text.empty() ? s.summary_report_text : s.mode_comparison_text;
+
+    if (!body.empty()) {
+        const juce::String nextText = juce::String::fromUTF8(body.c_str());
+        if (nextText != convReport_.getText()) {
+            convReport_.setText(nextText, false);
+        }
+    }
+    refreshAvailability();
 }
 
 }  // namespace ai_arranger::app

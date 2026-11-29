@@ -335,6 +335,16 @@ struct ConversionManifest {
     bool     rhythm_tracks_swapped = false;
     uint32_t rubato_elements_baked = 0;
 
+    // Optional Phase 5 Musical Intelligence provenance (additive; omitted from JSON when p5_enabled == false
+    // so legacy / Frozen Q1 manifests stay 100% byte-identical!).
+    bool        p5_enabled = false;
+    std::string p5_requested_mode;
+    std::string p5_effective_mode;
+    std::string p5_target_platform;
+    std::string p5_target_export_notice;
+    std::string p5_gate_decision;
+    std::vector<std::string> p5_locked_tracks;
+
     std::vector<std::string> warnings;
     std::vector<std::string> reader_warnings;
     std::vector<std::string> quality_diagnostics;
@@ -353,6 +363,16 @@ struct BatchItemSummary {
     uint32_t    unsupported_tracks = 0;
     uint32_t    warning_count = 0;
     std::string manifest_relative_path;
+    // Additive Phase 5 provenance per batch item (emitted only when batch p5_enabled == true)
+    std::string p5_requested_mode;
+    std::string p5_effective_mode;
+    std::string p5_gate_decision;
+};
+
+struct BatchUnsupportedFile {
+    std::string input_relative_path;
+    std::string extension;
+    std::string reason;
 };
 
 struct BatchManifest {
@@ -362,11 +382,17 @@ struct BatchManifest {
     std::string l3_status = "NOT_TESTED";
     std::string output_format = "PA5X_MAPPED_SMF_IMPORT_ARTIFACT";
     bool        native_sty_binary_verified = false;
+    bool        p5_enabled = false;
+    std::string p5_requested_mode;
+    std::string p5_target_platform;
+    std::string p5_target_export_notice;
     uint32_t    total_files = 0;
     uint32_t    succeeded = 0;
     uint32_t    failed = 0;
+    uint32_t    skipped_unsupported_count = 0;
     uint32_t    total_unresolved_tracks = 0;
     std::vector<BatchItemSummary> items;
+    std::vector<BatchUnsupportedFile> unsupported_files;
 };
 
 inline std::vector<TrackSoundResolution> buildTrackSoundResolutions(const Report& rep) {
@@ -507,6 +533,18 @@ inline std::string formatConversionManifestJson(const ConversionManifest& m) {
     out << "    \"target_kst_used\": " << (m.options.target_kst_used ? "true" : "false") << ",\n";
     out << "    \"manual_soundmap_used\": " << (m.options.manual_soundmap_used ? "true" : "false") << "\n";
     out << "  },\n";
+    if (m.p5_enabled) {
+        out << "  \"phase5\": {\n";
+        out << "    \"enabled\": true,\n";
+        out << "    \"requestedMode\": " << jsonString(m.p5_requested_mode) << ",\n";
+        out << "    \"effectiveMode\": " << jsonString(m.p5_effective_mode) << ",\n";
+        out << "    \"targetPlatform\": " << jsonString(m.p5_target_platform) << ",\n";
+        out << "    \"targetExportNotice\": " << jsonString(m.p5_target_export_notice) << ",\n";
+        out << "    \"gateDecision\": " << jsonString(m.p5_gate_decision) << ",\n";
+        out << "    \"lockedTracks\": ";
+        writeJsonStringArray(out, m.p5_locked_tracks, "    ");
+        out << "\n  },\n";
+    }
 
     out << "  \"artifacts\": [";
     if (!m.artifacts.empty()) {
@@ -662,7 +700,7 @@ inline std::string formatUnresolvedSoundsMd(const ConversionManifest& m) {
     return out.str();
 }
 
-inline std::string formatBatchManifestJson(const BatchManifest& b) {
+inline std::string formatBatchManifestJson(const BatchManifest& b, bool include_unsupported = true) {
     using namespace manifest_detail;
     std::ostringstream out;
     out << "{\n";
@@ -683,10 +721,21 @@ inline std::string formatBatchManifestJson(const BatchManifest& b) {
     out << "    \"target_kst_used\": " << (b.options.target_kst_used ? "true" : "false") << ",\n";
     out << "    \"manual_soundmap_used\": " << (b.options.manual_soundmap_used ? "true" : "false") << "\n";
     out << "  },\n";
+    if (b.p5_enabled) {
+        out << "  \"phase5\": {\n";
+        out << "    \"enabled\": true,\n";
+        out << "    \"requestedMode\": " << jsonString(b.p5_requested_mode) << ",\n";
+        out << "    \"targetPlatform\": " << jsonString(b.p5_target_platform) << ",\n";
+        out << "    \"targetExportNotice\": " << jsonString(b.p5_target_export_notice) << "\n";
+        out << "  },\n";
+    }
     out << "  \"totals\": {\n";
     out << "    \"totalFiles\": " << b.total_files << ",\n";
     out << "    \"succeeded\": " << b.succeeded << ",\n";
     out << "    \"failed\": " << b.failed << ",\n";
+    if (include_unsupported && (b.skipped_unsupported_count > 0u || !b.unsupported_files.empty())) {
+        out << "    \"skippedUnsupported\": " << b.skipped_unsupported_count << ",\n";
+    }
     out << "    \"totalUnresolvedTracks\": " << b.total_unresolved_tracks << "\n";
     out << "  },\n";
     out << "  \"items\": [";
@@ -706,12 +755,31 @@ inline std::string formatBatchManifestJson(const BatchManifest& b) {
             out << "      \"unresolvedTracks\": " << it.unresolved_tracks << ",\n";
             out << "      \"unsupportedTracks\": " << it.unsupported_tracks << ",\n";
             out << "      \"warningCount\": " << it.warning_count << ",\n";
+            if (b.p5_enabled) {
+                out << "      \"p5RequestedMode\": " << jsonString(it.p5_requested_mode) << ",\n";
+                out << "      \"p5EffectiveMode\": " << jsonString(it.p5_effective_mode) << ",\n";
+                out << "      \"p5GateDecision\": " << jsonString(it.p5_gate_decision) << ",\n";
+            }
             out << "      \"manifestRelativePath\": " << jsonString(it.manifest_relative_path) << "\n";
             out << "    }" << (i + 1 < b.items.size() ? "," : "") << "\n";
         }
         out << "  ";
     }
-    out << "]\n";
+    if (include_unsupported && !b.unsupported_files.empty()) {
+        out << "],\n";
+        out << "  \"unsupportedFiles\": [\n";
+        for (size_t i = 0; i < b.unsupported_files.size(); ++i) {
+            const auto& u = b.unsupported_files[i];
+            out << "    {\n";
+            out << "      \"inputRelativePath\": " << jsonString(u.input_relative_path) << ",\n";
+            out << "      \"extension\": " << jsonString(u.extension) << ",\n";
+            out << "      \"reason\": " << jsonString(u.reason) << "\n";
+            out << "    }" << (i + 1 < b.unsupported_files.size() ? "," : "") << "\n";
+        }
+        out << "  ]\n";
+    } else {
+        out << "]\n";
+    }
     out << "}\n";
     return out.str();
 }
@@ -726,16 +794,31 @@ inline std::string formatBatchSummaryMd(const BatchManifest& b) {
     out << "- **Total Styles Scanned:** " << b.total_files << "\n";
     out << "- **Succeeded:** " << b.succeeded << "\n";
     out << "- **Failed:** " << b.failed << "\n";
+    if (b.skipped_unsupported_count > 0u) {
+        out << "- **Skipped (Unsupported Format):** " << b.skipped_unsupported_count << "\n";
+    }
     out << "- **Total Unresolved/Unsupported Tracks:** " << b.total_unresolved_tracks << "\n";
     out << "- **Options:** `mode=" << mdCellEscape(b.options.mode)
         << "`, `ppqn=" << b.options.ppqn
         << "`, `break_policy=" << mdCellEscape(b.options.break_policy)
         << "`, `auto_sound_map=" << (b.options.auto_sound_map ? "true" : "false")
-        << "`, `bake_rubato=" << (b.options.bake_rubato ? "true" : "false") << "`\n\n";
+        << "`, `bake_rubato=" << (b.options.bake_rubato ? "true" : "false") << "`\n";
+    if (b.p5_enabled) {
+        out << "- **Phase 5 Intelligence:** `mode=" << mdCellEscape(b.p5_requested_mode)
+            << "`, `target=" << mdCellEscape(b.p5_target_platform) << "`\n";
+        if (!b.p5_target_export_notice.empty()) {
+            out << "- **Target Export Notice:** " << mdCellEscape(b.p5_target_export_notice) << "\n";
+        }
+    }
+    out << "\n";
 
     out << "| Input Style | Status | Output Subdir | Elements | Resolved | Unresolved | Unsupported | Warnings | Notes / Error |\n";
     out << "|---|---|---|---:|---:|---:|---:|---:|---|\n";
     for (const auto& it : b.items) {
+        std::string note = it.ok ? "-" : mdCellEscape(it.error);
+        if (it.ok && b.p5_enabled && !it.p5_gate_decision.empty()) {
+            note = mdCellEscape(it.p5_effective_mode + " (" + it.p5_gate_decision + ")");
+        }
         out << "| `" << mdCellEscape(it.input_relative_path) << "`"
             << " | " << (it.ok ? "OK" : "FAILED")
             << " | `" << mdCellEscape(it.output_subdir) << "`"
@@ -744,8 +827,18 @@ inline std::string formatBatchSummaryMd(const BatchManifest& b) {
             << " | " << it.unresolved_tracks
             << " | " << it.unsupported_tracks
             << " | " << it.warning_count
-            << " | " << (it.ok ? "-" : mdCellEscape(it.error))
+            << " | " << note
             << " |\n";
+    }
+    if (!b.unsupported_files.empty()) {
+        out << "\n## Skipped Unsupported Files\n\n";
+        out << "| Relative Path | Extension | Reason |\n";
+        out << "|---|---|---|\n";
+        for (const auto& u : b.unsupported_files) {
+            out << "| `" << mdCellEscape(u.input_relative_path) << "`"
+                << " | `" << mdCellEscape(u.extension) << "`"
+                << " | " << mdCellEscape(u.reason) << " |\n";
+        }
     }
     out << "\n";
     return out.str();

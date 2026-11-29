@@ -2472,6 +2472,34 @@ int main() {
             st.showDomain(D::StyleStudio);
             TEST("studio: a Validation check is not shown as the Style page's badge", !st.inspectorText().contains(l1only));
 
+            // P6-M4: Async Style Converter segment inside Style Studio (< 500 ms non-blocking dispatch + Phase 5 report!)
+            {
+                st.showDomain(D::StyleStudio, 1);
+                TEST("P6-M4 studio: Style Studio exposes Style Converter segment",
+                     st.segmentNames(D::StyleStudio).joinIntoString("|") == "Style Editor|Style Converter" &&
+                     st.segment() == 1);
+                const fs::path convOut = root / "p6_gui_conv_out";
+                st.setConverterSource(juce::File(sty.string()));
+                st.setConverterOutputDir(juce::File(convOut.string()));
+                st.setConverterMode(intelligence::ArrangementMode::ModeA_Faithful);
+                st.setConverterTarget(intelligence::TargetPlatformId::KorgPa5X);
+                const auto tConv0 = std::chrono::steady_clock::now();
+                const bool convStarted = st.startStyleConversion(false);
+                const auto convDispatchMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - tConv0).count();
+                waitIdle(10000);
+                pump(50);
+                const auto snap = st.converterSnapshot();
+                TEST("P6-M4 studio: async Style Converter dispatches << 500 ms and produces validated bundle + P5 reports",
+                     convStarted && convDispatchMs < 50 && snap.finished && snap.ok &&
+                     fs::is_regular_file(convOut / "converted.mid") &&
+                     fs::is_regular_file(convOut / "manifest.json") &&
+                     fs::is_regular_file(convOut / "p5_intelligence" / "quality_intelligence.json") &&
+                     st.converterReportText().contains("L2 OFFLINE PASS") &&
+                     st.converterReportText().contains("HOLD"));
+                st.showDomain(D::StyleStudio, 0);
+            }
+
             // Codex C2: opening another Style while edits are unwritten asks Save / Discard / Cancel; Cancel keeps it all
             st.styleOp().setSelectedId(6);   // Tempo
             st.styleValue().setText("99");

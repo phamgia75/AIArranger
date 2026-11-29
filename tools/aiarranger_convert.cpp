@@ -67,10 +67,10 @@ int usage() {
                  "                          [--enhance <off|recommended>] [--analyze-musical-quality <dir_or_prefix>]\n"
                  "                          [--listening-record <path.json>] [--validation-bundle <dir>]\n"
                  "                          [--p5-mode <faithful|adapt|enhance>] [--p5-target <pa5x|genos2|korg_pa|ketron_event|roland>]\n"
-                 "                          [--p5-intelligence-report <dir>] [--p5-lock-tracks <csv>]\n"
+                 "                          [--p5-intelligence-report <dir>] [--p5-lock-tracks <csv>] [--allow-overwrite]\n"
                  "       aiarranger-convert --input <file.sty> --out-bundle <dir> [options...]\n"
-                 "       aiarranger-convert --input <file.sty> --validation-bundle <dir> [--enhance off|recommended] [--listening-record FILE] [options...]\n"
-                 "       aiarranger-convert --batch-dir <in_dir> --out-dir <out_dir> [--strict-batch] [--flat] [options...]\n"
+                 "       aiarranger-convert --input <file.sty> --validation-bundle <dir> [--enhance off|recommended] [--p5-mode ...] [--listening-record FILE] [options...]\n"
+                 "       aiarranger-convert --batch-dir <in_dir> --out-dir <out_dir> [--strict-batch] [--flat] [--allow-overwrite] [--p5-mode ...] [options...]\n"
                  "       aiarranger-convert --compare <ours.mid> --with <pa5x_export.mid>\n"
                  "sound-map lines: <track> <msb> <lsb> <pc> | <section>.<track> <msb> <lsb> <pc> | <key> unresolved\n";
     return 1;
@@ -557,8 +557,19 @@ SingleConvertOutcome convertOneStyle(
     std::optional<intelligence::SemanticArrangementAnalysis> p5Semantics;
     std::optional<intelligence::ContextSoundMatchResult> p5ContextSounds;
     std::optional<intelligence::CandidateGateDecision> p5GateDecision;
+    std::string p5TargetKey;
+    std::string p5TargetExportNotice;
+    std::string p5EffectiveModeLabel;
+    std::string p5GateDecisionLabel;
     if (p5Cfg != nullptr && p5Cfg->enabled) {
         const auto& targetProf = intelligence::targetCapabilityProfile(p5Cfg->target);
+        p5TargetKey = targetProf.key;
+        if (p5Cfg->target != intelligence::TargetPlatformId::KorgPa5X) {
+            p5TargetExportNotice =
+                "TARGET_CAPABILITY_PLAN_ONLY — PA5X_SMF0_FORMAT_EXPORTED: Capability profile evaluated for " +
+                targetProf.display_name +
+                "; exported SMF0 remains Korg Pa5X marker format (non-Pa5X native exporters not implemented).";
+        }
         intelligence::SemanticAnalyzeOptions semOpt{};
         semOpt.target_platform = p5Cfg->target;
         p5Semantics = intelligence::analyzeMusicalSemantics(canon.style, &mapped.style, &mapped.report, semOpt);
@@ -584,18 +595,24 @@ SingleConvertOutcome convertOneStyle(
         if (p5Cfg->mode == intelligence::ArrangementMode::ModeA_Faithful) {
             p5QiReport = intelligence::evaluateQualityIntelligence(
                 mapped.style, mapped.report, targetProf, intelligence::ArrangementMode::ModeA_Faithful,
-                &mapped.style, p5Cfg->locked_channels, nullptr, qiContextSounds);
+                &mapped.style, p5Cfg->locked_channels, nullptr, qiContextSounds, &(*p5Semantics));
+            p5EffectiveModeLabel = intelligence::arrangementModeName(intelligence::ArrangementMode::ModeA_Faithful);
+            p5GateDecisionLabel = "BASELINE_MODE_A";
         } else {
             p5GateDecision = intelligence::evaluateCandidateAcceptance(
                 mapped.style, mapped.report, *p5Reorch, targetProf, {}, nullptr,
-                p5Cfg->locked_channels, qiContextSounds);
+                p5Cfg->locked_channels, qiContextSounds, &(*p5Semantics));
             if (p5GateDecision->accepted) {
                 styleToWrite = &p5Reorch->style;
                 p5QiReport = p5GateDecision->candidate_report;
+                p5EffectiveModeLabel = intelligence::arrangementModeName(p5Reorch->effective_mode);
+                p5GateDecisionLabel = "ACCEPTED";
             } else {
                 // Fail-closed AI-Rejection Gate: fall back strictly to untouched Mode A!
                 styleToWrite = &mapped.style;
                 p5QiReport = p5GateDecision->baseline_report;
+                p5EffectiveModeLabel = intelligence::arrangementModeName(intelligence::ArrangementMode::ModeA_Faithful);
+                p5GateDecisionLabel = "REJECTED_FALLBACK_TO_MODE_A";
             }
         }
     }
@@ -614,6 +631,16 @@ SingleConvertOutcome convertOneStyle(
 
     std::string report = "Input: " + baseStyleName + "\nTarget: Korg Pa5X Style SMF separated by markers (format 0)\n" +
                          formatReport(mapped.report, mapped.style);
+    if (!p5TargetExportNotice.empty()) {
+        report += "\nNotice: " + p5TargetExportNotice + "\n";
+    }
+    if (p5Cfg != nullptr && p5Cfg->enabled) {
+        report += "\nPhase 5 Intelligence:\n";
+        report += "  requested_mode: " + std::string(intelligence::arrangementModeName(p5Cfg->mode)) + "\n";
+        report += "  effective_mode: " + p5EffectiveModeLabel + "\n";
+        report += "  target_profile: " + p5TargetKey + "\n";
+        report += "  gate_decision:  " + p5GateDecisionLabel + "\n";
+    }
     if (!parsed.warnings.empty() || parsed.xg_sysex.malformed_count > 0 || !parsed.detected_metadata_chunks.empty()) {
         report += "\nImporter diagnostics (Sff1Reader):\n";
         if (parsed.xg_sysex.malformed_count > 0) {
@@ -783,6 +810,72 @@ SingleConvertOutcome convertOneStyle(
             recordTextArtifact("enhancement_actions_json", "enhancement_actions.json", enhJson);
             recordTextArtifact("enhancement_actions_md", "enhancement_actions.md", enhMd);
         }
+
+        // GAP-P6-03/06: When Phase 5 is enabled in --out-bundle mode, persist and hash P5 intelligence artifacts.
+        if (p5Cfg != nullptr && p5Cfg->enabled &&
+            p5Semantics.has_value() && p5ContextSounds.has_value() && p5Reorch.has_value() && p5QiReport.has_value()) {
+            const fs::path p5Sub = *outBundleDir / "p5_intelligence";
+            std::error_code p5ec;
+            fs::create_directories(p5Sub, p5ec);
+            if (p5ec) {
+                outcome.exit_code = 1;
+                outcome.manifest.ok = false;
+                outcome.manifest.error = "cannot create bundle p5_intelligence directory: " + p5ec.message();
+                return outcome;
+            }
+            const std::string semJson = intelligence::formatSemanticAnalysisJson(*p5Semantics);
+            const std::string semMd   = intelligence::formatSemanticAnalysisMd(*p5Semantics);
+            const std::string csmJson = intelligence::formatContextSoundMatchJson(*p5ContextSounds);
+            const std::string csmMd   = intelligence::formatContextSoundMatchMd(*p5ContextSounds);
+            const std::string roJson  = intelligence::formatReorchestrationAuditJson(*p5Reorch);
+            const std::string qiJson  = intelligence::formatQualityIntelligenceJson(*p5QiReport);
+            const std::string qiMd    = intelligence::formatQualityIntelligenceMd(*p5QiReport);
+            if (!writeText(p5Sub / "semantic_analysis.json", semJson) ||
+                !writeText(p5Sub / "semantic_analysis.md", semMd) ||
+                !writeText(p5Sub / "context_sound_match.json", csmJson) ||
+                !writeText(p5Sub / "context_sound_match.md", csmMd) ||
+                !writeText(p5Sub / "reorchestration_audit.json", roJson) ||
+                !writeText(p5Sub / "quality_intelligence.json", qiJson) ||
+                !writeText(p5Sub / "quality_intelligence.md", qiMd)) {
+                outcome.exit_code = 1;
+                outcome.manifest.ok = false;
+                outcome.manifest.error = "cannot write bundle p5_intelligence reports";
+                return outcome;
+            }
+            recordTextArtifact("p5_semantic_json", "p5_intelligence/semantic_analysis.json", semJson);
+            recordTextArtifact("p5_semantic_md", "p5_intelligence/semantic_analysis.md", semMd);
+            recordTextArtifact("p5_context_sound_json", "p5_intelligence/context_sound_match.json", csmJson);
+            recordTextArtifact("p5_context_sound_md", "p5_intelligence/context_sound_match.md", csmMd);
+            recordTextArtifact("p5_reorchestration_json", "p5_intelligence/reorchestration_audit.json", roJson);
+            recordTextArtifact("p5_quality_intelligence_json", "p5_intelligence/quality_intelligence.json", qiJson);
+            recordTextArtifact("p5_quality_intelligence_md", "p5_intelligence/quality_intelligence.md", qiMd);
+            if (p5GateDecision.has_value()) {
+                std::ostringstream gs;
+                gs << "# Phase 5 Candidate Gate Summary\n\n";
+                gs << "- **Requested Mode:** `" << intelligence::arrangementModeName(p5Cfg->mode) << "`\n";
+                gs << "- **Effective Mode:** `" << p5EffectiveModeLabel << "`\n";
+                gs << "- **Target Profile:** `" << p5TargetKey << "`\n";
+                if (!p5TargetExportNotice.empty()) {
+                    gs << "- **Target Export Notice:** `" << p5TargetExportNotice << "`\n";
+                }
+                gs << "- **Gate Decision:** `" << p5GateDecisionLabel << "`\n";
+                gs << "- **Layer 2 Musical Delta:** `" << fmtSigned2(p5GateDecision->musical_delta) << "`\n";
+                gs << "- **Layer 3 Target Delta:** `" << fmtSigned2(p5GateDecision->target_delta) << "`\n";
+                gs << "- **Identity Preservation:** `" << fmtUnsigned2(p5GateDecision->identity_preservation_score) << "`\n";
+                gs << "- **Epistemic Lock:** `hardwareVerified: false` | `l3Status: NOT_TESTED` | `Layer 4: NOT_TESTED`\n";
+                for (const auto& r : p5GateDecision->rejection_reasons) {
+                    gs << "- **Rejection Reason:** " << r << "\n";
+                }
+                const std::string gateMd = gs.str();
+                if (!writeText(p5Sub / "candidate_gate_summary.md", gateMd)) {
+                    outcome.exit_code = 1;
+                    outcome.manifest.ok = false;
+                    outcome.manifest.error = "cannot write bundle candidate_gate_summary.md";
+                    return outcome;
+                }
+                recordTextArtifact("p5_candidate_gate_md", "p5_intelligence/candidate_gate_summary.md", gateMd);
+            }
+        }
     } else {
         if (dumpSoundMapPath.has_value()) {
             recordTextArtifact("soundmap", dumpSoundMapPath->filename().string(), mapped.report.soundmap_dump);
@@ -806,8 +899,26 @@ SingleConvertOutcome convertOneStyle(
     }
 
     outcome.manifest = buildConversionManifest(
-        baseStyleName, inputSize, inputSha, optRecord, mapped.report, mapped.style,
+        baseStyleName, inputSize, inputSha, optRecord, mapped.report, *styleToWrite,
         parsed.warnings, parsed.xg_sysex.malformed_count, artifacts);
+
+    // GAP-P6-03 & GAP-P6-06: Stamp additive Phase 5 provenance into manifest.json when P5 is active
+    // (leaves non-P5 manifests 100% byte-identical to Frozen Q1 / legacy baselines!).
+    if (p5Cfg != nullptr && p5Cfg->enabled) {
+        outcome.manifest.p5_enabled = true;
+        outcome.manifest.p5_requested_mode = intelligence::arrangementModeName(p5Cfg->mode);
+        outcome.manifest.p5_effective_mode = p5EffectiveModeLabel;
+        outcome.manifest.p5_target_platform = p5TargetKey;
+        outcome.manifest.p5_target_export_notice = p5TargetExportNotice;
+        outcome.manifest.p5_gate_decision = p5GateDecisionLabel;
+        for (uint8_t ch : p5Cfg->locked_channels) {
+            const char* tk = soundMapKey(ch);
+            outcome.manifest.p5_locked_tracks.push_back(tk ? std::string(tk) : ("ch" + std::to_string(ch)));
+        }
+        if (!p5TargetExportNotice.empty()) {
+            outcome.manifest.output_format = "TARGET_CAPABILITY_PLAN_ONLY — PA5X_SMF0_FORMAT_EXPORTED";
+        }
+    }
 
     const std::string manifestJson = formatConversionManifestJson(outcome.manifest);
     if (outBundleDir.has_value()) {
@@ -862,7 +973,12 @@ SingleConvertOutcome convertOneStyle(
             std::ostringstream gs;
             gs << "# Phase 5 Candidate Gate Summary\n\n";
             gs << "- **Requested Mode:** `" << intelligence::arrangementModeName(p5Cfg->mode) << "`\n";
-            gs << "- **Gate Decision:** `" << (p5GateDecision->accepted ? "ACCEPTED" : "REJECTED_FALLBACK_TO_MODE_A") << "`\n";
+            gs << "- **Effective Mode:** `" << p5EffectiveModeLabel << "`\n";
+            gs << "- **Target Profile:** `" << p5TargetKey << "`\n";
+            if (!p5TargetExportNotice.empty()) {
+                gs << "- **Target Export Notice:** `" << p5TargetExportNotice << "`\n";
+            }
+            gs << "- **Gate Decision:** `" << p5GateDecisionLabel << "`\n";
             gs << "- **Layer 2 Musical Delta:** `" << fmtSigned2(p5GateDecision->musical_delta) << "`\n";
             gs << "- **Layer 3 Target Delta:** `" << fmtSigned2(p5GateDecision->target_delta) << "`\n";
             gs << "- **Identity Preservation:** `" << fmtUnsigned2(p5GateDecision->identity_preservation_score) << "`\n";
@@ -914,6 +1030,7 @@ int main(int argc, char** argv) {
     bool explicitBakeRubatoOn = false;
     bool strictBatch = false;
     bool flatBatch = false;
+    bool allowOverwrite = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -952,6 +1069,10 @@ int main(int argc, char** argv) {
         }
         if (a == "--flat") {
             flatBatch = true;
+            continue;
+        }
+        if (a == "--allow-overwrite") {
+            allowOverwrite = true;
             continue;
         }
         if (a == "--bake-rubato") {
@@ -1019,7 +1140,7 @@ int main(int argc, char** argv) {
         } else if (a == "--p5-target") {
             if (!intelligence::parseTargetPlatformId(v).has_value()) {
                 std::cerr << "invalid flags: unsupported --p5-target '" << v
-                          << "' (supported: pa5x, genos2, korg_pa_series/pa4x, ketron_event, roland)\n";
+                          << "' (supported: pa5x, genos2, korg_pa/korg_pa_series/pa4x, ketron_event, roland)\n";
                 return 1;
             }
             p5TargetArg = v;
@@ -1150,10 +1271,6 @@ int main(int argc, char** argv) {
     }
     const bool isBatchMode = !batchDir.empty() || !outDir.empty();
     if (isBatchMode) {
-        if (anyP5Flag) {
-            std::cerr << "invalid flags: --p5-* flags cannot be combined with --batch-dir\n";
-            return 1;
-        }
         if (batchDir.empty() || outDir.empty()) {
             std::cerr << "invalid flags: --batch-dir and --out-dir must both be specified\n";
             return 1;
@@ -1177,10 +1294,6 @@ int main(int argc, char** argv) {
         }
         if (hasValidationBundle && !outBundleDir.empty()) {
             std::cerr << "invalid flags: --validation-bundle cannot be combined with --out-bundle\n";
-            return 1;
-        }
-        if (hasValidationBundle && anyP5Flag) {
-            std::cerr << "invalid flags: --p5-* flags cannot be combined with --validation-bundle\n";
             return 1;
         }
         if (input.empty()) return usage();
@@ -1457,13 +1570,133 @@ int main(int argc, char** argv) {
             }
 
             // Top-level 10-step summary tying all artifacts together.
-            if (!writeText(vRoot / "VALIDATION_SUMMARY.md",
-                           formatValidationSummaryMd(
-                               baseStyleName, resB.manifest, mqB, enhanceRecommended,
-                               mqC.has_value() ? &(*mqC) : nullptr,
-                               deltaBC.has_value() ? &(*deltaBC) : nullptr,
-                               enhC.has_value() ? &(*enhC) : nullptr,
-                               acceptance, resB.written_mid_sha256, shaC))) {
+            std::string valSummaryMd = formatValidationSummaryMd(
+                baseStyleName, resB.manifest, mqB, enhanceRecommended,
+                mqC.has_value() ? &(*mqC) : nullptr,
+                deltaBC.has_value() ? &(*deltaBC) : nullptr,
+                enhC.has_value() ? &(*enhC) : nullptr,
+                acceptance, resB.written_mid_sha256, shaC);
+
+            // GAP-P6-05: Support --p5-mode / --p5-target / --p5-intelligence-report cleanly in --validation-bundle!
+            if (p5Config.enabled) {
+                const auto& targetProf = intelligence::targetCapabilityProfile(p5Config.target);
+                intelligence::SemanticAnalyzeOptions semOpt{};
+                semOpt.target_platform = p5Config.target;
+                const auto p5Sem = intelligence::analyzeMusicalSemantics(
+                    resB.source_uasf, &resB.korg_style, &resB.map_report, semOpt);
+
+                intelligence::ContextSoundMatchOptions csmOpt{};
+                csmOpt.target_platform = p5Config.target;
+                csmOpt.enabled = false;
+                const auto p5Csm = intelligence::matchSoundsInContext(
+                    p5Sem, targetProf, opt.sounds, opt.target_sound_catalog, csmOpt);
+
+                intelligence::ReorchestrateOptions roOpt{};
+                roOpt.mode = p5Config.mode;
+                roOpt.target_platform = p5Config.target;
+                roOpt.locked_channels = p5Config.locked_channels;
+                roOpt.context_sounds = &p5Csm;
+                const auto p5Re = intelligence::reorchestrateForTarget(
+                    resB.korg_style, resB.map_report, p5Sem, targetProf, roOpt);
+
+                std::optional<intelligence::CandidateGateDecision> p5Gate;
+                intelligence::QualityIntelligenceReport p5Qi;
+                const Style* p5FinalStyle = &resB.korg_style;
+                std::string p5GateStr = "BASELINE_MODE_A";
+                std::string p5EffMode = intelligence::arrangementModeName(intelligence::ArrangementMode::ModeA_Faithful);
+                if (p5Config.mode == intelligence::ArrangementMode::ModeA_Faithful) {
+                    p5Qi = intelligence::evaluateQualityIntelligence(
+                        resB.korg_style, resB.map_report, targetProf,
+                        intelligence::ArrangementMode::ModeA_Faithful,
+                        &resB.korg_style, p5Config.locked_channels, nullptr, nullptr, &p5Sem);
+                } else {
+                    p5Gate = intelligence::evaluateCandidateAcceptance(
+                        resB.korg_style, resB.map_report, p5Re, targetProf, {}, nullptr,
+                        p5Config.locked_channels, nullptr, &p5Sem);
+                    if (p5Gate->accepted) {
+                        p5FinalStyle = &p5Re.style;
+                        p5Qi = p5Gate->candidate_report;
+                        p5GateStr = "ACCEPTED";
+                        p5EffMode = intelligence::arrangementModeName(p5Re.effective_mode);
+                    } else {
+                        p5FinalStyle = &resB.korg_style;
+                        p5Qi = p5Gate->baseline_report;
+                        p5GateStr = "REJECTED_FALLBACK_TO_MODE_A";
+                        p5EffMode = intelligence::arrangementModeName(intelligence::ArrangementMode::ModeA_Faithful);
+                    }
+                }
+
+                const std::string nonPa5xNotice =
+                    (p5Config.target != intelligence::TargetPlatformId::KorgPa5X)
+                        ? ("TARGET_CAPABILITY_PLAN_ONLY — PA5X_SMF0_FORMAT_EXPORTED: Capability profile evaluated for " +
+                           targetProf.display_name + "; exported SMF0 remains Korg Pa5X marker format.")
+                        : "";
+
+                auto writeP5BundleDir = [&](const fs::path& dst) -> bool {
+                    std::error_code pec;
+                    if (fs::exists(dst, pec) && !fs::is_directory(dst, pec)) return false;
+                    fs::create_directories(dst, pec);
+                    if (pec) return false;
+                    if (!writeText(dst / "semantic_analysis.json", intelligence::formatSemanticAnalysisJson(p5Sem)) ||
+                        !writeText(dst / "semantic_analysis.md", intelligence::formatSemanticAnalysisMd(p5Sem)) ||
+                        !writeText(dst / "context_sound_match.json", intelligence::formatContextSoundMatchJson(p5Csm)) ||
+                        !writeText(dst / "context_sound_match.md", intelligence::formatContextSoundMatchMd(p5Csm)) ||
+                        !writeText(dst / "reorchestration_audit.json", intelligence::formatReorchestrationAuditJson(p5Re)) ||
+                        !writeText(dst / "quality_intelligence.json", intelligence::formatQualityIntelligenceJson(p5Qi)) ||
+                        !writeText(dst / "quality_intelligence.md", intelligence::formatQualityIntelligenceMd(p5Qi))) {
+                        return false;
+                    }
+                    if (p5Gate.has_value()) {
+                        std::ostringstream gs;
+                        gs << "# Phase 5 Candidate Gate Summary\n\n";
+                        gs << "- **Requested Mode:** `" << intelligence::arrangementModeName(p5Config.mode) << "`\n";
+                        gs << "- **Effective Mode:** `" << p5EffMode << "`\n";
+                        gs << "- **Target Profile:** `" << targetProf.key << "`\n";
+                        if (!nonPa5xNotice.empty()) gs << "- **Target Export Notice:** `" << nonPa5xNotice << "`\n";
+                        gs << "- **Gate Decision:** `" << p5GateStr << "`\n";
+                        gs << "- **Layer 2 Musical Delta:** `" << fmtSigned2(p5Gate->musical_delta) << "`\n";
+                        gs << "- **Layer 3 Target Delta:** `" << fmtSigned2(p5Gate->target_delta) << "`\n";
+                        gs << "- **Identity Preservation:** `" << fmtUnsigned2(p5Gate->identity_preservation_score) << "`\n";
+                        gs << "- **Epistemic Lock:** `hardwareVerified: false` | `l3Status: NOT_TESTED` | `Layer 4: NOT_TESTED`\n";
+                        for (const auto& r : p5Gate->rejection_reasons) gs << "- **Rejection Reason:** " << r << "\n";
+                        if (!writeText(dst / "candidate_gate_summary.md", gs.str())) return false;
+                    }
+                    return true;
+                };
+
+                if (!writeP5BundleDir(vRoot / "p5_intelligence")) return 1;
+                if (p5Config.report_dir.has_value() && !writeP5BundleDir(*p5Config.report_dir)) return 1;
+
+                if (p5Config.mode != intelligence::ArrangementMode::ModeA_Faithful) {
+                    const auto wP5 = write(*p5FinalStyle);
+                    if (!wP5.ok) return 2;
+                    const auto pP5 = parse(wP5.bytes);
+                    if (!pP5.ok || !validate(pP5.style).empty()) return 2;
+                    const fs::path p5CandDir = vRoot / "candidate_c_p5";
+                    fs::create_directories(p5CandDir, vec);
+                    if (vec || !writeBytes(p5CandDir / "converted.mid", wP5.bytes)) return 1;
+                    const std::string p5MidSha = manifest_detail::sha256Hex(wP5.bytes.data(), wP5.bytes.size());
+                    valSummaryMd += "\n## Phase 5 Musical Intelligence Candidate\n\n";
+                    valSummaryMd += "- **Requested Mode:** `" + std::string(intelligence::arrangementModeName(p5Config.mode)) + "`\n";
+                    valSummaryMd += "- **Effective Mode:** `" + p5EffMode + "` (`" + p5GateStr + "`)\n";
+                    valSummaryMd += "- **Target Profile:** `" + targetProf.key + "`\n";
+                    if (!nonPa5xNotice.empty()) {
+                        valSummaryMd += "- **Target Export Notice:** `" + nonPa5xNotice + "`\n";
+                    }
+                    valSummaryMd += "- **Phase 5 Candidate SMF SHA-256:** `" + p5MidSha + "` (`candidate_c_p5/converted.mid`)\n";
+                    valSummaryMd += "- **Phase 5 Intelligence Reports:** `p5_intelligence/`\n";
+                } else {
+                    valSummaryMd += "\n## Phase 5 Musical Intelligence Audit\n\n";
+                    valSummaryMd += "- **Mode:** `ModeA_Faithful` (`BASELINE_MODE_A`)\n";
+                    valSummaryMd += "- **Target Profile:** `" + targetProf.key + "`\n";
+                    if (!nonPa5xNotice.empty()) {
+                        valSummaryMd += "- **Target Export Notice:** `" + nonPa5xNotice + "`\n";
+                    }
+                    valSummaryMd += "- **Phase 5 Intelligence Reports:** `p5_intelligence/`\n";
+                }
+            }
+
+            if (!writeText(vRoot / "VALIDATION_SUMMARY.md", valSummaryMd)) {
                 return 1;
             }
 
@@ -1518,6 +1751,31 @@ int main(int argc, char** argv) {
         std::cerr << "batch output path exists and is not a directory: " << outDir << "\n";
         return 1;
     }
+    // Safe overwrite & source-protection guard (P6-M4):
+    // Refuse if outRoot equals or is inside inRoot, OR if outRoot already contains prior batch outputs
+    // unless --allow-overwrite is explicitly passed!
+    {
+        std::error_code cec;
+        const fs::path absIn = fs::weakly_canonical(inRoot, cec);
+        const fs::path absOut = fs::weakly_canonical(outRoot, cec);
+        if (!cec) {
+            const fs::path relCheck = fs::relative(absOut, absIn, cec);
+            const bool outInsideIn = !cec && (absOut == absIn || (!relCheck.empty() && relCheck.generic_string().rfind("..", 0) != 0));
+            if (outInsideIn) {
+                std::cerr << "refused: batch --out-dir must not equal or be inside --batch-dir (source protection)\n";
+                return 1;
+            }
+        }
+        if (!allowOverwrite && fs::exists(outRoot, ec)) {
+            if (fs::exists(outRoot / "batch_summary.json", ec) ||
+                fs::exists(outRoot / "batch_manifest.json", ec) ||
+                fs::exists(outRoot / "BATCH_SUMMARY.md", ec)) {
+                std::cerr << "refused: batch output directory already contains prior conversion output ("
+                          << outRoot.string() << "); choose a new directory or pass --allow-overwrite\n";
+                return 1;
+            }
+        }
+    }
     fs::create_directories(outRoot, ec);
     if (ec) {
         std::cerr << "cannot create batch output directory " << outDir << ": " << ec.message() << "\n";
@@ -1525,14 +1783,26 @@ int main(int argc, char** argv) {
     }
 
     std::vector<std::pair<std::string, fs::path>> discovered;
+    std::vector<BatchUnsupportedFile> unsupportedFound;
     auto collectEntry = [&](const fs::directory_entry& de) {
         std::error_code eec;
         if (de.is_symlink(eec)) return;
         if (!de.is_regular_file(eec)) return;
-        if (!isYamahaStyleExtension(de.path())) return;
         const fs::path rel = fs::relative(de.path(), inRoot, eec);
         if (eec) return;
-        discovered.emplace_back(rel.generic_string(), de.path());
+        if (isYamahaStyleExtension(de.path())) {
+            discovered.emplace_back(rel.generic_string(), de.path());
+        } else {
+            const std::string fname = de.path().filename().string();
+            // Skip dotfiles like .DS_Store from noise; record explicit unsupported user files!
+            if (!fname.empty() && fname[0] != '.') {
+                BatchUnsupportedFile uf{};
+                uf.input_relative_path = rel.generic_string();
+                uf.extension = toLowerAscii(de.path().extension().string());
+                uf.reason = "Unsupported file format for Yamaha style batch conversion (expected .sty/.prs/.sst/.bcs/.pcs/.fps)";
+                unsupportedFound.push_back(std::move(uf));
+            }
+        }
     };
     if (flatBatch) {
         for (const auto& de : fs::directory_iterator(inRoot, ec)) collectEntry(de);
@@ -1547,6 +1817,8 @@ int main(int argc, char** argv) {
     }
     std::sort(discovered.begin(), discovered.end(),
               [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::sort(unsupportedFound.begin(), unsupportedFound.end(),
+              [](const auto& a, const auto& b) { return a.input_relative_path < b.input_relative_path; });
     if (discovered.empty()) {
         std::cerr << "no Yamaha style files (.sty/.prs/.sst/.bcs/.pcs/.fps) found in " << batchDir << "\n";
         return 1;
@@ -1555,6 +1827,20 @@ int main(int argc, char** argv) {
     BatchManifest batch{};
     batch.options = optRecord;
     batch.total_files = static_cast<uint32_t>(discovered.size());
+    batch.skipped_unsupported_count = static_cast<uint32_t>(unsupportedFound.size());
+    batch.unsupported_files = std::move(unsupportedFound);
+    if (p5Config.enabled) {
+        const auto& targetProf = intelligence::targetCapabilityProfile(p5Config.target);
+        batch.p5_enabled = true;
+        batch.p5_requested_mode = intelligence::arrangementModeName(p5Config.mode);
+        batch.p5_target_platform = targetProf.key;
+        if (p5Config.target != intelligence::TargetPlatformId::KorgPa5X) {
+            batch.output_format = "TARGET_CAPABILITY_PLAN_ONLY — PA5X_SMF0_FORMAT_EXPORTED";
+            batch.p5_target_export_notice =
+                "TARGET_CAPABILITY_PLAN_ONLY — PA5X_SMF0_FORMAT_EXPORTED: Capability profile evaluated for " +
+                targetProf.display_name + "; exported SMF0 remains Korg Pa5X marker format.";
+        }
+    }
 
     std::set<std::string> usedStems;
     for (const auto& [relStr, fullPath] : discovered) {
@@ -1574,6 +1860,22 @@ int main(int argc, char** argv) {
         }
 
         const fs::path itemDir = outRoot / uniqueStem;
+        if (!allowOverwrite && fs::exists(itemDir, ec)) {
+            BatchItemSummary item{};
+            item.input_relative_path = relStr;
+            item.output_subdir = uniqueStem;
+            item.ok = false;
+            item.error = "refused to overwrite existing output directory (pass --allow-overwrite to replace)";
+            ++batch.failed;
+            batch.items.push_back(std::move(item));
+            continue;
+        }
+
+        Phase5CliConfig itemP5 = p5Config;
+        if (itemP5.enabled && itemP5.report_dir.has_value()) {
+            itemP5.report_dir = *p5Config.report_dir / uniqueStem;
+        }
+
         const auto res = convertOneStyle(
             fullPath, opt, optRecord,
             std::nullopt,
@@ -1581,7 +1883,8 @@ int main(int argc, char** argv) {
             std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
             true,
             enhanceRecommended,
-            false);
+            false,
+            itemP5.enabled ? &itemP5 : nullptr);
 
         BatchItemSummary item{};
         item.input_relative_path = relStr;
@@ -1592,6 +1895,13 @@ int main(int argc, char** argv) {
         item.error = res.manifest.error;
         item.elements_exported = res.manifest.elements_exported;
         item.warning_count = static_cast<uint32_t>(res.manifest.warnings.size() + res.manifest.reader_warnings.size());
+        if (itemP5.enabled) {
+            item.p5_requested_mode = res.manifest.p5_requested_mode.empty()
+                                         ? std::string(intelligence::arrangementModeName(itemP5.mode))
+                                         : res.manifest.p5_requested_mode;
+            item.p5_effective_mode = res.manifest.p5_effective_mode;
+            item.p5_gate_decision = res.manifest.p5_gate_decision;
+        }
 
         for (const auto& tr : res.manifest.track_resolutions) {
             if (tr.status == "USER_OVERRIDE" || tr.status == "EXACT" || tr.status == "APPROX") {
@@ -1619,14 +1929,17 @@ int main(int argc, char** argv) {
         batch.items.push_back(std::move(item));
     }
 
-    if (!writeText(outRoot / "batch_manifest.json", formatBatchManifestJson(batch))) return 1;
+    // Legacy batch_manifest.json keeps strict non-P5 backward compatibility; batch_summary.json always includes unsupportedFiles.
+    if (!writeText(outRoot / "batch_manifest.json", formatBatchManifestJson(batch, batch.p5_enabled))) return 1;
+    if (!writeText(outRoot / "batch_summary.json", formatBatchManifestJson(batch, true))) return 1;
     if (!writeText(outRoot / "BATCH_SUMMARY.md", formatBatchSummaryMd(batch))) return 1;
 
     std::cout << "Batch conversion complete: " << batch.succeeded << "/" << batch.total_files
               << " succeeded, " << batch.failed << " failed, "
+              << batch.skipped_unsupported_count << " skipped unsupported, "
               << batch.total_unresolved_tracks << " unresolved/unsupported tracks\n"
               << "Summary: " << (outRoot / "BATCH_SUMMARY.md").string() << "\n"
-              << "Manifest: " << (outRoot / "batch_manifest.json").string() << "\n";
+              << "Manifest: " << (outRoot / "batch_summary.json").string() << "\n";
 
     if (batch.failed > 0) return 2;
     if (strictBatch && batch.total_unresolved_tracks > 0) return 2;

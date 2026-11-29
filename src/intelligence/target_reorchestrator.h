@@ -564,45 +564,125 @@ inline double computeIdentitySimilarity(
     return clamp01(0.45 * pc_sim + 0.40 * grid_sim + 0.15 * ch_sim);
 }
 
+inline bool isTimpaniOrMalletChannel(uint8_t ch, const exporters::korg::Report* report) {
+    if (!report) return false;
+    for (const auto& row : report->tracks) {
+        if (row.korg_ch != ch) continue;
+        const std::string low = context_sound_detail::toLowerAscii(row.name + " " + row.family);
+        if (low.find("timpani") != std::string::npos || low.find("mallet") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// BUG-P6-02: Unified keyboard/piano/arpeggio deconflict eligibility (strictly exempts Timpani/Mallet).
+inline bool isBassDeconflictKeyboardChannel(
+    uint8_t ch,
+    const exporters::korg::Report* report,
+    const SemanticArrangementAnalysis* semantics) {
+    if (ch < exporters::korg::kAcc1Ch || ch > 15u) return false;
+    if (isTimpaniOrMalletChannel(ch, report)) return false;
+
+    bool role_known = false;
+    if (semantics) {
+        for (const auto& trd : semantics->track_roles) {
+            if (trd.target_channel != ch) continue;
+            if (trd.role == MusicalRole::PianoAccompaniment ||
+                trd.role == MusicalRole::ChordComping ||
+                trd.role == MusicalRole::HarmonicAccompaniment ||
+                trd.role == MusicalRole::Arpeggio) {
+                return true;
+            }
+            if (trd.role != MusicalRole::UnknownAbstain) {
+                role_known = true;
+            }
+        }
+    }
+    // Fall back to report.tracks keyboard/piano family when semantic role abstains or semantics is absent.
+    if (!role_known && report) {
+        for (const auto& row : report->tracks) {
+            if (row.korg_ch != ch) continue;
+            const std::string low = context_sound_detail::toLowerAscii(row.name + " " + row.family);
+            if (low.find("piano") != std::string::npos || low.find("pno") != std::string::npos ||
+                low.find("ep") != std::string::npos || low.find("organ") != std::string::npos ||
+                low.find("keys") != std::string::npos || low.find("keyboard") != std::string::npos ||
+                low.find("clav") != std::string::npos || low.find("harpsichord") != std::string::npos) {
+                return true;
+            }
+            if (row.pc >= 0 && row.pc <= 7) return true; // GM Piano family (0..7)
+        }
+    }
+    return false;
+}
+
+// BUG-P6-07: Fallback Guitar detector for Domain 4 MegaVoice velocity taming when semantic role abstains.
+inline bool isGuitarFallbackChannel(uint8_t ch, const exporters::korg::Report* report) {
+    if (!report || ch < exporters::korg::kAcc1Ch || ch > 15u) return false;
+    for (const auto& adv : report->track_edit_advice) {
+        if (adv.korg_ch == ch && adv.pa5x_ntt_type == "Guitar Mode") {
+            return true;
+        }
+    }
+    for (const auto& row : report->tracks) {
+        if (row.korg_ch != ch) continue;
+        const std::string low = context_sound_detail::toLowerAscii(row.name + " " + row.family);
+        if (low.find("guitar") != std::string::npos || low.find("gtr") != std::string::npos ||
+            row.megavoice || (row.pc >= 24 && row.pc <= 31)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// BUG-P6-06: Measures maximum matched-note onset timing shift (ticks) between reference & candidate styles.
+// Octave-folding or pitch-class remapping at an identical onset tick has 0 timing shift!
+inline double computeMaxGrooveDeltaTicks(
+    const exporters::korg::Style& ref,
+    const exporters::korg::Style& cand) {
+    std::map<std::string, const exporters::korg::Element*> ref_map;
+    for (const auto& el : ref.elements) ref_map[el.marker] = &el;
+    const uint32_t ppqn = std::max<uint32_t>(1u, ref.ppqn ? ref.ppqn : 384u);
+    const uint32_t match_window = std::max<uint32_t>(1u, ppqn / 4u);
+
+    uint32_t max_shift = 0u;
+    for (const auto& cel : cand.elements) {
+        const auto it = ref_map.find(cel.marker);
+        if (it == ref_map.end()) continue;
+        const auto& rel = *it->second;
+        for (uint8_t ch = 0u; ch < 16u; ++ch) {
+            const auto rnotes = extractNotes(rel, ch);
+            const auto cnotes = extractNotes(cel, ch);
+            if (rnotes.empty() || cnotes.empty()) continue;
+            std::set<uint32_t> ref_onsets;
+            for (const auto& rn : rnotes) ref_onsets.insert(rn.on_tick);
+            for (const auto& cn : cnotes) {
+                // Exact onset tick already existed on this channel (e.g. octave-folded pitch) -> 0 shift!
+                if (ref_onsets.count(cn.on_tick) != 0u) continue;
+                uint32_t best = UINT32_MAX;
+                for (uint32_t rt : ref_onsets) {
+                    const uint32_t diff = (cn.on_tick >= rt) ? (cn.on_tick - rt) : (rt - cn.on_tick);
+                    if (diff < best) best = diff;
+                }
+                if (best != UINT32_MAX && best <= match_window && best > max_shift) {
+                    max_shift = best;
+                }
+            }
+        }
+    }
+    return static_cast<double>(max_shift);
+}
+
 inline uint32_t countBassPianoLowCollisionsInStyle(
     const exporters::korg::Style& style,
     const exporters::korg::Report* report,
     const SemanticArrangementAnalysis* semantics) {
-    // Identify piano/chord-comping channels (explicitly EXEMPTING Bass, Drum/Perc, and Timpani per DEF-P4-009!)
+    // Identify piano/chord-comping/arpeggio channels (explicitly EXEMPTING Bass, Drum/Perc, and Timpani per DEF-P4-009!)
     std::set<uint8_t> piano_like_chs;
     for (uint8_t ch = exporters::korg::kAcc1Ch; ch <= 15u; ++ch) {
-        bool is_timpani = false;
-        if (report) {
-            for (const auto& row : report->tracks) {
-                if (row.korg_ch != ch) continue;
-                const std::string low = context_sound_detail::toLowerAscii(row.name + " " + row.family);
-                if (low.find("timpani") != std::string::npos || low.find("mallet") != std::string::npos) {
-                    is_timpani = true;
-                }
-            }
+        if (isBassDeconflictKeyboardChannel(ch, report, semantics)) {
+            piano_like_chs.insert(ch);
         }
-        if (is_timpani) continue;
-        bool is_piano_or_comp = false;
-        if (semantics) {
-            for (const auto& trd : semantics->track_roles) {
-                if (trd.target_channel != ch) continue;
-                if (trd.role == MusicalRole::PianoAccompaniment ||
-                    trd.role == MusicalRole::ChordComping ||
-                    trd.role == MusicalRole::HarmonicAccompaniment) {
-                    is_piano_or_comp = true;
-                }
-            }
-        } else if (report) {
-            for (const auto& row : report->tracks) {
-                if (row.korg_ch != ch) continue;
-                const std::string low = context_sound_detail::toLowerAscii(row.name + " " + row.family);
-                if (low.find("piano") != std::string::npos || low.find("ep") != std::string::npos ||
-                    low.find("organ") != std::string::npos) {
-                    is_piano_or_comp = true;
-                }
-            }
-        }
-        if (is_piano_or_comp) piano_like_chs.insert(ch);
     }
 
     uint32_t collisions = 0;
@@ -915,16 +995,24 @@ inline ReorchestrateResult reorchestrateForTarget(
 
     // ── Domain 1: Verified Phase 2/4 Mode B Base Rules (bounded & idempotent) ──
     if (opt.enable_mode_b_base_rules && opt.mode_b_options.anyEnabled()) {
-        const auto enh = exporters::korg::quality::enhanceStyle(
-            candidate, opt.mode_b_options, &faithful_report, semantics.canonical_view.source_uasf);
-        if (enh.ok && !enh.actions.empty()) {
-            candidate = enh.style;
-            restoreLockedChannels(faithful_style, candidate, opt.locked_channels);
-            for (const auto& a : enh.actions) {
-                if (opt.locked_channels.count(a.korg_ch) != 0u) continue;
-                pushAction("mode_b_" + a.rule_id, "mode_b_base_" + a.rule_id, a.section, a.korg_ch,
-                           a.before_summary, a.after_summary, a.musical_reason,
-                           DecisionOrigin::RuleBased, 0.95);
+        // BUG-P6-06: Wire enable_drum_perc_adaptation so disabling it suppresses drum/fill dynamic rules.
+        exporters::korg::quality::EnhanceOptions mode_b_opt = opt.mode_b_options;
+        if (!opt.enable_drum_perc_adaptation) {
+            mode_b_opt.enhance_drum_ghost_dynamics = false;
+            mode_b_opt.enhance_fill_crescendo = false;
+        }
+        if (mode_b_opt.anyEnabled()) {
+            const auto enh = exporters::korg::quality::enhanceStyle(
+                candidate, mode_b_opt, &faithful_report, semantics.canonical_view.source_uasf);
+            if (enh.ok && !enh.actions.empty()) {
+                candidate = enh.style;
+                restoreLockedChannels(faithful_style, candidate, opt.locked_channels);
+                for (const auto& a : enh.actions) {
+                    if (opt.locked_channels.count(a.korg_ch) != 0u) continue;
+                    pushAction("mode_b_" + a.rule_id, "mode_b_base_" + a.rule_id, a.section, a.korg_ch,
+                               a.before_summary, a.after_summary, a.musical_reason,
+                               DecisionOrigin::RuleBased, 0.95);
+                }
             }
         }
     }
@@ -966,9 +1054,7 @@ inline ReorchestrateResult reorchestrateForTarget(
             for (uint8_t ch = exporters::korg::kAcc1Ch; ch <= 15u; ++ch) {
                 if (opt.locked_channels.count(ch) != 0u) continue;
                 if (isTimpaniChannel(ch)) continue; // DEF-P4-009 exemption
-                const MusicalRole r = role_by_ch.count(ch) ? role_by_ch[ch] : MusicalRole::UnknownAbstain;
-                if (r != MusicalRole::PianoAccompaniment && r != MusicalRole::ChordComping &&
-                    r != MusicalRole::HarmonicAccompaniment) {
+                if (!isBassDeconflictKeyboardChannel(ch, &faithful_report, &semantics)) {
                     continue;
                 }
                 auto notes = extractNotes(el, ch);
@@ -1077,7 +1163,13 @@ inline ReorchestrateResult reorchestrateForTarget(
             for (uint8_t ch = exporters::korg::kAcc1Ch; ch <= 15u; ++ch) {
                 if (opt.locked_channels.count(ch) != 0u) continue;
                 const MusicalRole r = role_by_ch.count(ch) ? role_by_ch[ch] : MusicalRole::UnknownAbstain;
-                if (r != MusicalRole::GuitarStrumming && r != MusicalRole::Arpeggio) continue;
+                const bool role_is_guitar = (r == MusicalRole::GuitarStrumming || r == MusicalRole::Arpeggio);
+                const bool fallback_is_guitar =
+                    !role_is_guitar &&
+                    (r == MusicalRole::UnknownAbstain || r == MusicalRole::ChordComping ||
+                     r == MusicalRole::HarmonicAccompaniment || r == MusicalRole::MixedRole) &&
+                    isGuitarFallbackChannel(ch, &faithful_report);
+                if (!role_is_guitar && !fallback_is_guitar) continue;
                 auto notes = extractNotes(el, ch);
                 uint32_t shaped = 0;
                 for (auto& n : notes) {
@@ -1093,6 +1185,31 @@ inline ReorchestrateResult reorchestrateForTarget(
                                std::to_string(shaped) + " MegaVoice top-zone velocity hits >= 122",
                                "tamed to <= 114 for non-MegaVoice target",
                                "Adapted Yamaha MegaVoice top-zone velocities for " + target_profile.display_name + ".");
+                }
+            }
+        }
+    }
+
+    // ── Domain 4b: Drum / Percussion Target Velocity Headroom Adaptation (BUG-P6-06) ──
+    if (opt.enable_drum_perc_adaptation && !target_profile.articulation.supports_megavoice_native) {
+        const std::array<uint8_t, 2> drum_chs = {exporters::korg::kDrumCh, exporters::korg::kPercCh};
+        for (auto& el : candidate.elements) {
+            for (uint8_t ch : drum_chs) {
+                if (opt.locked_channels.count(ch) != 0u) continue;
+                auto notes = extractNotes(el, ch);
+                uint32_t tamed = 0u;
+                for (auto& n : notes) {
+                    if (n.vel == 127u) {
+                        n.vel = 122u;
+                        ++tamed;
+                    }
+                }
+                if (tamed > 0u) {
+                    deoverlapAndReplaceNotes(el, ch, std::move(notes), false);
+                    pushAction("drum_perc_ceiling_tame", "drum_perc_adaptation", el.marker, ch,
+                               std::to_string(tamed) + " drum/perc vel=127 ceiling hit(s)",
+                               "tamed to vel=122 for target kit headroom",
+                               "Prevented hard vel=127 drum/percussion clipping on " + target_profile.display_name + ".");
                 }
             }
         }
@@ -1301,6 +1418,7 @@ inline ReorchestrateResult reorchestrateForTarget(
     const auto base_audit = auditStyleNttConformance(faithful_style, target_profile, &faithful_style);
     const auto cand_audit = auditStyleNttConformance(candidate, target_profile, &faithful_style);
     const double id_sim = computeIdentitySimilarity(faithful_style, candidate);
+    const double max_groove_delta = computeMaxGrooveDeltaTicks(faithful_style, candidate);
 
     std::vector<std::string> hard_errs = cand_audit.hard_violations;
     if (!locked_ok) {
@@ -1324,6 +1442,11 @@ inline ReorchestrateResult reorchestrateForTarget(
                             fmtFinite(std::min(id_sim, min_ai_track_identity), 3) +
                             " below guard floor " + fmtFinite(opt.min_identity_similarity, 3));
     }
+    // BUG-P6-06: Enforce max_groove_shift_ticks fail-closed microtiming guard.
+    if (opt.max_groove_shift_ticks >= 0.0 && max_groove_delta > opt.max_groove_shift_ticks) {
+        hard_errs.push_back("groove microtiming shift " + fmtFinite(max_groove_delta, 2) +
+                            " ticks exceeds max_groove_shift_ticks " + fmtFinite(opt.max_groove_shift_ticks, 2));
+    }
 
     if (!hard_errs.empty()) {
         const std::string reason = "Hard deterministic validation rejected candidate: " + hard_errs.front();
@@ -1334,6 +1457,7 @@ inline ReorchestrateResult reorchestrateForTarget(
     res.style = std::move(candidate);
     res.ntt_audit = cand_audit;
     res.identity_similarity = id_sim;
+    res.max_groove_delta_ticks = max_groove_delta;
     res.bass_piano_collisions_after =
         countBassPianoLowCollisionsInStyle(res.style, &faithful_report, &semantics);
     res.locked_tracks_bit_exact = true;

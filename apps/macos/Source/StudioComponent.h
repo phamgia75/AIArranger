@@ -21,6 +21,7 @@
 #include "jobs/report_export.h"
 #include "ui/studio/studio_models.h"
 #include "ui/studio/studio_tools.h"
+#include "ui/studio/style_converter_controller.h"
 #include "ui/studio/style_studio_model.h"
 #include <optional>
 
@@ -78,10 +79,10 @@ public:
     void runValidator(Validator v);               // asynchronous; busy() until it lands
     void attachL3Record(const juce::File& record);
     juce::String validatorUnavailable(Validator v) const;   // "" when it can run now
-    bool busy() const {   // a finished export job counts until it has landed on its page (message thread); also the Library Manager and
-                          // all Sounds & Resources work (its own busy() is the one list)
+    bool busy() const {   // a finished export job counts until it has landed on its page (message thread); also the Library Manager,
+                          // Style Converter worker and all Sounds & Resources work (its own busy() is the one list)
         return jobs_ > 0 || !queue_->idle() || std::any_of(jobHomes_.begin(), jobHomes_.end(), [](const auto& h) { return !h.second.landed; }) ||
-               manager_.busy() || manager_.computing() || kitSheet_.busy() || res_.busy() || (otherBusy_ && otherBusy_());
+               converter_.isRunning() || manager_.busy() || manager_.computing() || kitSheet_.busy() || res_.busy() || (otherBusy_ && otherBusy_());
     }
 
     // Phase 2, also driven by the UI smoke test. Every write is a NEW local folder or file; jobs are asynchronous.
@@ -140,6 +141,22 @@ public:
     // Style as it was when the job was made. `landed` runs on the message thread once the job has finished (any outcome).
     // false: not started (the status says why).
     bool saveStyleUasf(const juce::File& uasf, std::function<void()> landed = {});
+    // Phase 6 P6-M4: Asynchronous Style Converter (single-file & safe offline batch, Mode A default / B / C,
+    // full Phase 3-5 Musical Intelligence off the message thread — never blocks UI, never touches audio thread).
+    void setConverterSource(const juce::File& fileOrFolder);
+    void setConverterOutputDir(const juce::File& dir);
+    void setConverterMode(intelligence::ArrangementMode mode);
+    void setConverterTarget(intelligence::TargetPlatformId target);
+    void setConverterLockedTracks(const juce::String& csv);
+    void setConverterAllowOverwrite(bool allow);
+    bool startStyleConversion(bool batchMode);
+    void cancelStyleConversion();
+    void setConverterReportTab(int tabIndex);
+    ui::studio::StyleConvertSnapshot converterSnapshot() const { return converter_.snapshot(); }
+    juce::String converterStatusText() const { return convStatus_.getText(); }
+    juce::String converterReportText() const { return convReport_.getText(); }
+    juce::String converterSourceLabelText() const { return convSourceInfo_.getText(); }
+
     const ui::studio::StyleStudioModel& styleModel() const { return style_; }
     juce::String styleStatus() const { return styleStatus_.getText(); }
     juce::String kmpText() const { return kmpReport_.getText(); }
@@ -289,6 +306,20 @@ private:
     juce::Label styleStatus_;
     juce::TextButton *applyBtn_ = nullptr, *undoBtn_ = nullptr, *redoBtn_ = nullptr, *importSmfBtn_ = nullptr, *exportSmfBtn_ = nullptr,
                      *saveUasfBtn_ = nullptr;
+    // Style Studio › Style Converter (Phase 6 P6-M4 async single & batch converter)
+    FlowPage converterPage_;
+    juce::Label convBanner_, convSourceInfo_, convOutputInfo_, convStatus_;
+    juce::ComboBox convTarget_, convMode_, convReportTab_;
+    juce::TextEditor convLockTracks_;
+    juce::ToggleButton convAllowOverwrite_{"Allow overwrite existing output folder (default OFF — safe)"};
+    juce::TextButton *convSingleBtn_ = nullptr, *convBatchBtn_ = nullptr, *convCancelBtn_ = nullptr, *convOpenOutBtn_ = nullptr;
+    TextView convReport_;
+    juce::File convSourcePath_, convOutputDir_;
+    bool convSourceIsDir_ = false;
+    bool convSourceSupported_ = false;
+    std::shared_ptr<std::atomic<bool>> convPosted_ = std::make_shared<std::atomic<bool>>(false);
+    void refreshConverterUi();
+
     // Validation & Reports
     FlowPage validationPage_;
     juce::Label target_, badges_;
@@ -326,6 +357,7 @@ private:
     int jobs_ = 0;   // message thread only
     std::shared_ptr<juce::FileChooser> chooser_;
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+    ui::studio::StyleConverterController converter_;   // after alive_: cancels & joins worker cleanly before UI teardown
     std::unique_ptr<jobs::JobQueue> queue_;   // after alive_: destroyed first, so no job reports into a half-destroyed window
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(StudioComponent)

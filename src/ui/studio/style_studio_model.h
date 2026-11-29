@@ -111,6 +111,7 @@ public:
     bool loaded() const { return ed_ != nullptr; }
     const uasf::StyleDefinition& style() const { return ed_->style(); }
     const std::filesystem::path& path() const { return path_; }
+    const std::vector<std::string>& notes() const { return notes_; }
     // The studio's staged changes: the model differs from what was opened or last saved as UASF (a Pa5X SMF is lossy).
     // Compared by content, so save + undo is dirty and redo back to the written state is not.
     bool dirty() const {
