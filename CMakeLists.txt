@@ -396,6 +396,10 @@ target_link_libraries(sff1-parser importer-sff1 arranger-engine)
 add_executable(aiarranger-convert tools/aiarranger_convert.cpp)
 target_link_libraries(aiarranger-convert exporter-korg importer-sff1 arranger-engine)
 
+# ── Independent Pa5X SMF validator CLI (P7-M8, KSV-001..020) ─────────
+add_executable(aiarranger-smf-validate tools/pa5x_smf_validate.cpp)
+target_include_directories(aiarranger-smf-validate PRIVATE src)
+
 # ── Offline Style Quality Benchmark CLI (Track B Q1) ──────────────────
 add_executable(aiarranger-style-bench tools/aiarranger_style_bench.cpp)
 target_link_libraries(aiarranger-style-bench exporter-korg importer-sff1 arranger-engine)

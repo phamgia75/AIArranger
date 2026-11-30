@@ -389,6 +389,10 @@ inline constexpr uint32_t kAllBasicChordsMask =
     chordCapabilityBit(ChordCapabilityFlag::Sus) |
     chordCapabilityBit(ChordCapabilityFlag::Slash);
 
+// P7-M5: lower register bound for chord-driven accompaniment; MUST equal exporters::korg::kAccompanimentRegisterMin
+// (static_assert in quality_intelligence.h) so the normalizer window and this idiom check never disagree again.
+inline constexpr uint8_t kAccompanimentIdiomMinPitch = 36;
+
 inline std::array<RolePitchRange, kRoleRegisterCategoryCount> defaultRolePitchRanges(
     uint8_t chord_event_min_note) noexcept {
     // Ensure melodic instruments stay safely above reserved chord-event notes (e.g. > 11 on Pa5X).
@@ -397,7 +401,7 @@ inline std::array<RolePitchRange, kRoleRegisterCategoryCount> defaultRolePitchRa
     r[static_cast<size_t>(RoleRegisterCategory::Drum)]         = {24, 96, 35, 81};
     r[static_cast<size_t>(RoleRegisterCategory::Percussion)]   = {24, 96, 54, 81};
     r[static_cast<size_t>(RoleRegisterCategory::Bass)]         = {std::max<uint8_t>(safe_low, 28u), 67, 33, 55};
-    r[static_cast<size_t>(RoleRegisterCategory::HarmonicComp)] = {std::max<uint8_t>(safe_low, 40u), 96, 48, 76};
+    r[static_cast<size_t>(RoleRegisterCategory::HarmonicComp)] = {std::max<uint8_t>(safe_low, kAccompanimentIdiomMinPitch), 96, 48, 76};
     r[static_cast<size_t>(RoleRegisterCategory::Guitar)]       = {std::max<uint8_t>(safe_low, 40u), 88, 45, 76};
     r[static_cast<size_t>(RoleRegisterCategory::Piano)]        = {std::max<uint8_t>(safe_low, 21u), 108, 43, 84};
     r[static_cast<size_t>(RoleRegisterCategory::Pad)]          = {std::max<uint8_t>(safe_low, 36u), 96, 48, 79};

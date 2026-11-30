@@ -541,8 +541,13 @@ SingleConvertOutcome convertOneStyle(
     const Style* styleToWrite = &mapped.style;
     std::optional<quality::EnhanceResult> enhancedResult;
     if (applyEnhanceRecommended) {
-        enhancedResult = quality::enhanceStyle(
-            mapped.style, quality::EnhanceOptions::recommended(), &mapped.report, &canon.style);
+        auto enhOpt = quality::EnhanceOptions::recommended();
+        {   // P7-M5: Mode B is genre-gated; an abstained genre must stay abstained.
+            intelligence::SemanticAnalyzeOptions semOptB{};
+            const auto semB = intelligence::analyzeMusicalSemantics(canon.style, &mapped.style, &mapped.report, semOptB);
+            enhOpt.genre_evidence = intelligence::genreEvidenceFrom(semB);
+        }
+        enhancedResult = quality::enhanceStyle(mapped.style, enhOpt, &mapped.report, &canon.style);
         if (!enhancedResult->ok) {
             outcome.exit_code = 2;
             outcome.manifest.ok = false;
@@ -1520,9 +1525,15 @@ int main(int argc, char** argv) {
             uint32_t candidateHardViolations = 0;
 
             if (enhanceRecommended) {
+                auto enhOptC = quality::EnhanceOptions::recommended();
+                {
+                    intelligence::SemanticAnalyzeOptions semOptC{};
+                    const auto semC = intelligence::analyzeMusicalSemantics(
+                        resB.source_uasf, &resB.korg_style, &resB.map_report, semOptC);
+                    enhOptC.genre_evidence = intelligence::genreEvidenceFrom(semC);
+                }
                 enhC = quality::enhanceStyle(
-                    resB.korg_style, quality::EnhanceOptions::recommended(),
-                    &resB.map_report, &resB.source_uasf);
+                    resB.korg_style, enhOptC, &resB.map_report, &resB.source_uasf);
                 if (!enhC->ok) {
                     std::cerr << "Mode B enhancement failed (rolled back): " << enhC->error << "\n";
                     return 2;

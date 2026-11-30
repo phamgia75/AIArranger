@@ -39,6 +39,9 @@
 
 namespace ai_arranger::intelligence {
 
+static_assert(target_cap_detail::kAccompanimentIdiomMinPitch == exporters::korg::kAccompanimentRegisterMin,
+              "P7-M5: accompaniment register lower bound must be shared by the normalizer and the idiom check");
+
 struct Layer1TechnicalScore {
     bool                     passed = false; // Hard gate: MUST be true (NO AI MAY BYPASS)
     uint32_t                 korg_validate_errors = 0;
