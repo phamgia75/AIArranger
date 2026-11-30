@@ -9,6 +9,7 @@
 #include "exporters/korg/source_chord_normalizer.h"
 #include "ui/studio/style_converter_controller.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -422,7 +423,149 @@ int main() {
              modBLedger.conversion_mode == "adapt" &&
              modBLedger.output_note_count == countKorgStyleNoteOns(candStyle) &&
              modBRt.actual_output_note_count == 4 &&
-             modBRt.output_note_delta == 0);
+             modBRt.output_note_delta == 0 &&
+             std::any_of(modBLedger.sections.begin(), modBLedger.sections.end(), [](const auto& section) {
+                 return section.section == SectionType::Main1 && section.output_notes == 2 && section.notes_synthesized == 2;
+             }));
+
+        // Event-level reconciliation distinguishes edits from replacements.
+        Style single{};
+        single.elements.push_back(Element{"v1cv1", 4, 4, 480,
+                                          {{0, 0x90, 60, 100, 1, 1}, {120, 0x80, 60, 0, 1, 1}}});
+        auto singleLedger = [] {
+            FidelityLedger l{};
+            l.setSourceTotals(1, 1);
+            l.addPreservedEvents(1, true);
+            return l;
+        };
+        auto changed = single;
+        changed.elements[0].events[0].d1 = 64;
+        changed.elements[0].events[1].d1 = 64;
+        auto pitchLedger = singleLedger();
+        reconcileLedgerForReorchestratedStyle(pitchLedger, single, changed, "adapt");
+        const auto pitchRt = validateSourceRoundTrip(pitchLedger);
+        TEST("P0-1: pitch edit is adapted without changing output count",
+             pitchLedger.notes_preserved == 0 && pitchLedger.notes_adapted == 1 &&
+             pitchLedger.notes_suppressed == 0 && pitchLedger.notes_synthesized == 0 &&
+             pitchRt.output_note_delta == 0 && pitchRt.conservation_ok);
+        changed = single;
+        changed.elements[0].events[0].d2 = 80;
+        changed.elements[0].events[1].tick = 240;
+        auto velocityLedger = singleLedger();
+        reconcileLedgerForReorchestratedStyle(velocityLedger, single, changed, "adapt");
+        TEST("P0-1: velocity and duration edit is adapted",
+             velocityLedger.notes_adapted == 1 && validateSourceRoundTrip(velocityLedger).conservation_ok);
+        changed = single;
+        changed.elements[0].events[0].tick = 20;
+        changed.elements[0].events[0].provenance_id = 0;
+        changed.elements[0].events[1].provenance_id = 0;
+        changed.elements[0].events[0].status = 0x91;
+        changed.elements[0].events[1].status = 0x81;
+        auto replacementLedger = singleLedger();
+        reconcileLedgerForReorchestratedStyle(replacementLedger, single, changed, "adapt");
+        TEST("P0-1: replacement records both removal and addition",
+             replacementLedger.notes_suppressed == 1 && replacementLedger.notes_synthesized == 1 &&
+             validateSourceRoundTrip(replacementLedger).conservation_ok);
+        auto identityLedger = singleLedger();
+        const auto identityBefore = formatFidelityLedgerJson(identityLedger);
+        reconcileLedgerForReorchestratedStyle(identityLedger, single, single, "faithful");
+        TEST("P0-1: identical styles leave provenance buckets unchanged",
+             identityLedger.notes_preserved == 1 && identityLedger.notes_adapted == 0 &&
+             identityLedger.notes_suppressed == 0 && identityLedger.notes_synthesized == 0 &&
+             formatFidelityLedgerJson(identityLedger) == identityBefore &&
+             validateSourceRoundTrip(identityLedger).conservation_ok);
+
+        auto withoutMetadata = brRes.style;
+        for (auto& el : withoutMetadata.elements)
+            for (auto& ev : el.events) { ev.provenance_id = 0; ev.provenance_bucket = 0; }
+        const auto withMetadataBytes = write(brRes.style);
+        const auto withoutMetadataBytes = write(withoutMetadata);
+        TEST("P0-1: provenance metadata does not change serialized SMF",
+             withMetadataBytes.ok && withoutMetadataBytes.ok &&
+             withMetadataBytes.bytes == withoutMetadataBytes.bytes);
+
+        auto withSynth = single;
+        withSynth.elements[0].events.push_back({240, 0x90, 65, 90, 0, 5});
+        withSynth.elements[0].events.push_back({360, 0x80, 65, 0, 0, 5});
+        auto synthLedger = singleLedger();
+        synthLedger.addSynthesizedEvents(1, "test_clone", true);
+        reconcileLedgerForReorchestratedStyle(synthLedger, withSynth, single, "adapt");
+        TEST("P0-1: deleting synthesized note does not suppress source note",
+             synthLedger.notes_preserved == 1 && synthLedger.notes_suppressed == 0 &&
+             synthLedger.notes_synthesized == 0 && validateSourceRoundTrip(synthLedger).conservation_ok);
+        auto withClone = single;
+        auto clonedElement = single.elements[0];
+        clonedElement.marker = "v1cv2";
+        withClone.elements.push_back(clonedElement);
+        auto cloneLedger = singleLedger();
+        reconcileLedgerForReorchestratedStyle(cloneLedger, single, withClone, "adapt");
+        TEST("P0-1: cloned source ID is synthesized",
+             cloneLedger.notes_preserved == 1 && cloneLedger.notes_synthesized == 1 &&
+             validateSourceRoundTrip(cloneLedger).conservation_ok);
+
+        auto mixed = single;
+        mixed.elements[0].events.push_back({240, 0x90, 65, 90, 2, 2});
+        mixed.elements[0].events.push_back({360, 0x80, 65, 0, 2, 2});
+        auto mixedLedger = singleLedger();
+        mixedLedger.setSourceTotals(2, 2);
+        mixedLedger.addAdaptedEvents(1, "original_adaptation", true);
+        reconcileLedgerForReorchestratedStyle(mixedLedger, mixed, single, "adapt");
+        TEST("P0-1: removing adapted note suppresses its own bucket",
+             mixedLedger.notes_preserved == 1 && mixedLedger.notes_adapted == 0 &&
+             mixedLedger.notes_suppressed == 1 && validateSourceRoundTrip(mixedLedger).conservation_ok);
+
+        auto remapped = single;
+        for (auto& ev : remapped.elements[0].events)
+            ev.provenance_bucket = static_cast<uint8_t>(NoteProvenance::SourceVoiceRemapped);
+        FidelityLedger remappedLedger{};
+        remappedLedger.setSourceTotals(1, 1);
+        remappedLedger.addVoiceRemappedEvents(1, true);
+        auto noNotes = remapped;
+        noNotes.elements[0].events.clear();
+        reconcileLedgerForReorchestratedStyle(remappedLedger, remapped, noNotes, "adapt");
+        TEST("P0-1: removing voice-remapped note suppresses its own bucket",
+             remappedLedger.notes_voice_remapped == 0 && remappedLedger.notes_suppressed == 1 &&
+             validateSourceRoundTrip(remappedLedger).conservation_ok);
+
+        const auto incident = fs::path(REPO_DIR) / "tests" / "fixtures" / "p7m1_synthetic_rockballad_incident.sty";
+        const auto incidentDir = fs::temp_directory_path() /
+            ("p7_test_incident_provenance_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        std::error_code incidentEc;
+        fs::create_directories(incidentDir, incidentEc);
+        const auto incidentMid = incidentDir / "adapt.mid";
+        const auto incidentLedger = incidentDir / "ledger.json";
+        const auto incidentCmd = std::string("\"") + CONVERT_BIN + "\" --input \"" + incident.string() +
+            "\" --target pa5x --output \"" + incidentMid.string() + "\" --fidelity-ledger \"" +
+            incidentLedger.string() + "\" --mode adapt --break-policy cap --ppqn 384 >/dev/null 2>&1";
+        const int incidentRc = std::system(incidentCmd.c_str());
+        std::ifstream incidentIn(incidentMid, std::ios::binary);
+        const std::vector<uint8_t> incidentBytes((std::istreambuf_iterator<char>(incidentIn)), {});
+        const auto incidentParsed = parse(incidentBytes);
+        std::ifstream incidentLedgerIn(incidentLedger);
+        const std::string incidentJson((std::istreambuf_iterator<char>(incidentLedgerIn)), {});
+        TEST("P0-1: incident Mode B provenance agrees with emitted NoteOns",
+             incidentRc == 0 && incidentParsed.ok && countKorgStyleNoteOns(incidentParsed.style) == 4245 &&
+             incidentJson.find("\"output_note_count\": 4245") != std::string::npos &&
+             incidentJson.find("\"notes_adapted\": 1523") != std::string::npos &&
+             incidentJson.find("\"notes_synthesized\": 2722") != std::string::npos &&
+             incidentJson.find("\"output_note_delta\": 0") != std::string::npos &&
+             incidentJson.find("\"conservation_ok\": true") != std::string::npos);
+        fs::remove_all(incidentDir, incidentEc);
+
+        Style overlapping{};
+        overlapping.elements.push_back(Element{"v1cv1", 4, 4, 480,
+            {{0, 0x90, 60, 100, 1, 2}, {5, 0x90, 60, 90, 2, 1},
+             {10, 0x80, 60, 0, 2, 1}, {20, 0x80, 60, 0, 1, 2}}});
+        auto overlapEdit = overlapping;
+        overlapEdit.elements[0].events[2].tick = 12;
+        FidelityLedger overlapLedger{};
+        overlapLedger.setSourceTotals(2, 2);
+        overlapLedger.addAdaptedEvents(1, "earlier_adaptation", true);
+        overlapLedger.addPreservedEvents(1, true);
+        reconcileLedgerForReorchestratedStyle(overlapLedger, overlapping, overlapEdit, "adapt");
+        TEST("P0-1: overlapping same-pitch note-offs follow provenance IDs",
+             overlapLedger.notes_preserved == 0 && overlapLedger.notes_adapted == 2 &&
+             validateSourceRoundTrip(overlapLedger).conservation_ok);
 
         // P1-3: Cross-section CC11 = 40 decrescendo reset (< 100 threshold!)
         StyleDefinition cc40Style{};

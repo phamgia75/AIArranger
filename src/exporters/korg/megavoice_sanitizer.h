@@ -67,6 +67,8 @@ struct NoteSpan {
     uint8_t  vel      = 80;  // 1..127
     bool     from_guitar_ntr = false;
     bool     megavoice_translated = false;
+    uint64_t provenance_id = 0;
+    uint8_t provenance_bucket = 0;
 };
 
 struct MegaVoiceClassification {

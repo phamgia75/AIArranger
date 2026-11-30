@@ -366,6 +366,14 @@ importers::sff1::XgSysExSummary toXgSysExSummary(const uasf::XgSysExMetadata& m)
 MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
     MapResult r;
     Report& rep = r.report;
+    uint64_t nextProvenanceId = 1;
+    std::map<const uasf::MidiEvent*, uint64_t> sourceNoteIds;
+    for (const auto& section : style.sections)
+        for (const auto& track : section.tracks)
+            for (const auto& event : track.events)
+                if (event.type == uasf::MidiEventType::NoteOn && event.data2)
+                    sourceNoteIds.emplace(&event, nextProvenanceId++);
+    std::map<uint64_t, quality::NoteSpan> sourceNoteSpans;
 
     const uint32_t dst = opt.ppqn ? opt.ppqn : style.resolution;
     if (dst == 0 || dst > 0x7FFF) { r.error = "target PPQN " + std::to_string(dst) + " out of range 1..32767"; return r; }
@@ -952,6 +960,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             quality::AllocationOutcome allocOutcome = quality::AllocationOutcome::DirectCanonicalSlot;
             quality::CasmTrackView casm;
             std::vector<quality::NoteSpan> notes;
+            std::map<uint64_t, quality::NoteSpan> originalNotes;
             std::vector<Event> nonNoteEvents;
             uint64_t notes_preserved_pre_stage4 = 0;
             uint64_t notes_adapted_pre_stage4 = 0;
@@ -962,6 +971,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
         std::vector<PreparedTrack> prepared;
         prepared.reserve(sec.tracks.size());
 
+        const size_t firstSectionElement = r.style.elements.size();
         quality::SectionFidelitySummary secFidelity{};
         secFidelity.section = sec.type;
         secFidelity.section_name = sec.name;
@@ -1058,7 +1068,11 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                     }
                     open[e->data1].push_back(rawNotes.size());
                     rawNotes.push_back({static_cast<uint32_t>(std::min<uint64_t>(t, len)),
-                                        UINT32_MAX, e->data1, e->data2, false});
+                                        UINT32_MAX, e->data1, e->data2, false, false, sourceNoteIds.at(e),
+                                        static_cast<uint8_t>(NoteProvenance::SourcePreserved)});
+                    auto original = rawNotes.back();
+                    original.on_tick = static_cast<uint32_t>(std::min<uint64_t>(e->tick, UINT32_MAX));
+                    sourceNoteSpans.emplace(original.provenance_id, original);
                 } else if (isOff) {
                     auto& q = open[e->data1];
                     if (q.empty()) {
@@ -1067,6 +1081,8 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                         continue;
                     }
                     rawNotes[q.front()].off_tick = static_cast<uint32_t>(std::min<uint64_t>(t, len));
+                    sourceNoteSpans.at(rawNotes[q.front()].provenance_id).off_tick =
+                        static_cast<uint32_t>(std::min<uint64_t>(e->tick, UINT32_MAX));
                     q.pop_front();
                 } else if (e->type == MidiEventType::ProgramChange ||
                            (e->type == MidiEventType::ControlChange && (e->data1 == 0 || e->data1 == 32))) {
@@ -1102,6 +1118,10 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                                                 static_cast<uint8_t>(static_cast<uint8_t>(e->type) | kch),
                                                 e->data1, e->data2});
                 }
+            }
+
+            for (const auto& note : rawNotes) {
+                pt.originalNotes.emplace(note.provenance_id, sourceNoteSpans.at(note.provenance_id));
             }
 
             const bool drum = (kch == kDrumCh || kch == kPercCh);
@@ -1459,7 +1479,8 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
 
                 // Account surviving source notes (BOTH drum and melodic) into fidelity_ledger ONCE
                 // on first CV appearance; additional CV clones are recorded as newly_synthesized("cv_clone_bar") (P0-1).
-                if (!preparedCountedInLedger[pIdx]) {
+                const bool firstAppearance = !preparedCountedInLedger[pIdx];
+                if (firstAppearance) {
                     preparedCountedInLedger[pIdx] = true;
                     if (pt.is_drum_track) {
                         if (pt.notes_adapted_pre_stage4 > 0) {
@@ -1513,7 +1534,23 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 }
 
                 auto& dstNotes = bucketNotesByKch[pt.kch];
-                dstNotes.insert(dstNotes.end(), emitNotes->begin(), emitNotes->end());
+                for (auto note : *emitNotes) {
+                    if (!firstAppearance) {
+                        note.provenance_id = 0;
+                        note.provenance_bucket = static_cast<uint8_t>(NoteProvenance::Synthesized);
+                    } else if (pt.allocOutcome == quality::AllocationOutcome::MergedCompatible) {
+                        note.provenance_bucket = static_cast<uint8_t>(NoteProvenance::SourceMerged);
+                    } else {
+                        const auto original = pt.originalNotes.find(note.provenance_id);
+                        if (original != pt.originalNotes.end() &&
+                            (note.on_tick != original->second.on_tick || note.off_tick != original->second.off_tick ||
+                             note.pitch != original->second.pitch || note.vel != original->second.vel ||
+                             pt.srcCh != pt.kch ||
+                             pt.allocOutcome == quality::AllocationOutcome::ReallocatedToFreeAccSlot))
+                            note.provenance_bucket = static_cast<uint8_t>(NoteProvenance::SourceAdapted);
+                    }
+                    dstNotes.push_back(note);
+                }
             }
 
             // ── Stage 6a (Q5-Wire groove_normalizer.h) — ONCE per (CV bucket, Korg track) before NoteOn/NoteOff ──
@@ -1574,8 +1611,14 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 for (auto n : kchNotes) {
                     if (activeLen < 2 || n.on_tick >= activeLen - 1) continue;
                     n.off_tick = std::max(std::min(n.off_tick, activeLen - 1), n.on_tick + 1);
-                    el.events.push_back({n.on_tick, onSt, n.pitch, n.vel});
-                    el.events.push_back({n.off_tick, offSt, n.pitch, 0});
+                    const auto original = sourceNoteSpans.find(n.provenance_id);
+                    if (n.provenance_bucket == static_cast<uint8_t>(NoteProvenance::SourcePreserved) &&
+                        original != sourceNoteSpans.end() &&
+                        (n.on_tick != original->second.on_tick || n.off_tick != original->second.off_tick ||
+                         n.pitch != original->second.pitch || n.vel != original->second.vel))
+                        n.provenance_bucket = static_cast<uint8_t>(NoteProvenance::SourceAdapted);
+                    el.events.push_back({n.on_tick, onSt, n.pitch, n.vel, n.provenance_id, n.provenance_bucket});
+                    el.events.push_back({n.off_tick, offSt, n.pitch, 0, n.provenance_id, n.provenance_bucket});
                     ++emittedBucketNotes;
                 }
             }
@@ -1699,6 +1742,21 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 applyStructuralCcHygiene(el, crossSectionLastCc11, rep, bucketIdx == 0);
             }
 
+            std::set<uint64_t> postMixAdapted;
+            for (const auto& ev : el.events) {
+                if (!ev.provenance_id || ev.provenance_bucket != static_cast<uint8_t>(NoteProvenance::SourcePreserved)) continue;
+                const auto original = sourceNoteSpans.find(ev.provenance_id);
+                if (original == sourceNoteSpans.end()) continue;
+                const auto type = ev.status & 0xf0u;
+                if ((type == 0x90u && ev.d2 &&
+                     (ev.tick != original->second.on_tick || ev.d1 != original->second.pitch || ev.d2 != original->second.vel)) ||
+                    ((type == 0x80u || (type == 0x90u && !ev.d2)) && ev.tick != original->second.off_tick))
+                    postMixAdapted.insert(ev.provenance_id);
+            }
+            for (auto& ev : el.events)
+                if (postMixAdapted.count(ev.provenance_id))
+                    ev.provenance_bucket = static_cast<uint8_t>(NoteProvenance::SourceAdapted);
+
             SectionRow cvRow = row;
             cvRow.marker = bucket.marker;
             if (elementRubatoBaked && barTicks > 0u) {
@@ -1761,6 +1819,32 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 }
             }
         }
+        secFidelity.output_notes = 0;
+        secFidelity.notes_preserved = 0;
+        secFidelity.notes_adapted = 0;
+        secFidelity.notes_merged = 0;
+        secFidelity.notes_synthesized = 0;
+        std::set<uint64_t> sectionSurvivors;
+        for (size_t i = firstSectionElement; i < r.style.elements.size(); ++i) {
+            for (const auto& ev : r.style.elements[i].events) {
+                if ((ev.status & 0xf0u) != 0x90u || !ev.d2) continue;
+                ++secFidelity.output_notes;
+                if (ev.provenance_id) sectionSurvivors.insert(ev.provenance_id);
+                switch (static_cast<NoteProvenance>(ev.provenance_bucket)) {
+                    case NoteProvenance::SourcePreserved: ++secFidelity.notes_preserved; break;
+                    case NoteProvenance::SourceAdapted: ++secFidelity.notes_adapted; break;
+                    case NoteProvenance::SourceMerged: ++secFidelity.notes_merged; break;
+                    default: ++secFidelity.notes_synthesized; break;
+                }
+            }
+        }
+        secFidelity.notes_suppressed = 0;
+        for (const auto& track : sec.tracks)
+            for (const auto& event : track.events) {
+                const auto id = sourceNoteIds.find(&event);
+                if (id != sourceNoteIds.end() && !sectionSurvivors.count(id->second))
+                    ++secFidelity.notes_suppressed;
+            }
         rep.fidelity_ledger.sections.push_back(std::move(secFidelity));
     }
 
@@ -2057,6 +2141,45 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
     if (r.style.elements.empty()) { r.error = "no section maps to a Korg style element"; return r; }
     // Phase 7 (P0-1): Independently scan emitted NoteOns in r.style.elements so
     // validateSourceRoundTrip() verifies actual SMF output parity (non-tautological!).
+    // Keep event accounting independent while replacing aggregate note estimates
+    // with the note-level provenance carried through the mapping pipeline.
+    auto& ledger = rep.fidelity_ledger;
+    ledger.preserved_unchanged -= ledger.notes_preserved;
+    ledger.mandatory_target_adapted -= ledger.notes_adapted;
+    ledger.merged_track -= ledger.notes_merged;
+    ledger.suppressed_or_dropped -= ledger.notes_suppressed;
+    ledger.newly_synthesized -= ledger.notes_synthesized;
+    ledger.notes_preserved = ledger.notes_adapted = ledger.notes_merged = 0;
+    ledger.notes_synthesized = 0;
+    for (const auto& sf : ledger.sections) {
+        ledger.notes_preserved += sf.notes_preserved;
+        ledger.notes_adapted += sf.notes_adapted;
+        ledger.notes_merged += sf.notes_merged;
+        ledger.notes_synthesized += sf.notes_synthesized;
+    }
+    const auto surviving = ledger.notes_preserved + ledger.notes_adapted + ledger.notes_merged;
+    std::set<uint64_t> survivingIds;
+    for (const auto& el : r.style.elements)
+        for (const auto& ev : el.events)
+            if ((ev.status & 0xf0u) == 0x90u && ev.d2 && ev.provenance_id)
+                survivingIds.insert(ev.provenance_id);
+    ledger.notes_suppressed = 0;
+    for (const auto& [source, id] : sourceNoteIds) {
+        (void)source;
+        if (!survivingIds.count(id)) ++ledger.notes_suppressed;
+    }
+    ledger.preserved_unchanged += ledger.notes_preserved;
+    ledger.mandatory_target_adapted += ledger.notes_adapted;
+    ledger.merged_track += ledger.notes_merged;
+    ledger.suppressed_or_dropped += ledger.notes_suppressed;
+    ledger.newly_synthesized += ledger.notes_synthesized;
+    ledger.output_note_count = surviving + ledger.notes_synthesized;
+    uint64_t reasoned = 0;
+    for (const auto& [reason, count] : ledger.suppression_reasons) {
+        if (!reason.empty() && reason != "unspecified_suppression") reasoned += count;
+    }
+    if (ledger.suppressed_or_dropped > reasoned)
+        ledger.suppression_reasons["mapping_note_provenance"] += ledger.suppressed_or_dropped - reasoned;
     rep.fidelity_ledger.setActualOutputNotes(quality::countKorgStyleNoteOns(r.style));
     r.ok = true;
     return r;

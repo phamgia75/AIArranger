@@ -5,12 +5,15 @@
 #include "exporters/korg/korg_style_smf.h"
 #include "exporters/korg/yamaha_voice_catalog.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 // Phase 7 (P7-M2): Deterministic Machine-Readable Event Provenance Ledger
@@ -24,6 +27,7 @@
 //                        + suppressed_or_dropped
 //   source_note_count   == notes_preserved
 //                        + notes_adapted
+//                        + notes_voice_remapped
 //                        + notes_merged
 //                        + notes_suppressed
 //   unaccounted_silent_drops == 0  (ZERO silent drops permitted!)
@@ -118,6 +122,7 @@ struct SectionFidelitySummary {
     uint64_t          output_notes = 0;
     uint64_t          notes_preserved = 0;
     uint64_t          notes_adapted = 0;
+    uint64_t          notes_voice_remapped = 0;
     uint64_t          notes_merged = 0;
     uint64_t          notes_suppressed = 0;
     uint64_t          notes_synthesized = 0;
@@ -161,6 +166,7 @@ struct FidelityLedger {
     bool     output_note_count_verified = false;
     uint64_t notes_preserved          = 0;
     uint64_t notes_adapted            = 0;
+    uint64_t notes_voice_remapped     = 0;
     uint64_t notes_merged             = 0;
     uint64_t notes_suppressed         = 0;
     uint64_t notes_synthesized        = 0;
@@ -209,9 +215,13 @@ struct FidelityLedger {
         }
     }
 
-    void addVoiceRemappedEvents(uint64_t count) noexcept {
+    void addVoiceRemappedEvents(uint64_t count, bool is_note = false) noexcept {
         if (count == 0) return;
         voice_remapped += count;
+        if (is_note) {
+            notes_voice_remapped += count;
+            output_note_count += count;
+        }
     }
 
     void addMergedEvents(uint64_t count, bool is_note = false) noexcept {
@@ -259,6 +269,7 @@ struct FidelityLedger {
             };
             takeFrom(notes_preserved, preserved_unchanged);
             takeFrom(notes_adapted, mandatory_target_adapted);
+            takeFrom(notes_voice_remapped, voice_remapped);
             takeFrom(notes_merged, merged_track);
             const uint64_t moved = count - rem;
             if (moved > 0) {
@@ -374,69 +385,147 @@ inline void reconcileLedgerForReorchestratedStyle(
         }
     };
 
-    auto countByPrefix = [&](const Style& s) -> std::map<std::string, uint64_t> {
-        std::map<std::string, uint64_t> byPfx;
-        for (const auto& el : s.elements) {
-            uint64_t ct = 0;
-            for (const auto& ev : el.events) {
-                if ((ev.status & 0xF0u) == 0x90u && ev.d2 > 0u) ++ct;
-            }
-            byPfx[markerToSectionPrefix(el.marker)] += ct;
-        }
-        return byPfx;
+    struct TrackedNote {
+        std::string marker;
+        uint8_t channel;
+        uint32_t on;
+        uint32_t off;
+        uint8_t pitch;
+        uint8_t velocity;
+        uint64_t id;
+        uint8_t bucket;
     };
-
-    const auto baseByPfx = countByPrefix(baselineStyle);
-    const auto candByPfx = countByPrefix(candidateStyle);
-
-    // Reconcile per-section summaries and aggregate note counts.
-    std::map<std::string, SectionFidelitySummary*> secByPfx;
+    auto collect = [](const Style& style) {
+        std::vector<TrackedNote> notes;
+        for (const auto& el : style.elements) {
+            std::map<std::pair<uint8_t, uint8_t>, std::vector<size_t>> pending;
+            for (const auto& ev : el.events) {
+                const auto type = ev.status & 0xf0u;
+                const auto channel = static_cast<uint8_t>(ev.status & 0x0fu);
+                auto& queue = pending[{channel, ev.d1}];
+                if (type == 0x90u && ev.d2) {
+                    queue.push_back(notes.size());
+                    notes.push_back({el.marker, channel, ev.tick, UINT32_MAX, ev.d1, ev.d2,
+                                     ev.provenance_id, ev.provenance_bucket});
+                } else if ((type == 0x80u || (type == 0x90u && !ev.d2)) && !queue.empty()) {
+                    auto match = ev.provenance_id ? std::find_if(queue.begin(), queue.end(), [&](size_t index) {
+                        return notes[index].id == ev.provenance_id;
+                    }) : queue.begin();
+                    if (match == queue.end()) match = queue.begin();
+                    notes[*match].off = ev.tick;
+                    queue.erase(match);
+                }
+            }
+        }
+        return notes;
+    };
+    const auto baseline = collect(baselineStyle);
+    const auto candidate = collect(candidateStyle);
+    const bool identical = baseline.size() == candidate.size() &&
+        std::equal(baseline.begin(), baseline.end(), candidate.begin(), [](const TrackedNote& a, const TrackedNote& b) {
+            return std::tie(a.marker, a.channel, a.on, a.off, a.pitch, a.velocity, a.id, a.bucket) ==
+                   std::tie(b.marker, b.channel, b.on, b.off, b.pitch, b.velocity, b.id, b.bucket);
+        });
+    if (identical) return;
+    std::map<uint64_t, const TrackedNote*> original;
+    for (const auto& n : baseline) if (n.id) original.try_emplace(n.id, &n);
+    std::set<uint64_t> survived;
+    std::set<std::string> baselinePrefixes;
+    for (const auto& n : baseline) baselinePrefixes.insert(markerToSectionPrefix(n.marker));
+    ledger.sections.reserve(ledger.sections.size() + candidateStyle.elements.size());
+    std::map<std::string, SectionFidelitySummary*> sections;
     for (auto& sf : ledger.sections) {
-        const std::string pfx = sectionTypeToPrefix(sf.section);
-        if (!pfx.empty()) secByPfx[pfx] = &sf;
+        const auto prefix = sectionTypeToPrefix(sf.section);
+        if (!prefix.empty()) sections[prefix] = &sf;
     }
-
-    uint64_t totalAdded = 0;
-    uint64_t totalRemoved = 0;
-    std::map<std::string, uint64_t> allPrefixes = baseByPfx;
-    for (const auto& [pfx, ct] : candByPfx) allPrefixes.try_emplace(pfx, 0ULL);
-
-    for (const auto& [pfx, baseCt] : allPrefixes) {
-        const uint64_t candCt = candByPfx.count(pfx) ? candByPfx.at(pfx) : 0ULL;
-        SectionFidelitySummary* sf = secByPfx.count(pfx) ? secByPfx.at(pfx) : nullptr;
-        if (candCt > baseCt) {
-            const uint64_t diff = candCt - baseCt;
-            totalAdded += diff;
-            if (sf) {
-                sf->notes_synthesized += diff;
-                sf->output_notes = candCt;
+    std::map<std::string, uint64_t> candidateOutput, candidateSynth;
+    for (const auto& n : candidate) {
+        const auto prefix = markerToSectionPrefix(n.marker);
+        ++candidateOutput[prefix];
+        const auto it = original.find(n.id);
+        if (!n.id || it == original.end() || it->second->marker != n.marker || !survived.insert(n.id).second) {
+            ++candidateSynth[prefix];
+            continue;
+        }
+        const auto& b = *it->second;
+        const bool changed = n.channel != b.channel || n.on != b.on || n.off != b.off ||
+                             n.pitch != b.pitch || n.velocity != b.velocity;
+        if (changed && b.bucket == static_cast<uint8_t>(NoteProvenance::SourcePreserved)) {
+            if (ledger.notes_preserved && ledger.preserved_unchanged) {
+                --ledger.notes_preserved;
+                --ledger.preserved_unchanged;
+                ++ledger.notes_adapted;
+                ++ledger.mandatory_target_adapted;
+                ++ledger.adaptation_reasons["mode_b_c_reorchestration"];
             }
-        } else if (baseCt > candCt) {
-            const uint64_t diff = baseCt - candCt;
-            totalRemoved += diff;
-            if (sf) {
-                sf->notes_suppressed += diff;
-                sf->output_notes = candCt;
+            if (auto sec = sections.find(prefix); sec != sections.end() && sec->second->notes_preserved) {
+                --sec->second->notes_preserved;
+                ++sec->second->notes_adapted;
             }
-        } else if (sf) {
-            sf->output_notes = candCt;
         }
     }
-
-    if (totalAdded > 0) {
-        ledger.addSynthesizedEvents(totalAdded, "mode_b_c_reorchestration", true);
+    for (const auto& [id, note] : original) {
+        if (survived.count(id)) continue;
+        uint64_t* noteBucket = nullptr;
+        uint64_t* eventBucket = nullptr;
+        auto sec = sections.find(markerToSectionPrefix(note->marker));
+        uint64_t* sectionBucket = nullptr;
+        switch (static_cast<NoteProvenance>(note->bucket)) {
+            case NoteProvenance::SourcePreserved:
+                noteBucket = &ledger.notes_preserved; eventBucket = &ledger.preserved_unchanged;
+                if (sec != sections.end()) sectionBucket = &sec->second->notes_preserved;
+                break;
+            case NoteProvenance::SourceAdapted:
+                noteBucket = &ledger.notes_adapted; eventBucket = &ledger.mandatory_target_adapted;
+                if (sec != sections.end()) sectionBucket = &sec->second->notes_adapted;
+                break;
+            case NoteProvenance::SourceVoiceRemapped:
+                noteBucket = &ledger.notes_voice_remapped; eventBucket = &ledger.voice_remapped;
+                if (sec != sections.end()) sectionBucket = &sec->second->notes_voice_remapped;
+                break;
+            case NoteProvenance::SourceMerged:
+                noteBucket = &ledger.notes_merged; eventBucket = &ledger.merged_track;
+                if (sec != sections.end()) sectionBucket = &sec->second->notes_merged;
+                break;
+            default: break;
+        }
+        if (noteBucket && *noteBucket && *eventBucket) {
+            --*noteBucket; --*eventBucket;
+            ++ledger.notes_suppressed; ++ledger.suppressed_or_dropped;
+            ++ledger.suppression_reasons["mode_b_c_reorchestration"];
+            if (sectionBucket && *sectionBucket) { --*sectionBucket; ++sec->second->notes_suppressed; }
+        }
     }
-    if (totalRemoved > 0) {
-        ledger.reclassifySourceEventsToSuppressed(totalRemoved, "mode_b_c_reorchestration", true);
+    uint64_t synth = 0;
+    for (const auto& [prefix, count] : candidateSynth) synth += count;
+    if (synth > ledger.notes_synthesized)
+        ledger.addSynthesizedEvents(synth - ledger.notes_synthesized, "mode_b_c_reorchestration", true);
+    else if (synth < ledger.notes_synthesized)
+        ledger.removeSynthesizedEvents(ledger.notes_synthesized - synth, "", true);
+    for (const auto& [prefix, count] : candidateOutput) {
+        (void)count;
+        if (sections.count(prefix) || baselinePrefixes.count(prefix)) continue;
+        for (const auto section : {uasf::SectionType::Intro1, uasf::SectionType::Intro2, uasf::SectionType::Intro3,
+                                   uasf::SectionType::Main1, uasf::SectionType::Main2, uasf::SectionType::Main3,
+                                   uasf::SectionType::Main4, uasf::SectionType::Fill1, uasf::SectionType::Fill2,
+                                   uasf::SectionType::Fill3, uasf::SectionType::Fill4, uasf::SectionType::Break,
+                                   uasf::SectionType::Ending1, uasf::SectionType::Ending2, uasf::SectionType::Ending3}) {
+            if (sectionTypeToPrefix(section) == prefix) {
+                SectionFidelitySummary summary{};
+                summary.section = section;
+                summary.section_name = prefix;
+                ledger.sections.push_back(std::move(summary));
+                sections[prefix] = &ledger.sections.back();
+                break;
+            }
+        }
     }
-
-    // Re-sync exact actual emitted NoteOn count from candidateStyle.
+    for (auto& [prefix, sf] : sections) {
+        sf->output_notes = candidateOutput[prefix];
+        sf->notes_synthesized = candidateSynth[prefix];
+    }
     const uint64_t actualCandNotes = countKorgStyleNoteOns(candidateStyle);
-    if (actualCandNotes > ledger.output_note_count) {
-        ledger.addSynthesizedEvents(actualCandNotes - ledger.output_note_count, "mode_b_c_reorchestration", true);
-    } else if (ledger.output_note_count > actualCandNotes) {
-        ledger.reclassifySourceEventsToSuppressed(ledger.output_note_count - actualCandNotes, "mode_b_c_reorchestration", true);
-    }
+    ledger.output_note_count = ledger.notes_preserved + ledger.notes_adapted + ledger.notes_voice_remapped + ledger.notes_merged + synth;
     ledger.setActualOutputNotes(actualCandNotes);
 }
 
@@ -457,6 +546,7 @@ inline RoundTripValidationResult validateSourceRoundTrip(const FidelityLedger& l
     r.accounted_source_notes =
         ledger.notes_preserved +
         ledger.notes_adapted +
+        ledger.notes_voice_remapped +
         ledger.notes_merged +
         ledger.notes_suppressed;
     r.note_delta = static_cast<int64_t>(r.accounted_source_notes) -
@@ -595,6 +685,7 @@ inline std::string formatFidelityLedgerJson(const FidelityLedger& ledger) {
     os << "    \"output_note_count\": " << ledger.output_note_count << ",\n";
     os << "    \"notes_preserved\": " << ledger.notes_preserved << ",\n";
     os << "    \"notes_adapted\": " << ledger.notes_adapted << ",\n";
+    os << "    \"notes_voice_remapped\": " << ledger.notes_voice_remapped << ",\n";
     os << "    \"notes_merged\": " << ledger.notes_merged << ",\n";
     os << "    \"notes_suppressed\": " << ledger.notes_suppressed << ",\n";
     os << "    \"notes_synthesized\": " << ledger.notes_synthesized << "\n";
@@ -676,6 +767,7 @@ inline std::string formatFidelityLedgerJson(const FidelityLedger& ledger) {
            << ", \"output_notes\": " << s.output_notes
            << ", \"notes_preserved\": " << s.notes_preserved
            << ", \"notes_adapted\": " << s.notes_adapted
+           << ", \"notes_voice_remapped\": " << s.notes_voice_remapped
            << ", \"notes_merged\": " << s.notes_merged
            << ", \"notes_suppressed\": " << s.notes_suppressed
            << ", \"notes_synthesized\": " << s.notes_synthesized
