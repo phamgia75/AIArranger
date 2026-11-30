@@ -492,7 +492,25 @@ int main() {
         reconcileLedgerForReorchestratedStyle(synthLedger, withSynth, single, "adapt");
         TEST("P0-1: deleting synthesized note does not suppress source note",
              synthLedger.notes_preserved == 1 && synthLedger.notes_suppressed == 0 &&
-             synthLedger.notes_synthesized == 0 && validateSourceRoundTrip(synthLedger).conservation_ok);
+             synthLedger.notes_synthesized == 0 && synthLedger.newly_synthesized == 0 &&
+             synthLedger.synthesis_reasons.empty() && validateSourceRoundTrip(synthLedger).conservation_ok);
+        auto ambiguousLedger = singleLedger();
+        ambiguousLedger.addSynthesizedEvents(1, "test_clone", true);
+        ambiguousLedger.addSynthesizedEvents(1, "test_controller", false);
+        reconcileLedgerForReorchestratedStyle(ambiguousLedger, withSynth, single, "adapt");
+        TEST("P2: ambiguous synthesis removal leaves no false reason attribution",
+             ambiguousLedger.newly_synthesized == 1 && ambiguousLedger.notes_synthesized == 0 &&
+             ambiguousLedger.synthesis_reasons.size() == 1 &&
+             ambiguousLedger.synthesis_reasons.count("unspecified_synthesis") &&
+             ambiguousLedger.synthesis_reasons.at("unspecified_synthesis") == 1 &&
+             validateSourceRoundTrip(ambiguousLedger).conservation_ok);
+        FidelityLedger knownReason{};
+        knownReason.addSynthesizedEvents(2, "cv_clone_bar", true);
+        knownReason.addSynthesizedEvents(1, "test_controller", false);
+        knownReason.removeSynthesizedEvents(1, "cv_clone_bar", true);
+        TEST("P2: known synthesis removal preserves the other reasons",
+             knownReason.newly_synthesized == 2 && knownReason.synthesis_reasons.at("cv_clone_bar") == 1 &&
+             knownReason.synthesis_reasons.at("test_controller") == 1);
         auto withClone = single;
         auto clonedElement = single.elements[0];
         clonedElement.marker = "v1cv2";

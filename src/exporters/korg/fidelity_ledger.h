@@ -285,11 +285,6 @@ struct FidelityLedger {
             }
         } else {
             uint64_t rem = count;
-            auto takeFrom = [&](uint64_t& evBucket) {
-                const uint64_t take = (rem < evBucket) ? rem : evBucket;
-                evBucket -= take;
-                rem -= take;
-            };
             // Only take from non-note portion of preserved/adapted/merged so note accounting stays intact.
             const uint64_t availPres = (preserved_unchanged > notes_preserved) ? (preserved_unchanged - notes_preserved) : 0ULL;
             const uint64_t tPres = (rem < availPres) ? rem : availPres;
@@ -310,7 +305,7 @@ struct FidelityLedger {
             }
             if (rem > 0) {
                 // Any excess CC removed came from synthesized events (e.g. loop resets or CV-cloned CCs).
-                takeFrom(newly_synthesized);
+                removeSynthesizedEvents(rem, "", false);
             }
         }
     }
@@ -324,6 +319,17 @@ struct FidelityLedger {
             if (it != synthesis_reasons.end()) {
                 if (it->second > takeEv) it->second -= takeEv;
                 else synthesis_reasons.erase(it);
+            }
+        }
+        uint64_t reasonTotal = 0;
+        for (const auto& entry : synthesis_reasons) reasonTotal += entry.second;
+        if (reasonTotal > newly_synthesized) {
+            if (synthesis_reasons.size() == 1 && newly_synthesized > 0) {
+                synthesis_reasons.begin()->second = newly_synthesized;
+            } else {
+                // With several possible origins, the removed event's reason is unknown.
+                synthesis_reasons.clear();
+                if (newly_synthesized > 0) synthesis_reasons["unspecified_synthesis"] = newly_synthesized;
             }
         }
         if (is_note) {
