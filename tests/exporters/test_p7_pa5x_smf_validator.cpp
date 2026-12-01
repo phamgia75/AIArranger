@@ -321,6 +321,38 @@ int main() {
         TEST("KSV-020 elementsExported mismatch fails", st(run(good(), bo), "KSV-020") == "FAIL");
         bo.manifest_text = "{\"markerList\": [\"v1cv1\", \"e1cv1\"";
         TEST("KSV-020 malformed manifest fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        // Strict JSON: only top-level qualitySummary.{markerList,elementsExported} count.
+        const std::string okq = "{\"qualitySummary\": {\"elementsExported\": 2, \"markerList\": [\"v1cv1\", \"e1cv1\"]}}";
+        bo.manifest_text = okq;
+        TEST("KSV-020 valid qualitySummary passes", st(run(good(), bo), "KSV-020") == "PASS");
+        bo.manifest_text = okq + " junk";
+        TEST("KSV-020 trailing garbage fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"qualitySummary\": {\"elementsExported\": 2, \"markerList\": [\"v1cv1\", \"e1cv1\",]}}";
+        TEST("KSV-020 trailing comma fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"qualitySummary\": {\"elementsExported\": 02, \"markerList\": [\"v1cv1\", \"e1cv1\"]}}";
+        TEST("KSV-020 leading-zero number fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"qualitySummary\": {\"elementsExported\": -2, \"markerList\": [\"v1cv1\", \"e1cv1\"]}}";
+        TEST("KSV-020 negative elementsExported fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"qualitySummary\": {\"elementsExported\": 2.0, \"markerList\": [\"v1cv1\", \"e1cv1\"]}}";
+        TEST("KSV-020 non-integer elementsExported fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"qualitySummary\": {\"elementsExported\": \"2\", \"markerList\": [\"v1cv1\", \"e1cv1\"]}}";
+        TEST("KSV-020 string elementsExported fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"qualitySummary\": {\"elementsExported\": 2, \"markerList\": [\"v1cv1\", 7]}}";
+        TEST("KSV-020 non-string markerList entry fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"markerList\": [\"v1cv1\", \"e1cv1\"], \"elementsExported\": 2}";
+        TEST("KSV-020 top-level (unscoped) fields are ignored", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"other\": {\"qualitySummary\": {\"elementsExported\": 2, \"markerList\": [\"v1cv1\", \"e1cv1\"]}}}";
+        TEST("KSV-020 qualitySummary nested under a sibling is ignored", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"decoy\": {\"markerList\": [\"v1cv1\", \"e1cv1\"], \"elementsExported\": 2}, \"qualitySummary\": {\"elementsExported\": 0, \"markerList\": []}}";
+        TEST("KSV-020 sibling decoy does not satisfy qualitySummary", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"qualitySummary\": {\"detail\": {\"markerList\": [\"v1cv1\", \"e1cv1\"], \"elementsExported\": 2}}}";
+        TEST("KSV-020 deeper nested fields inside qualitySummary are ignored", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"qualitySummary\": {\"elementsExported\": 2, \"markerList\": [\"v1cv1\", \"e1cv1\"], \"x\": {\"markerList\": [], \"elementsExported\": 9}}}";
+        TEST("KSV-020 nested decoy inside qualitySummary does not override", st(run(good(), bo), "KSV-020") == "PASS");
+        bo.manifest_text = "{\"qualitySummary\": {\"elementsExported\": 2, \"elementsExported\": 2, \"markerList\": [\"v1cv1\", \"e1cv1\"]}}";
+        TEST("KSV-020 duplicate harvested key fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "[]";
+        TEST("KSV-020 non-object document fails", st(run(good(), bo), "KSV-020") == "FAIL");
     }
 
     std::printf("\n%d passed, %d failed\n", passes, failures);

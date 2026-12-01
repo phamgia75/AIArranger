@@ -234,27 +234,93 @@ struct ManifestFields {
     std::vector<std::string> markers;
     long long count = -1;
 };
+// Strict RFC 8259 recursive-descent parser. Only top-level "qualitySummary" (an object) is harvested:
+// its direct "markerList" (array of strings) and "elementsExported" (non-negative integer). Anything
+// nested deeper, or a sibling of qualitySummary, is validated but never captured. Duplicate harvested
+// keys make the document invalid (ambiguous).
 struct ManifestParser {
     const std::string& s;
     size_t i = 0;
     ManifestFields f;
+    bool dup = false;
     explicit ManifestParser(const std::string& t) : s(t) {}
     void ws() { while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i; }
+    static void utf8(std::string& o, unsigned c) {
+        if (c < 0x80) o += static_cast<char>(c);
+        else if (c < 0x800) { o += static_cast<char>(0xC0 | (c >> 6)); o += static_cast<char>(0x80 | (c & 0x3F)); }
+        else { o += static_cast<char>(0xE0 | (c >> 12)); o += static_cast<char>(0x80 | ((c >> 6) & 0x3F)); o += static_cast<char>(0x80 | (c & 0x3F)); }
+    }
     bool str(std::string& o) {
         if (i >= s.size() || s[i] != '"') return false;
-        for (++i; i < s.size() && s[i] != '"'; ++i) {
-            if (s[i] == '\\' && ++i >= s.size()) return false;
-            o += s[i];
+        for (++i; i < s.size(); ++i) {
+            const unsigned char c = static_cast<unsigned char>(s[i]);
+            if (c == '"') { ++i; return true; }
+            if (c < 0x20) return false;
+            if (c != '\\') { o += s[i]; continue; }
+            if (++i >= s.size()) return false;
+            switch (s[i]) {
+                case '"': case '\\': case '/': o += s[i]; break;
+                case 'b': o += '\b'; break;
+                case 'f': o += '\f'; break;
+                case 'n': o += '\n'; break;
+                case 'r': o += '\r'; break;
+                case 't': o += '\t'; break;
+                case 'u': {
+                    if (i + 4 >= s.size()) return false;
+                    unsigned v = 0;
+                    for (int k = 1; k <= 4; ++k) {
+                        const char h = s[i + k];
+                        v <<= 4;
+                        if (h >= '0' && h <= '9') v |= static_cast<unsigned>(h - '0');
+                        else if (h >= 'a' && h <= 'f') v |= static_cast<unsigned>(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F') v |= static_cast<unsigned>(h - 'A' + 10);
+                        else return false;
+                    }
+                    i += 4;
+                    utf8(o, v);  // shortcut: surrogate pairs are not combined; markers are ASCII
+                    break;
+                }
+                default: return false;
+            }
         }
-        if (i >= s.size()) return false;
-        ++i;
+        return false;
+    }
+    bool lit(const char* w) {
+        const size_t n = std::char_traits<char>::length(w);
+        if (s.compare(i, n, w) != 0) return false;
+        i += n;
         return true;
     }
-    // scalar out: token text; isStr: whether it was a JSON string
-    bool val(const std::string& key, int depth, std::string* scalar, bool* isStr) {
+    // Validates a JSON number; reports its text and whether it is a plain non-negative integer.
+    bool num(std::string& tok, bool& nonNegInt) {
+        const size_t b = i;
+        bool neg = false, frac = false;
+        if (i < s.size() && s[i] == '-') { neg = true; ++i; }
+        if (i >= s.size() || s[i] < '0' || s[i] > '9') return false;
+        if (s[i] == '0') ++i; else while (i < s.size() && s[i] >= '0' && s[i] <= '9') ++i;
+        if (i < s.size() && s[i] == '.') {
+            frac = true;
+            if (++i >= s.size() || s[i] < '0' || s[i] > '9') return false;
+            while (i < s.size() && s[i] >= '0' && s[i] <= '9') ++i;
+        }
+        if (i < s.size() && (s[i] == 'e' || s[i] == 'E')) {
+            frac = true;
+            if (++i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+            if (i >= s.size() || s[i] < '0' || s[i] > '9') return false;
+            while (i < s.size() && s[i] >= '0' && s[i] <= '9') ++i;
+        }
+        tok = s.substr(b, i - b);
+        nonNegInt = !neg && !frac && tok.size() <= 15;
+        return true;
+    }
+    struct Val { enum Kind { Other, Str, Int, Arr } kind = Other; std::string s; std::vector<std::string> strs; bool allStr = true; };
+    // role: 0 = not harvested, 1 = the top-level object, 2 = its qualitySummary object.
+    bool val(int depth, int role, Val& out) {
         ws();
         if (depth > 64 || i >= s.size()) return false;
-        if (s[i] == '{') {
+        const char c = s[i];
+        if (c == '{') {
+            out.kind = Val::Other;
             ++i; ws();
             if (i < s.size() && s[i] == '}') { ++i; return true; }
             for (;;) {
@@ -264,10 +330,16 @@ struct ManifestParser {
                 ws();
                 if (i >= s.size() || s[i] != ':') return false;
                 ++i;
-                std::string sc; bool st = false;
-                if (!val(k, depth + 1, &sc, &st)) return false;
-                if (k == "elementsExported" && !st && !f.haveCount && !sc.empty() && sc.find_first_not_of("0123456789") == std::string::npos) {
-                    f.haveCount = true; f.count = std::atoll(sc.c_str());
+                Val v;
+                if (!val(depth + 1, role == 1 && k == "qualitySummary" ? 2 : 0, v)) return false;
+                if (role == 2 && k == "markerList") {
+                    if (f.haveList) dup = true;
+                    f.haveList = v.kind == Val::Arr && v.allStr;
+                    if (f.haveList) f.markers = std::move(v.strs);
+                } else if (role == 2 && k == "elementsExported") {
+                    if (f.haveCount) dup = true;
+                    f.haveCount = v.kind == Val::Int;
+                    if (f.haveCount) f.count = std::atoll(v.s.c_str());
                 }
                 ws();
                 if (i < s.size() && s[i] == ',') { ++i; continue; }
@@ -275,38 +347,40 @@ struct ManifestParser {
                 return false;
             }
         }
-        if (s[i] == '[') {
+        if (c == '[') {
+            out.kind = Val::Arr;
             ++i; ws();
-            const bool collect = key == "markerList" && !f.haveList;
-            std::vector<std::string> got;
-            bool allStr = true;
-            if (i < s.size() && s[i] == ']') ++i;
-            else for (;;) {
-                std::string sc; bool st = false;
-                if (!val("", depth + 1, &sc, &st)) return false;
-                if (st) got.push_back(sc); else allStr = false;
+            if (i < s.size() && s[i] == ']') { ++i; return true; }
+            for (;;) {
+                Val v;
+                if (!val(depth + 1, 0, v)) return false;
+                if (v.kind == Val::Str) out.strs.push_back(std::move(v.s)); else out.allStr = false;
                 ws();
                 if (i < s.size() && s[i] == ',') { ++i; continue; }
-                if (i < s.size() && s[i] == ']') { ++i; break; }
+                if (i < s.size() && s[i] == ']') { ++i; return true; }
                 return false;
             }
-            if (collect && allStr) { f.haveList = true; f.markers = std::move(got); }
-            return true;
         }
-        if (s[i] == '"') { std::string o; if (!str(o)) return false; if (scalar) *scalar = o; if (isStr) *isStr = true; return true; }
-        const size_t b = i;
-        while (i < s.size() && s[i] != ',' && s[i] != '}' && s[i] != ']' && s[i] != ' ' && s[i] != '\n' && s[i] != '\r' && s[i] != '\t') ++i;
-        if (i == b) return false;
-        if (scalar) *scalar = s.substr(b, i - b);
-        if (isStr) *isStr = false;
+        if (c == '"') { out.kind = Val::Str; return str(out.s); }
+        out.kind = Val::Other;
+        if (c == 't') return lit("true");
+        if (c == 'f') return lit("false");
+        if (c == 'n') return lit("null");
+        bool ni = false;
+        if (!num(out.s, ni)) return false;
+        if (ni) out.kind = Val::Int;
         return true;
     }
 };
 inline ManifestFields parseManifestFields(const std::string& text) {
     ManifestParser p(text);
-    std::string sc; bool st = false;
-    p.f.ok = p.val("", 0, &sc, &st);
-    if (p.f.ok) { p.ws(); p.f.ok = p.i == text.size(); }
+    p.ws();
+    ManifestParser::Val v;
+    // The document must be an object: qualitySummary is only ever read from the top-level object.
+    bool ok = p.i < text.size() && text[p.i] == '{' && p.val(0, 1, v);
+    if (ok) { p.ws(); ok = p.i == text.size() && !p.dup; }
+    p.f.ok = ok;
+    if (!ok) p.f = ManifestFields{};
     return p.f;
 }
 // Marker rows of the "## 4. Accepted-Style Element Inventory" table: lines "| `marker` | ...".
