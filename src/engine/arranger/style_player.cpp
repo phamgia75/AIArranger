@@ -38,6 +38,7 @@ bool StylePlayer::loadStyle(const uasf::StyleDefinition& style) noexcept {
 void StylePlayer::buildSectionInit() noexcept {
     section_init_.assign(style_.sections.size(), SectionInit{});
     for (auto& d : voice_default_) d = VoiceDefault{};
+    for (auto& d : cc7_default_) d = 0;
     for (size_t si = 0; si < style_.sections.size(); ++si) {
         auto& init = section_init_[si];
         uint8_t m[16] = {}, l[16] = {};
@@ -49,6 +50,10 @@ void StylePlayer::buildSectionInit() noexcept {
                 if (e.tick != 0) continue;
                 if (e.type == uasf::MidiEventType::ControlChange) {
                     if (e.data1 == 11) init.cc11_t0 = static_cast<uint16_t>(init.cc11_t0 | (1u << ch));
+                    else if (e.data1 == 7) {
+                        init.cc7_t0 = static_cast<uint16_t>(init.cc7_t0 | (1u << ch));
+                        if (e.data2 > 0 && cc7_default_[ch] == 0) cc7_default_[ch] = e.data2;
+                    }
                     else if (e.data1 == 0) m[ch] = e.data2;
                     else if (e.data1 == 32) l[ch] = e.data2;
                 } else if (e.type == uasf::MidiEventType::ProgramChange) {
@@ -60,7 +65,7 @@ void StylePlayer::buildSectionInit() noexcept {
     }
 }
 
-// Section entry: reset what a previous section may have left behind (CC11 faded to 0, other voice), only for
+// Section entry: reset what a previous section may have left behind (CC7/CC11 faded to 0, other voice), only for
 // channels this section plays but does not initialise itself. Fixed-size, allocation-free.
 void StylePlayer::emitSectionEntryState(size_t sectionIdx) noexcept {
     if (sectionIdx >= section_init_.size()) return;
@@ -79,6 +84,7 @@ void StylePlayer::emitSectionEntryState(size_t sectionIdx) noexcept {
             emit(uasf::MidiEventType::ControlChange, 32, voice_default_[ch].lsb);
             emit(uasf::MidiEventType::ProgramChange, voice_default_[ch].pc, 0);
         }
+        if (!(init.cc7_t0 & bit)) emit(uasf::MidiEventType::ControlChange, 7, cc7_default_[ch] ? cc7_default_[ch] : 100);
         if (!(init.cc11_t0 & bit)) emit(uasf::MidiEventType::ControlChange, 11, 127);
     }
 }

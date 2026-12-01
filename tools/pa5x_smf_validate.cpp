@@ -41,6 +41,10 @@ int main(int argc, char** argv) {
     const std::string sha = ai_arranger::exporters::korg::manifest_detail::sha256Hex(
         reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
     const std::string out = v::toJson(r, in.filename().string(), sha, bytes.size());
-    if (!json.empty()) std::ofstream(json, std::ios::binary) << out; else std::cout << out;
+    if (!json.empty()) {
+        std::ofstream f(json, std::ios::binary);
+        if (f.is_open()) { f << out; f.flush(); }
+        if (!f.is_open() || !f.good()) { std::cerr << "cannot write JSON output: " << json.filename().string() << "\n"; return 1; }
+    } else std::cout << out;
     return r.verdict == "FAIL" ? 2 : 0;
 }

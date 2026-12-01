@@ -117,10 +117,15 @@ int main() {
     {
         auto host = std::make_unique<ai_arranger::app::LiveHostComponent>();
         pump(200);
-        TEST("constructs at its design size", host->getWidth() == 720 && host->getHeight() == 460);
+        TEST("constructs at its design size", host->getWidth() == 720 && host->getHeight() == 500);
         for (const char* b : {"Start", "Stop", "Sync Start", "Intro 1", "Intro 2", "Intro 3", "A", "B", "C", "D", "Fill",
                               "Break", "Ending 1", "Ending 2", "Ending 3", "PANIC", "Refresh", "Load Style...", "Auto Fill"})
             TEST((juce::String("button present: ") + b).toRawUTF8(), find<juce::Button>(*host, b) != nullptr);
+        for (const char* b : {"Intro 1", "Intro 2", "Intro 3", "Ending 1", "Ending 2", "Ending 3", "Auto Fill"}) {
+            auto* btn = find<juce::Button>(*host, b);
+            TEST((juce::String("button visible & unclipped: ") + b).toRawUTF8(),
+                 btn && btn->isVisible() && host->getLocalBounds().contains(btn->getBounds()));
+        }
         TEST("starts stopped", section(*host).contains("(stopped)"));
 
         click(*host, "Start");

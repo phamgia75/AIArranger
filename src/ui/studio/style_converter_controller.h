@@ -35,6 +35,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <functional>
 #include <iomanip>
 #include <mutex>
@@ -862,6 +863,21 @@ private:
         }
         if (!conv_detail::writeTextFile(bundleDir / "manifest.json", formatConversionManifestJson(out.manifest))) {
             return failWrite(bundleDir / "manifest.json");
+        }
+        {   // authoritative KSV-020 on the sidecars as written (read back from disk)
+            auto slurp = [](const std::filesystem::path& f) {
+                std::ifstream in(f, std::ios::binary);
+                return std::string(std::istreambuf_iterator<char>(in), {});
+            };
+            const std::string parity = exporters::korg::quality::validateWrittenSidecars(
+                written.bytes, slurp(bundleDir / "style_edit_sheet.md"), slurp(bundleDir / "manifest.json"));
+            if (!parity.empty()) {
+                out.ok = false;
+                out.error = parity;
+                out.manifest.ok = false;
+                out.manifest.error = parity;
+                return out;
+            }
         }
 
         // Build clean UI inspection views

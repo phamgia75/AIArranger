@@ -77,13 +77,33 @@ inline Phase7BundleOutputs buildPhase7Bundle(const Phase7BundleInputs& in) {
     const Style& fin = *in.gate.final_style;
     o.marker_list_json = markerListJson(fin);
 
+    // ---- edit-sheet addendum -----------------------------------------------------------------------
+    std::ostringstream s;
+    s << "\n## 4. Accepted-Style Element Inventory (describes the exact `converted.mid`)\n\n"
+      << "- Requested mode: `" << in.gate.requested_mode << "` | effective mode: `" << in.gate.effective_mode << "` | gate decision: `" << in.gate_decision << "`\n"
+      << "- Rules applied by Mode B/C: ";
+    if (in.gate.mode_b_rule_ids.empty()) s << "none";
+    for (size_t i = 0; i < in.gate.mode_b_rule_ids.size(); ++i) s << (i ? ", " : "") << "`" << in.gate.mode_b_rule_ids[i] << "`";
+    s << "\n- Elements in the exported SMF: " << fin.elements.size() << (in.baseline ? " (Mode A baseline: " + std::to_string(in.baseline->elements.size()) + ")" : "") << "\n\n"
+      << "| Marker | Bars | Meter | NoteOns | Origin |\n|---|---|---|---|---|\n";
+    std::set<std::string> baseMarkers;
+    if (in.baseline) for (const auto& e : in.baseline->elements) baseMarkers.insert(e.marker);
+    for (const auto& el : fin.elements) {
+        uint64_t n = 0;
+        for (const auto& e : el.events) if ((e.status & 0xF0u) == 0x90u && e.d2 > 0) ++n;
+        const uint64_t bar = fin.ppqn ? uint64_t{fin.ppqn} * 4u * el.num / std::max<uint8_t>(el.den, 1) : 1;
+        s << "| `" << el.marker << "` | " << (bar ? el.length / bar : 0) << " | " << int(el.num) << "/" << int(el.den) << " | " << n << " | "
+          << (!in.baseline || baseMarkers.count(el.marker) ? "Mode A baseline element" : "ADDED by Mode B/C (set Key/Chord + Chord Table for this CV!)") << " |\n";
+    }
     validator::Options vo;
     vo.have_bundle = true;
     o.final_differs_from_baseline = in.baseline && markerListJson(*in.baseline) != o.marker_list_json;
     if (in.smf_bytes) {
-        // sheet addendum lists every final marker by construction; manifest embeds the same list
-        vo.style_edit_sheet_text = o.marker_list_json;
-        vo.manifest_text = o.marker_list_json;
+        // Provisional parity input in the real sidecar formats (inventory table / qualitySummary keys). The
+        // authoritative KSV-020 run is validateWrittenSidecars() on the files actually written.
+        vo.style_edit_sheet_text = s.str();
+        vo.manifest_text = "{\"qualitySummary\": {\"elementsExported\": " + std::to_string(fin.elements.size()) +
+                           ", \"markerList\": " + o.marker_list_json + "}}";
         o.smf = validator::validateBytes(*in.smf_bytes, vo);
     }
     GateInputs g = in.gate;
@@ -105,24 +125,6 @@ inline Phase7BundleOutputs buildPhase7Bundle(const Phase7BundleInputs& in) {
     }
     o.smf_json = in.smf_bytes ? validator::toJson(o.smf, "converted.mid", "", in.smf_bytes->size()) : std::string();
 
-    // ---- edit-sheet addendum -----------------------------------------------------------------------
-    std::ostringstream s;
-    s << "\n## 4. Accepted-Style Element Inventory (describes the exact `converted.mid`)\n\n"
-      << "- Requested mode: `" << in.gate.requested_mode << "` | effective mode: `" << in.gate.effective_mode << "` | gate decision: `" << in.gate_decision << "`\n"
-      << "- Rules applied by Mode B/C: ";
-    if (in.gate.mode_b_rule_ids.empty()) s << "none";
-    for (size_t i = 0; i < in.gate.mode_b_rule_ids.size(); ++i) s << (i ? ", " : "") << "`" << in.gate.mode_b_rule_ids[i] << "`";
-    s << "\n- Elements in the exported SMF: " << fin.elements.size() << (in.baseline ? " (Mode A baseline: " + std::to_string(in.baseline->elements.size()) + ")" : "") << "\n\n"
-      << "| Marker | Bars | Meter | NoteOns | Origin |\n|---|---|---|---|---|\n";
-    std::set<std::string> baseMarkers;
-    if (in.baseline) for (const auto& e : in.baseline->elements) baseMarkers.insert(e.marker);
-    for (const auto& el : fin.elements) {
-        uint64_t n = 0;
-        for (const auto& e : el.events) if ((e.status & 0xF0u) == 0x90u && e.d2 > 0) ++n;
-        const uint64_t bar = fin.ppqn ? uint64_t{fin.ppqn} * 4u * el.num / std::max<uint8_t>(el.den, 1) : 1;
-        s << "| `" << el.marker << "` | " << (bar ? el.length / bar : 0) << " | " << int(el.num) << "/" << int(el.den) << " | " << n << " | "
-          << (!in.baseline || baseMarkers.count(el.marker) ? "Mode A baseline element" : "ADDED by Mode B/C (set Key/Chord + Chord Table for this CV!)") << " |\n";
-    }
     const auto vc = voicesPerChannel(fin);
     std::ostringstream sw;
     for (const auto& [ch, list] : vc) {
@@ -149,6 +151,20 @@ inline Phase7BundleOutputs buildPhase7Bundle(const Phase7BundleInputs& in) {
     }
     o.soundmap_addendum = sm.str();
     return o;
+}
+
+// Authoritative KSV-020: re-validates the SMF bytes against the sidecar TEXT THAT WAS WRITTEN (read back from disk).
+// Returns an empty string when KSV-020 passes, otherwise a one-line failure description.
+inline std::string validateWrittenSidecars(const std::vector<uint8_t>& smf, const std::string& sheetText,
+                                           const std::string& manifestText) {
+    validator::Options vo;
+    vo.have_bundle = true;
+    vo.style_edit_sheet_text = sheetText;
+    vo.manifest_text = manifestText;
+    const auto r = validator::validateBytes(smf, vo);
+    const auto* c = r.find("KSV-020");
+    if (c && c->status == "PASS") return {};
+    return "KSV-020 sidecar parity failed" + (c && !c->samples.empty() ? ": " + c->samples.front() : std::string());
 }
 
 }  // namespace ai_arranger::exporters::korg::quality

@@ -9,12 +9,10 @@
 //   1. Same-tick differing CC7/CC10/CC11/CC64/CC91/CC93/Bank/PC on one channel: last value wins
 //      (the effective behavior), earlier ones are removed. Nothing else is rewritten.
 //   2. Same-tick ordering NoteOff -> controllers -> NoteOn (only when a controller trails a NoteOn).
-//   3. A note-bearing track whose section has no tick-0 CC7/CC11 (CC10 when it differs) gets one ONLY when the
-//      previous element left that channel at a level the next section must not inherit (CC7/CC11 below 100,
-//      or a pan that differs from the style's own). The value is the style's most common non-silent
-//      tick-0 value for that channel (never a blind 127), so intentional in-section fades are untouched,
-//      an Ending fade-out cannot decide the next section's level, and styles that never leave default
-//      state are not rewritten (KSV-015 still advises explicit init as a WARN).
+//   3. Every note-bearing track whose element has no tick-0 CC7/CC11 gets explicit ones (CC10 only when the
+//      previous element left a pan that differs from the style's own), so random-access entry never inherits a
+//      neighbour's state. The value is the style's most common non-silent tick-0 value for that channel (never
+//      a blind 127); existing tick-0 values and intentional in-section fades are untouched.
 //   4. A sustain/bend left open by the previous element is released at tick 0 of the next one, and
 //      any element that still ends open is closed on its last tick.
 // Inserted events are tagged NoteProvenance::Synthesized so the fidelity ledger can account for them.
@@ -184,9 +182,11 @@ inline SectionControllerStats normalizeSectionControllerState(Style& style) {
             const uint8_t sb = static_cast<uint8_t>(0xB0u | ch);
             if (hasNote[ch]) {
                 const int h7 = homeValue(ch, 7, kDefault7), h10 = homeValue(ch, 10, kDefault10), h11 = homeValue(ch, 11, kDefault11);
-                if (!tick0Cc[ch].count(7) && prev7[ch] >= 0 && prev7[ch] < 100 && prev7[ch] != h7) { tick0Adds.push_back(synth(sb, 7, static_cast<uint8_t>(h7), 0)); ++st.tick0_cc7_added; }
+                // random access (Pa5X jumps straight into any element) must never depend on the previous element in file
+                // order: every note-bearing track gets explicit audible tick-0 CC7/CC11 unless the source already has them
+                if (!tick0Cc[ch].count(7)) { tick0Adds.push_back(synth(sb, 7, static_cast<uint8_t>(h7), 0)); ++st.tick0_cc7_added; }
                 if (!tick0Cc[ch].count(10) && prev10[ch] >= 0 && prev10[ch] != h10) { tick0Adds.push_back(synth(sb, 10, static_cast<uint8_t>(h10), 0)); ++st.tick0_cc10_added; }
-                if (!tick0Cc[ch].count(11) && prev11[ch] >= 0 && prev11[ch] < 100 && prev11[ch] != h11) { tick0Adds.push_back(synth(sb, 11, static_cast<uint8_t>(h11), 0)); ++st.tick0_cc11_added; }
+                if (!tick0Cc[ch].count(11)) { tick0Adds.push_back(synth(sb, 11, static_cast<uint8_t>(h11), 0)); ++st.tick0_cc11_added; }
             }
             if (hasNote[ch] || tick0Cc[ch].count(64) || hasTick0Pb[ch]) {
                 if (sustain[ch] >= 64 && !tick0Cc[ch].count(64)) { tick0Adds.push_back(synth(sb, 64, 0, 0)); ++st.entry_sustain_releases; }
@@ -206,6 +206,23 @@ inline SectionControllerStats normalizeSectionControllerState(Style& style) {
                 ++pos;
             }
             el.events.insert(el.events.begin() + static_cast<std::ptrdiff_t>(pos), tick0Adds.begin(), tick0Adds.end());
+            // same canonical tick-0 order the exporter uses (Bank/PC, then controllers grouped by channel in source
+            // order, then notes) so a reopened export re-exports byte-identically
+            auto rank = [](const Event& e) {
+                const uint8_t hi = e.status & 0xF0u;
+                if (hi == 0xB0u && e.d1 == 0) return 0;
+                if (hi == 0xB0u && e.d1 == 32) return 1;
+                if (hi == 0xC0u) return 2;
+                if (hi == 0x80u) return 4;
+                if (hi == 0x90u) return 5;
+                return 3;
+            };
+            auto end0 = el.events.begin();
+            while (end0 != el.events.end() && end0->tick == 0) ++end0;
+            std::stable_sort(el.events.begin(), end0, [&](const Event& a, const Event& b) {
+                const int ra = rank(a), rb = rank(b);
+                return std::make_tuple(ra, a.status, ra == 3 ? uint8_t{0} : a.d1) < std::make_tuple(rb, b.status, rb == 3 ? uint8_t{0} : b.d1);
+            });
         }
         // recompute end state from the final stream (entry releases included) and close what is still open
         std::array<int, 16> fs{}, fb{};
@@ -224,7 +241,22 @@ inline SectionControllerStats normalizeSectionControllerState(Style& style) {
             const uint32_t last = el.length - 1;
             std::vector<Event> closes;
             for (int ch = 8; ch < 16; ++ch) {
-                if (fs[ch] >= 64) { closes.push_back(synth(static_cast<uint8_t>(0xB0u | ch), 64, 0, last)); ++st.end_sustain_closes; fs[ch] = 0; }
+                if (fs[ch] >= 64) {
+                    // an existing CC64 on this exact tick is turned off in place (a 2nd same-tick CC64 would be a KSV-013 conflict)
+                    bool replaced = false;
+                    for (auto& e : el.events)
+                        if (e.tick == last && (e.status & 0xF0u) == 0xB0u && (e.status & 0x0Fu) == static_cast<unsigned>(ch) && e.d1 == 64 && e.d2 != 0) {
+                            // ledger: the original event is replaced by a synthesized close
+                            ++st.same_tick_events_removed;
+                            if (e.provenance_bucket == static_cast<uint8_t>(NoteProvenance::Synthesized)) ++st.removed_synthesized_events;
+                            else ++st.removed_source_events;
+                            e.d2 = 0; e.provenance_id = 0; e.provenance_bucket = static_cast<uint8_t>(NoteProvenance::Synthesized);
+                            replaced = true;
+                        }
+                    if (!replaced) closes.push_back(synth(static_cast<uint8_t>(0xB0u | ch), 64, 0, last));
+                    ++st.end_sustain_closes;
+                    fs[ch] = 0;
+                }
                 if (fb[ch] != 8192) { closes.push_back(synth(static_cast<uint8_t>(0xE0u | ch), 0x00, 0x40, last)); ++st.end_pitchbend_closes; fb[ch] = 8192; }
             }
             if (!closes.empty()) {

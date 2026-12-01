@@ -1017,6 +1017,23 @@ SingleConvertOutcome convertOneStyle(
             outcome.manifest.error = "cannot write bundle manifest.json";
             return outcome;
         }
+        {   // authoritative KSV-020: validate against the sidecars as actually written
+            std::string sheetBack, manBack;
+            if (!readTextFile(*outBundleDir / "style_edit_sheet.md", sheetBack) || !readTextFile(*outBundleDir / "manifest.json", manBack)) {
+                outcome.exit_code = 1;
+                outcome.manifest.ok = false;
+                outcome.manifest.error = "cannot read back bundle sidecars";
+                return outcome;
+            }
+            const std::string parity = quality::validateWrittenSidecars(written.bytes, sheetBack, manBack);
+            if (!parity.empty()) {
+                outcome.exit_code = 2;
+                outcome.manifest.ok = false;
+                outcome.manifest.error = parity;
+                if (!quietStdout) std::cerr << parity << "\n";
+                return outcome;
+            }
+        }
         if (!quietStdout) {
             std::cout << "Wrote bundle " << outBundleDir->string() << " (" << artifacts.size()
                       << " hashed artifacts + manifest.json)\n";

@@ -143,7 +143,7 @@ LiveHostComponent::LiveHostComponent() {
     driver_.start();       // boot engine + open CoreMIDI (safe with 0 devices)
     refreshDevices();
     startTimerHz(30);
-    setSize(720, 460);
+    setSize(720, 500);
 }
 
 LiveHostComponent::~LiveHostComponent() {
@@ -282,6 +282,7 @@ void LiveHostComponent::resized() {
     }
     area.removeFromTop(8);
 
+    // two rows so every section button stays inside the default 720 px window (no right-edge clipping)
     auto sectionRow = area.removeFromTop(34);
     for (auto* b : {&introBtn_, &intro2Btn_, &intro3Btn_}) {
         b->setBounds(sectionRow.removeFromLeft(62));
@@ -292,17 +293,18 @@ void LiveHostComponent::resized() {
         b->setBounds(sectionRow.removeFromLeft(44));
         sectionRow.removeFromLeft(4);
     }
-    sectionRow.removeFromLeft(6);
-    fillBtn_.setBounds(sectionRow.removeFromLeft(64));
-    sectionRow.removeFromLeft(6);
-    breakBtn_.setBounds(sectionRow.removeFromLeft(64));
-    sectionRow.removeFromLeft(6);
+    area.removeFromTop(6);
+    auto sectionRow2 = area.removeFromTop(34);
+    fillBtn_.setBounds(sectionRow2.removeFromLeft(64));
+    sectionRow2.removeFromLeft(6);
+    breakBtn_.setBounds(sectionRow2.removeFromLeft(64));
+    sectionRow2.removeFromLeft(6);
     for (auto* b : {&endingBtn_, &ending2Btn_, &ending3Btn_}) {
-        b->setBounds(sectionRow.removeFromLeft(68));
-        sectionRow.removeFromLeft(4);
+        b->setBounds(sectionRow2.removeFromLeft(68));
+        sectionRow2.removeFromLeft(4);
     }
-    sectionRow.removeFromLeft(10);
-    autoFillBtn_.setBounds(sectionRow.removeFromLeft(100));
+    sectionRow2.removeFromLeft(10);
+    autoFillBtn_.setBounds(sectionRow2.removeFromLeft(100));
     area.removeFromTop(10);
 
     auto bottom = area.removeFromTop(34);

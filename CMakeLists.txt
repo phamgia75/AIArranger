@@ -260,8 +260,9 @@ foreach(test_file ${EXPORTER_TEST_SRC})
     target_compile_definitions(${test_name} PRIVATE
         CORPUS_DIR="${AIARR_GENOS_CORPUS_DIR}"
         REPO_DIR="${CMAKE_SOURCE_DIR}"
-        CONVERT_BIN="$<TARGET_FILE:aiarranger-convert>")
-    add_dependencies(${test_name} aiarranger-convert)   # the CLI exit-code test runs it
+        CONVERT_BIN="$<TARGET_FILE:aiarranger-convert>"
+        SMF_VALIDATE_BIN="$<TARGET_FILE:aiarranger-smf-validate>")
+    add_dependencies(${test_name} aiarranger-convert aiarranger-smf-validate)   # the CLI tests run them
     aiarr_add_test(${test_name})
 endforeach()
 

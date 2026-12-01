@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <sys/wait.h>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -75,6 +76,41 @@ int main() {
         s.elements = {e};
         normalizeSectionControllerState(s);
         TEST("M6: in-section fade CC11->0 preserved", hasCcAt(s.elements[0], 8, 11, 1700));
+    }
+    // ── Round-2 P1-1: random-access entry (later Ending fades CC11->0, earlier Variation has no tick-0 CC7/CC11) ──
+    {
+        Style s = baseStyle();
+        Element v = makeEl("v1cv1"), e = makeEl("e1cv1");
+        v.events = {ev(0, 0x98, 60, 90), ev(480, 0x88, 60, 0)};
+        e.events = {ev(0, 0xB8, 7, 100), ev(0, 0xB8, 11, 127), ev(0, 0x98, 60, 90), ev(1700, 0xB8, 11, 0), ev(1800, 0x88, 60, 0)};
+        s.elements = {v, e};
+        normalizeSectionControllerState(s);
+        auto val = [](const Element& el, uint8_t cc) { int r = -1; for (const auto& x : el.events) if (x.tick == 0 && x.status == 0xB8 && x.d1 == cc) r = x.d2; return r; };
+        TEST("R2 P1-1: earlier Variation has audible explicit tick-0 CC7", val(s.elements[0], 7) > 0);
+        TEST("R2 P1-1: earlier Variation has audible explicit tick-0 CC11", val(s.elements[0], 11) > 0);
+        TEST("R2 P1-1: Ending keeps its own tick-0 values and mid fade", val(s.elements[1], 11) == 127 && hasCcAt(s.elements[1], 8, 11, 1700));
+        bool noDup = true;
+        for (const auto& el : s.elements) {
+            int n7 = 0, n11 = 0;
+            for (const auto& x : el.events) if (x.tick == 0 && x.status == 0xB8) { n7 += x.d1 == 7; n11 += x.d1 == 11; }
+            if (n7 > 1 || n11 > 1) noDup = false;
+        }
+        TEST("R2 P1-1: no same-tick CC7/CC11 duplicates", noDup);
+    }
+    // ── Round-2 P2-1: CC64=127 already on the last tick must not gain a 2nd same-tick CC64 ──
+    {
+        Style s = baseStyle();
+        Element e = makeEl("v1cv1", 1);
+        e.events = {ev(0, 0xB8, 7, 100), ev(0, 0xB8, 11, 127), ev(0, 0x98, 60, 90), ev(480, 0x88, 60, 0), ev(1919, 0xB8, 64, 127)};
+        s.elements = {e};
+        normalizeSectionControllerState(s);
+        int n = 0, v = -1;
+        for (const auto& x : s.elements[0].events) if (x.tick == 1919 && x.status == 0xB8 && x.d1 == 64) { ++n; v = x.d2; }
+        TEST("R2 P2-1: exactly one CC64 at the last tick, value 0", n == 1 && v == 0);
+        const auto w = write(s);
+        bool k13 = false;
+        if (w.ok) for (const auto& c : validator::validateBytes(w.bytes).checks) if (c.id == "KSV-013") k13 = c.status == "PASS";
+        TEST("R2 P2-1: KSV-013 PASS", k13);
     }
     // ── M5: section fingerprints & collapse ──
     {
@@ -172,6 +208,20 @@ int main() {
             TEST((label + ": no jazz split without Jazz evidence").c_str(), acc.find("jazz_cv_melody_split applied=yes") == std::string::npos);
             TEST((label + ": no /Users or /tmp leaks in bundle text").c_str(), acc.find("/Users/") == std::string::npos && rep.find("/Users/") == std::string::npos);
         }
+        fs::remove_all(work);
+    }
+    // ── aiarranger-smf-validate: --json to an impossible directory must exit 1 (not 0) ──
+    {
+        const fs::path fx = fs::path(REPO_DIR) / "tests" / "fixtures" / "p7m1_synthetic_rockballad_incident.sty";
+        const fs::path work = fs::temp_directory_path() / "p7_validate_io";
+        fs::remove_all(work); fs::create_directories(work);
+        const std::string mid = (work / "x.mid").string();
+        std::system((std::string("\"") + CONVERT_BIN + "\" --input \"" + fx.string() + "\" --target pa5x --output \"" + mid + "\" > /dev/null 2>&1").c_str());
+        auto code = [](int rc) { return WIFEXITED(rc) ? WEXITSTATUS(rc) : -1; };
+        const std::string base = std::string("\"") + SMF_VALIDATE_BIN + "\" \"" + mid + "\" --json ";
+        TEST("smf-validate: writable --json exits 0 or 2 (never 1)", code(std::system((base + "\"" + (work / "ok.json").string() + "\" > /dev/null 2>&1").c_str())) != 1);
+        TEST("smf-validate: impossible --json directory exits 1",
+             code(std::system((base + "\"" + (work / "no_such_dir" / "o.json").string() + "\" > /dev/null 2>&1").c_str())) == 1);
         fs::remove_all(work);
     }
     // ── CC0 synthetic corpus (Dev 4 / Held-Out 4): every fixture x all modes ──

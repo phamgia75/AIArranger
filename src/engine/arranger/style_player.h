@@ -114,11 +114,13 @@ private:
     struct SectionInit {
         uint16_t used = 0;          // channels with NoteOn
         uint16_t cc11_t0 = 0;       // channels whose section sets CC11 at tick 0
+        uint16_t cc7_t0 = 0;        // channels whose section sets CC7 at tick 0
         uint16_t prog_t0 = 0;       // channels whose section sets Program at tick 0
     };
     struct VoiceDefault { bool valid = false; uint8_t msb = 0, lsb = 0, pc = 0; };
     std::vector<SectionInit> section_init_;
     VoiceDefault             voice_default_[16]{};
+    uint8_t                  cc7_default_[16]{};   // style's first non-zero tick-0 CC7 per channel (100 if none)
     void buildSectionInit() noexcept;
     void emitSectionEntryState(size_t sectionIdx) noexcept;
 

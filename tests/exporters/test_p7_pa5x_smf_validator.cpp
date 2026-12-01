@@ -298,10 +298,29 @@ int main() {
         TEST("KSV-019 present/missing element lists", !r.present_elements.empty() && !r.missing_elements.empty());
         b = good(); b.ev.erase(std::remove_if(b.ev.begin(), b.ev.end(), [](auto& e) { return e.second[0] == 0xC8; }), b.ev.end());
         TEST("KSV-019 note-bearing track lacking Bank/PC warns", st(run(b), "KSV-019") == "WARN");
-        Options bo; bo.have_bundle = true; bo.style_edit_sheet_text = "v1cv1 e1cv1"; bo.manifest_text = "[\"v1cv1\",\"e1cv1\"]";
+        auto sheet = [](std::initializer_list<const char*> ms) {
+            std::string t = "# x\n## 4. Accepted-Style Element Inventory (describes the exact `converted.mid`)\n\n| Marker | Bars |\n|---|---|\n";
+            for (auto m : ms) t += std::string("| `") + m + "` | 4 |\n";
+            return t + "\n## 5. Checklist\n";
+        };
+        auto man = [](int n, const char* list, const char* notes = "") {
+            return std::string("{\"qualitySummary\": {\"elementsExported\": ") + std::to_string(n) + ", \"markerList\": " + list +
+                   "}, \"notes\": \"" + notes + "\"}";
+        };
+        Options bo; bo.have_bundle = true; bo.style_edit_sheet_text = sheet({"v1cv1", "e1cv1"}); bo.manifest_text = man(2, "[\"v1cv1\", \"e1cv1\"]");
         TEST("KSV-020 matching bundle passes", st(run(good(), bo), "KSV-020") == "PASS" && run(good(), bo).find("KSV-020")->applicable);
-        bo.manifest_text = "[\"v1cv1\"]";
+        bo.manifest_text = man(1, "[\"v1cv1\"]");
         TEST("KSV-020 marker missing from manifest fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"elementsExported\": 0, \"markerList\": [], \"notes\": \"v1cv1 e1cv1\"}";
+        TEST("KSV-020 empty markerList with marker names in notes fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = man(2, "[\"v1cv1\", \"e1cv1\"]");
+        bo.style_edit_sheet_text = "v1cv1 e1cv1 only in prose";
+        TEST("KSV-020 sheet without inventory rows fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.style_edit_sheet_text = sheet({"v1cv1", "e1cv1"});
+        bo.manifest_text = man(3, "[\"v1cv1\", \"e1cv1\"]");
+        TEST("KSV-020 elementsExported mismatch fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"markerList\": [\"v1cv1\", \"e1cv1\"";
+        TEST("KSV-020 malformed manifest fails", st(run(good(), bo), "KSV-020") == "FAIL");
     }
 
     std::printf("\n%d passed, %d failed\n", passes, failures);

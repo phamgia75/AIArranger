@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <map>
 #include <set>
@@ -225,6 +226,106 @@ inline bool validMarker(std::string_view m) {
     if (k == 'f') return n <= 4 && cv <= 2;
     if (k == 'e') return n <= 3 && cv <= 2;
     return false;
+}
+
+// KSV-020 sidecar parsing (strict: real JSON keys / real table rows, never substring search).
+struct ManifestFields {
+    bool ok = false, haveList = false, haveCount = false;
+    std::vector<std::string> markers;
+    long long count = -1;
+};
+struct ManifestParser {
+    const std::string& s;
+    size_t i = 0;
+    ManifestFields f;
+    explicit ManifestParser(const std::string& t) : s(t) {}
+    void ws() { while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i; }
+    bool str(std::string& o) {
+        if (i >= s.size() || s[i] != '"') return false;
+        for (++i; i < s.size() && s[i] != '"'; ++i) {
+            if (s[i] == '\\' && ++i >= s.size()) return false;
+            o += s[i];
+        }
+        if (i >= s.size()) return false;
+        ++i;
+        return true;
+    }
+    // scalar out: token text; isStr: whether it was a JSON string
+    bool val(const std::string& key, int depth, std::string* scalar, bool* isStr) {
+        ws();
+        if (depth > 64 || i >= s.size()) return false;
+        if (s[i] == '{') {
+            ++i; ws();
+            if (i < s.size() && s[i] == '}') { ++i; return true; }
+            for (;;) {
+                ws();
+                std::string k;
+                if (!str(k)) return false;
+                ws();
+                if (i >= s.size() || s[i] != ':') return false;
+                ++i;
+                std::string sc; bool st = false;
+                if (!val(k, depth + 1, &sc, &st)) return false;
+                if (k == "elementsExported" && !st && !f.haveCount && !sc.empty() && sc.find_first_not_of("0123456789") == std::string::npos) {
+                    f.haveCount = true; f.count = std::atoll(sc.c_str());
+                }
+                ws();
+                if (i < s.size() && s[i] == ',') { ++i; continue; }
+                if (i < s.size() && s[i] == '}') { ++i; return true; }
+                return false;
+            }
+        }
+        if (s[i] == '[') {
+            ++i; ws();
+            const bool collect = key == "markerList" && !f.haveList;
+            std::vector<std::string> got;
+            bool allStr = true;
+            if (i < s.size() && s[i] == ']') ++i;
+            else for (;;) {
+                std::string sc; bool st = false;
+                if (!val("", depth + 1, &sc, &st)) return false;
+                if (st) got.push_back(sc); else allStr = false;
+                ws();
+                if (i < s.size() && s[i] == ',') { ++i; continue; }
+                if (i < s.size() && s[i] == ']') { ++i; break; }
+                return false;
+            }
+            if (collect && allStr) { f.haveList = true; f.markers = std::move(got); }
+            return true;
+        }
+        if (s[i] == '"') { std::string o; if (!str(o)) return false; if (scalar) *scalar = o; if (isStr) *isStr = true; return true; }
+        const size_t b = i;
+        while (i < s.size() && s[i] != ',' && s[i] != '}' && s[i] != ']' && s[i] != ' ' && s[i] != '\n' && s[i] != '\r' && s[i] != '\t') ++i;
+        if (i == b) return false;
+        if (scalar) *scalar = s.substr(b, i - b);
+        if (isStr) *isStr = false;
+        return true;
+    }
+};
+inline ManifestFields parseManifestFields(const std::string& text) {
+    ManifestParser p(text);
+    std::string sc; bool st = false;
+    p.f.ok = p.val("", 0, &sc, &st);
+    if (p.f.ok) { p.ws(); p.f.ok = p.i == text.size(); }
+    return p.f;
+}
+// Marker rows of the "## 4. Accepted-Style Element Inventory" table: lines "| `marker` | ...".
+inline std::vector<std::string> parseSheetMarkers(const std::string& text) {
+    std::vector<std::string> out;
+    const size_t at = text.find("## 4. Accepted-Style Element Inventory");
+    if (at == std::string::npos) return out;
+    std::istringstream in(text.substr(at));
+    std::string line;
+    std::getline(in, line);
+    while (std::getline(in, line)) {
+        if (line.rfind("## ", 0) == 0) break;
+        if (line.rfind("| `", 0) != 0) continue;
+        const size_t e = line.find('`', 3);
+        if (e == std::string::npos) continue;
+        const std::string m = line.substr(3, e - 3);
+        if (validMarker(m)) out.push_back(m);
+    }
+    return out;
 }
 
 inline bool statefulCc(uint8_t cc) {
@@ -626,11 +727,27 @@ inline Result validateBytes(const uint8_t* data, size_t n, const Options& opt = 
 
     // KSV-020 bundle parity
     if (opt.have_bundle) {
-        for (const auto& el : els) {
-            if (!validMarker(el.name)) continue;
-            if (opt.style_edit_sheet_text.find(el.name) == std::string::npos) add(k20, "marker '" + el.name + "' missing from style_edit_sheet.md");
-            if (opt.manifest_text.find(el.name) == std::string::npos) add(k20, "marker '" + el.name + "' missing from manifest.json");
+        std::vector<std::string> smf;
+        for (const auto& el : els) if (validMarker(el.name)) smf.push_back(el.name);
+        const std::set<std::string> want(smf.begin(), smf.end());
+        auto compare = [&](const std::vector<std::string>& got, const std::string& where) {
+            const std::set<std::string> have(got.begin(), got.end());
+            if (got.size() != smf.size() || have != want) {
+                for (const auto& m : want) if (!have.count(m)) add(k20, "marker '" + m + "' missing from " + where);
+                for (const auto& m : have) if (!want.count(m)) add(k20, "marker '" + m + "' in " + where + " is not in the SMF");
+                if (got.size() != smf.size()) add(k20, where + " lists " + std::to_string(got.size()) + " markers, SMF has " + std::to_string(smf.size()));
+            }
+        };
+        const auto mf = validator_detail::parseManifestFields(opt.manifest_text);
+        if (!mf.ok) add(k20, "manifest.json is not valid JSON");
+        else if (!mf.haveList) add(k20, "manifest.json has no markerList array");
+        else {
+            compare(mf.markers, "manifest.json markerList");
+            if (!mf.haveCount) add(k20, "manifest.json has no integer elementsExported");
+            else if (mf.count != static_cast<long long>(smf.size()))
+                add(k20, "manifest.json elementsExported " + std::to_string(mf.count) + " != SMF elements " + std::to_string(smf.size()));
         }
+        compare(validator_detail::parseSheetMarkers(opt.style_edit_sheet_text), "style_edit_sheet.md inventory");
     } else {
         k20.applicable = false;
         k20.samples.push_back("not requested (no bundle supplied)");
