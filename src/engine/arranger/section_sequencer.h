@@ -39,10 +39,11 @@ public:
     // Tick of the bar boundary at which the last switch was committed by
     // advance() — the musical origin of the section that just started.
     int64_t lastBarStart() const noexcept { return last_bar_start_.load(std::memory_order_acquire); }
-    void queueIntro() noexcept;
+    // n = 1..3 picks Intro n / Ending n exactly (no-op if the style lacks it); 0 = first available (legacy).
+    void queueIntro(int n = 0) noexcept;
     void queueFill() noexcept;
     void queueBreak() noexcept;
-    void queueEnding() noexcept;
+    void queueEnding(int n = 0) noexcept;
 
     // ── Realtime query ────────────────────────────────────────────
     SequencerState getState() const noexcept;

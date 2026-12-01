@@ -51,10 +51,10 @@ public:
     bool start(int introSectionIndex = 0) noexcept;
     void stop() noexcept;
     void panic() noexcept;
-    void intro() noexcept;
+    void intro(int n = 0) noexcept;   // n = 1..3 exact Intro n, 0 = first
     void fill() noexcept;
     void breakSection() noexcept;
-    void ending() noexcept;
+    void ending(int n = 0) noexcept;  // n = 1..3 exact Ending n, 0 = first
     // Variation change (Main X -> Main Y), bar-quantized. With auto-fill on
     // (arranger-engine-spec §5.3): from a playing Main X it plays X's Fill (or
     // the nearest fill) and lands on Y; while an Intro / Fill / Break plays it
@@ -108,6 +108,19 @@ private:
     // Last relative tick (within the current section) already dispatched.
     // -1 means "nothing dispatched yet" so tick-0 events still fire.
     int64_t section_rel_cursor_{-1};
+
+    // P7-M5: per-section channel state resolved at load (non-realtime) so section entry never inherits the
+    // previous section's CC11/Bank/PC. Read-only in tick(): no allocation, no locks.
+    struct SectionInit {
+        uint16_t used = 0;          // channels with NoteOn
+        uint16_t cc11_t0 = 0;       // channels whose section sets CC11 at tick 0
+        uint16_t prog_t0 = 0;       // channels whose section sets Program at tick 0
+    };
+    struct VoiceDefault { bool valid = false; uint8_t msb = 0, lsb = 0, pc = 0; };
+    std::vector<SectionInit> section_init_;
+    VoiceDefault             voice_default_[16]{};
+    void buildSectionInit() noexcept;
+    void emitSectionEntryState(size_t sectionIdx) noexcept;
 
     // Main section that Intro / Fill / Break hand back to when they end
     // (the most recently played Main; -1 = first Main in the style).

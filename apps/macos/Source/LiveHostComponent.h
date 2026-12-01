@@ -49,9 +49,9 @@ private:
 
     juce::TextButton refreshBtn_{"Refresh"}, loadBtn_{"Load Style..."},
                      startBtn_{"Start"}, stopBtn_{"Stop"}, syncBtn_{"Sync Start"},
-                     introBtn_{"Intro"}, varA_{"A"}, varB_{"B"}, varC_{"C"},
+                     introBtn_{"Intro 1"}, intro2Btn_{"Intro 2"}, intro3Btn_{"Intro 3"}, varA_{"A"}, varB_{"B"}, varC_{"C"},
                      varD_{"D"}, fillBtn_{"Fill"}, breakBtn_{"Break"},
-                     endingBtn_{"Ending"}, panicBtn_{"PANIC"},
+                     endingBtn_{"Ending 1"}, ending2Btn_{"Ending 2"}, ending3Btn_{"Ending 3"}, panicBtn_{"PANIC"},
                      resourcesBtn_{"Sound Tools..."},   // Sounds & Resources window (reads; writes only new package folders)
                      studioBtn_{"Studio..."};           // AI Music Studio window (the same tools in one sidebar layout)
     juce::ToggleButton autoFillBtn_{"Auto Fill"};   // spec §5.3

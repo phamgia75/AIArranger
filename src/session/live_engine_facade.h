@@ -75,10 +75,10 @@ public:
     bool transportStop()  noexcept { return push(control::ControlAction::Stop); }
     // Sync Start: arm the engine; the first detected chord fires playback.
     bool syncStart()      noexcept { return push(control::ControlAction::SyncArm); }
-    bool intro()          noexcept { return push(control::ControlAction::Intro); }
+    bool intro(int n = 0)  noexcept { return push(control::ControlAction::Intro, n); }   // n = 1..3, 0 = first
     bool fill()           noexcept { return push(control::ControlAction::Fill); }
     bool breakSection()   noexcept { return push(control::ControlAction::Break); }
-    bool ending()         noexcept { return push(control::ControlAction::Ending); }
+    bool ending(int n = 0) noexcept { return push(control::ControlAction::Ending, n); }
     bool panic()          noexcept { return push(control::ControlAction::Panic); }
     // variation 0..3 -> A..D; out-of-range ignored (returns false).
     bool setVariation(int index) noexcept;
