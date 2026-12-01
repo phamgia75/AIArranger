@@ -61,6 +61,15 @@ inline const char* conversionModeName(ConversionMode mode) noexcept {
 //   Other          = analysis confidently classified a non-Jazz genre (Rock/Ballad/Pop/Funk/Latin/...): jazz split OFF
 enum class GenreEvidence : uint8_t { Unspecified = 0, UnknownAbstain, Jazz, Other };
 
+inline const char* genreEvidenceName(GenreEvidence g) noexcept {
+    switch (g) {
+        case GenreEvidence::UnknownAbstain: return "UnknownAbstain";
+        case GenreEvidence::Jazz: return "Jazz";
+        case GenreEvidence::Other: return "Other";
+        default: return "Unspecified";
+    }
+}
+
 struct EnhanceOptions {
     // ── Mode Switch (DEFAULT = Mode A Faithful -> guaranteed 0 mutations!) ──
     ConversionMode mode = ConversionMode::Faithful;

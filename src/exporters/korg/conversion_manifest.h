@@ -317,6 +317,9 @@ struct ConversionManifest {
 
     // Quality & safety summary counters.
     uint32_t elements_exported = 0;
+    std::vector<std::string> exported_markers;   // P7-M5: exact marker list of the written SMF (sidecar parity, KSV-020)
+    std::string accepted_mode;                   // P7-M5: effective mode of the written SMF (empty = legacy)
+    std::string uasf_scope;                      // P7-M5: what style.uasf describes
     uint32_t cv_splits_created = 0;
     uint32_t same_pitch_overlaps_fixed = 0;
     uint32_t zero_length_notes_fixed = 0;
@@ -489,6 +492,7 @@ inline ConversionManifest buildConversionManifest(
     m.track_resolutions = buildTrackSoundResolutions(rep);
 
     m.elements_exported = static_cast<uint32_t>(style.elements.size());
+    for (const auto& el : style.elements) m.exported_markers.push_back(el.marker);
     m.cv_splits_created = rep.cv_splits_created;
     m.same_pitch_overlaps_fixed = rep.same_pitch_overlaps_fixed;
     m.zero_length_notes_fixed = rep.zero_length_notes_fixed;
@@ -602,6 +606,11 @@ inline std::string formatConversionManifestJson(const ConversionManifest& m) {
 
     out << "  \"qualitySummary\": {\n";
     out << "    \"elementsExported\": " << m.elements_exported << ",\n";
+    out << "    \"markerList\": [";
+    for (size_t mi = 0; mi < m.exported_markers.size(); ++mi) out << (mi ? ", " : "") << "\"" << m.exported_markers[mi] << "\"";
+    out << "],\n";
+    if (!m.accepted_mode.empty()) out << "    \"acceptedMode\": \"" << m.accepted_mode << "\",\n";
+    if (!m.uasf_scope.empty()) out << "    \"styleUasfScope\": \"" << m.uasf_scope << "\",\n";
     out << "    \"cvSplitsCreated\": " << m.cv_splits_created << ",\n";
     out << "    \"samePitchOverlapsFixed\": " << m.same_pitch_overlaps_fixed << ",\n";
     out << "    \"zeroLengthNotesFixed\": " << m.zero_length_notes_fixed << ",\n";

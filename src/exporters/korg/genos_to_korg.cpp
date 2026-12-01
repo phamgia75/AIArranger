@@ -902,7 +902,8 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             secOtherEvs += to;
         }
         if (!baseMarker) {
-            row.note = "Break not exported: marker form unconfirmed on Pa5X, Genos break import open (#26)";
+            row.note = "Break not exported: marker form unconfirmed on Pa5X, Genos break import open (#26); source section '" + sec.name +
+                       "' (" + std::to_string(secNoteOns) + " notes) is withheld by --break-policy withhold and accounted in the ledger as section_not_exported; use --break-policy cap to export it as a 1-bar 'br'";
             rep.dropped[kDropSection] += static_cast<uint32_t>(secEvents);
             rep.fidelity_ledger.addSuppressedEvents(secNoteOns, "section_not_exported", true);
             rep.fidelity_ledger.addSuppressedEvents(secOtherEvs, "section_not_exported", false);
