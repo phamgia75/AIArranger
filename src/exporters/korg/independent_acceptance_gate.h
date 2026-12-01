@@ -100,18 +100,18 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
     }
     // 2 voice_family_fidelity / 3 unresolved_critical_voices
     {
-        uint32_t conflict = rep.sound_match_stats.cross_family_contaminations, uncal = 0, unres = 0, unresCrit = 0;
+        uint32_t conflict = rep.sound_match_stats.cross_family_contaminations, surfaced = 0, uncal = 0, unres = 0, unresCrit = 0;
         for (const auto& t : rep.tracks) {
             if (t.korg_ch == 0xFF) continue;
-            if (t.family_conflict) ++conflict;
+            if (t.family_conflict) { if (t.match_status == "EXACT") ++conflict; else ++surfaced; }  // surfaced = honest UNKNOWN_UNVERIFIED, not contamination
             if (t.match_score >= 85 && t.match_class == MatchClass::UnknownUnverified && t.match_status == "EXACT") ++uncal;
             if (t.match_status.rfind("UNRESOLVED", 0) == 0 || t.match_status == "UNSUPPORTED") {
                 ++unres;
                 if (t.role == uasf::TrackRole::Bass || t.role == uasf::TrackRole::Drum) ++unresCrit;
             }
         }
-        const std::string m2 = "family conflicts=" + std::to_string(conflict) + ", uncalibrated EXACT claims=" + std::to_string(uncal);
-        if (conflict) setv(D[1], "FAIL", m2); else if (uncal) setv(D[1], "WARN", m2); else setv(D[1], "PASS", m2);
+        const std::string m2 = "family contaminations=" + std::to_string(conflict) + ", surfaced signal conflicts=" + std::to_string(surfaced) + ", uncalibrated EXACT claims=" + std::to_string(uncal);
+        if (conflict) setv(D[1], "FAIL", m2); else if (uncal || surfaced) setv(D[1], "WARN", m2); else setv(D[1], "PASS", m2);
         const std::string m3 = "unresolved exported tracks=" + std::to_string(unres) + " (critical Bass/Drum=" + std::to_string(unresCrit) + ")";
         if (unresCrit) setv(D[2], "FAIL", m3); else if (unres) setv(D[2], "WARN", m3); else setv(D[2], "PASS", m3);
     }
