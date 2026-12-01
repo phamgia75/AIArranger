@@ -111,6 +111,9 @@ struct OfflineAcceptanceEvidence {
     uint32_t                 analyzer_advisory_findings = 0;
     std::array<double, 12>   dimension_scores{};
     std::array<bool, 12>     dimension_applicable{};
+    // Phase 7 (P1-5): Track allocation compromises (Grade C) & incompatible track merges (Grade D).
+    uint32_t                 allocation_compromises = 0;
+    uint32_t                 incompatible_track_merges = 0;
 };
 
 struct AcceptanceReport {
@@ -1030,8 +1033,7 @@ inline OfflineAcceptanceEvidence buildOfflineAcceptanceEvidence(
     ev.hard_invariant_violations = extra_hard_invariant_violations;
 
     for (const auto& tr : manifest.track_resolutions) {
-        const bool resolved =
-            (tr.status == "USER_OVERRIDE" || tr.status == "EXACT" || tr.status == "APPROX");
+        const bool resolved = isResolvedMatchStatus(tr.status);
         if (!resolved) {
             ++ev.unresolved_total_sounds;
             if (isCriticalTrackKey(tr.track_key)) {
@@ -1040,6 +1042,16 @@ inline OfflineAcceptanceEvidence buildOfflineAcceptanceEvidence(
             } else {
                 ev.unresolved_non_critical_tracks.push_back(tr.track_key + " (" + tr.status + ")");
             }
+        }
+    }
+    if (manifest.cross_family_contaminations > 0u) {
+        ev.hard_invariant_violations += manifest.cross_family_contaminations;
+    }
+    ev.allocation_compromises = manifest.allocation_compromises;
+    for (const auto& d : manifest.quality_diagnostics) {
+        if (d == "STYLE_QUAL_INCOMPATIBLE_TRACK_MERGE") {
+            ++ev.incompatible_track_merges;
+            ++ev.hard_invariant_violations;
         }
     }
 
@@ -1127,6 +1139,7 @@ inline AcceptanceReport evaluateAcceptanceGate(
         }
         // ── 2. Grade C (Manual Correction Required) ─────────────────────
         else if (offline.unresolved_critical_sounds > 0u ||
+                 offline.allocation_compromises > 0u ||
                  (valid_listening_rating &&
                   (listening.overall_rating_1_to_5 == 2 ||
                    (listening.overall_rating_1_to_5 == 3 && listening.major_correction_needed)))) {
@@ -1137,6 +1150,13 @@ inline AcceptanceReport evaluateAcceptanceGate(
                     " critical sound track(s) remain unresolved/unsupported (drum/bass/acc1).");
                 report.required_next_actions.push_back(
                     "Inspect unresolved_sounds.md, fill verified Pa5X Bank/PC entries in a .soundmap file, and re-run with --sound-map.");
+            }
+            if (offline.allocation_compromises > 0u) {
+                report.gate_reasons.push_back(
+                    std::to_string(offline.allocation_compromises) +
+                    " track allocation compromise(s) occurred (Pa5X 5-Acc capacity exceeded with no compatible merge partner).");
+                report.required_next_actions.push_back(
+                    "Inspect fidelity_ledger.json compromises and adjust track routing or priorities before hardware export.");
             }
             if (valid_listening_rating && listening.overall_rating_1_to_5 == 2) {
                 report.gate_reasons.push_back(

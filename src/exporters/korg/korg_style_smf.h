@@ -28,11 +28,15 @@ inline bool isChordDriven(uint8_t ch) noexcept { return ch == kBassCh || ch >= k
 // events, not as notes (Pa5X OS 1.2 New Features p.46).
 inline constexpr uint8_t kChordEventNoteMax = 11;
 
+enum class NoteProvenance : uint8_t { Unknown, SourcePreserved, SourceAdapted, SourceVoiceRemapped, SourceMerged, Synthesized };
+
 struct Event {
     uint32_t tick = 0;    // element-relative
     uint8_t status = 0;   // channel voice message (0x80..0xEF)
     uint8_t d1 = 0;
     uint8_t d2 = 0;       // unused for 0xC0 / 0xD0
+    uint64_t provenance_id = 0;
+    uint8_t provenance_bucket = 0;
 };
 
 struct Element {

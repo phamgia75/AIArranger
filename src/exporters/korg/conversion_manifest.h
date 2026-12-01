@@ -334,6 +334,8 @@ struct ConversionManifest {
     uint32_t xg_sysex_malformed = 0;
     bool     rhythm_tracks_swapped = false;
     uint32_t rubato_elements_baked = 0;
+    uint32_t cross_family_contaminations = 0;
+    uint32_t allocation_compromises = 0;
 
     // Optional Phase 5 Musical Intelligence provenance (additive; omitted from JSON when p5_enabled == false
     // so legacy / Frozen Q1 manifests stay 100% byte-identical!).
@@ -435,16 +437,23 @@ inline std::vector<TrackSoundResolution> buildTrackSoundResolutions(const Report
             res.suggested_soundmap_line = res.track_key + " " + std::to_string(res.target_msb) + " " +
                                           std::to_string(res.target_lsb) + " " + std::to_string(res.target_pc) +
                                           "  # user override";
-        } else if (res.status == "EXACT" || res.status == "APPROX") {
-            res.reason = (res.status == "EXACT") ? "High-confidence auto match (verify by ear on Pa5X)"
-                                                 : "Approximate family/signal auto match (verify by ear on Pa5X)";
+        } else if (res.status == "EXACT" || res.status == "EXACT_CATALOG" ||
+                   res.status == "VERIFIED_SEMANTIC" ||
+                   res.status == "APPROX" || res.status == "APPROX_SAME_FAMILY") {
+            res.reason = (res.status == "EXACT" || res.status == "EXACT_CATALOG")
+                             ? "High-confidence catalog match (verify by ear on Pa5X)"
+                             : ((res.status == "VERIFIED_SEMANTIC")
+                                    ? "Semantic family match (verify by ear on Pa5X)"
+                                    : "Approximate same-family match (verify by ear on Pa5X)");
             res.suggested_soundmap_line = res.track_key + " " + std::to_string(res.target_msb) + " " +
                                           std::to_string(res.target_lsb) + " " + std::to_string(res.target_pc) +
                                           "  # " + res.status + " score=" + std::to_string(res.score) +
                                           " " + manifest_detail::sanitizeOneLine(res.epistemic_tag);
-        } else if (res.status == "UNSUPPORTED") {
-            res.reason = "Unsupported GM SFX / non-musical program (fail-closed, zero silent substitution)";
-            res.suggested_soundmap_line = res.track_key + " unresolved  # UNSUPPORTED Yamaha " + yamStr +
+        } else if (res.status == "UNSUPPORTED" || res.status == "UNSUPPORTED_ARTICULATION") {
+            res.reason = (res.status == "UNSUPPORTED_ARTICULATION")
+                             ? "Dedicated Yamaha articulation/FX trigger track (never mapped to melodic voice)"
+                             : "Unsupported GM SFX / non-musical program (fail-closed, zero silent substitution)";
+            res.suggested_soundmap_line = res.track_key + " unresolved  # " + res.status + " Yamaha " + yamStr +
                                           " '" + cleanName + "' — replace with <msb> <lsb> <pc> on Pa5X";
         } else {
             res.reason = "Unknown/proprietary bank or low-confidence timbre (fail-closed, zero silent substitution)";
@@ -497,6 +506,8 @@ inline ConversionManifest buildConversionManifest(
     m.xg_sysex_malformed = std::max(rep.xg_sysex_malformed, reader_malformed_sysex);
     m.rhythm_tracks_swapped = rep.rhythm_tracks_swapped;
     m.rubato_elements_baked = rep.rubato_elements_baked;
+    m.cross_family_contaminations = rep.sound_match_stats.cross_family_contaminations;
+    m.allocation_compromises = static_cast<uint32_t>(rep.allocation_compromises.size());
     m.warnings = rep.warnings;
     m.reader_warnings = reader_warnings;
     m.quality_diagnostics = rep.quality_diagnostics;
@@ -607,7 +618,9 @@ inline std::string formatConversionManifestJson(const ConversionManifest& m) {
     out << "    \"xgSysexRecognized\": " << m.xg_sysex_recognized << ",\n";
     out << "    \"xgSysexMalformed\": " << m.xg_sysex_malformed << ",\n";
     out << "    \"rhythmTracksSwapped\": " << (m.rhythm_tracks_swapped ? "true" : "false") << ",\n";
-    out << "    \"rubatoElementsBaked\": " << m.rubato_elements_baked << "\n";
+    out << "    \"rubatoElementsBaked\": " << m.rubato_elements_baked << ",\n";
+    out << "    \"crossFamilyContaminations\": " << m.cross_family_contaminations << ",\n";
+    out << "    \"allocationCompromises\": " << m.allocation_compromises << "\n";
     out << "  },\n";
 
     out << "  \"warnings\": ";
@@ -628,9 +641,9 @@ inline std::string formatUnresolvedSoundsMd(const ConversionManifest& m) {
     uint32_t user_cnt = 0, exact_cnt = 0, approx_cnt = 0, unres_cnt = 0, unsup_cnt = 0;
     for (const auto& t : m.track_resolutions) {
         if (t.status == "USER_OVERRIDE") ++user_cnt;
-        else if (t.status == "EXACT") ++exact_cnt;
-        else if (t.status == "APPROX") ++approx_cnt;
-        else if (t.status == "UNSUPPORTED") ++unsup_cnt;
+        else if (t.status == "EXACT" || t.status == "EXACT_CATALOG") ++exact_cnt;
+        else if (t.status == "APPROX" || t.status == "VERIFIED_SEMANTIC" || t.status == "APPROX_SAME_FAMILY") ++approx_cnt;
+        else if (t.status == "UNSUPPORTED" || t.status == "UNSUPPORTED_ARTICULATION") ++unsup_cnt;
         else ++unres_cnt;
     }
 

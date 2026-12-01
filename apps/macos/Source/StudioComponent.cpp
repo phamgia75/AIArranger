@@ -399,10 +399,11 @@ StudioComponent::StudioComponent(std::function<void()> showLiveHost) : showLiveH
     convTarget_.addItem(st::targetPlatformUiLabel(intelligence::TargetPlatformId::RolandEA7BK), 5);
     convTarget_.setSelectedId(1, juce::dontSendNotification);
 
-    // Exact Section 7.1 labels; strictly defaults to Mode A (Faithful)!
+    // Exact Section 7.1 labels + Phase 7 Mode 0 Reference; strictly defaults to Mode A (Faithful)!
     convMode_.addItem(st::conversionModeUiLabel(intelligence::ArrangementMode::ModeA_Faithful), 1);
     convMode_.addItem(st::conversionModeUiLabel(intelligence::ArrangementMode::ModeB_IntelligentAdaptation), 2);
     convMode_.addItem(st::conversionModeUiLabel(intelligence::ArrangementMode::ModeC_CreativeEnhancement), 3);
+    convMode_.addItem(st::conversionModeUiLabel(intelligence::ArrangementMode::Mode0_Reference), 4);
     convMode_.setSelectedId(1, juce::dontSendNotification);
 
     convLockTracks_.setTextToShowWhenEmpty("Optional locked tracks CSV, e.g. bass,drum", kText2);
@@ -1660,7 +1661,8 @@ void StudioComponent::setConverterOutputDir(const juce::File& dir) {
 
 void StudioComponent::setConverterMode(intelligence::ArrangementMode mode) {
     const int id = (mode == intelligence::ArrangementMode::ModeB_IntelligentAdaptation) ? 2
-                 : (mode == intelligence::ArrangementMode::ModeC_CreativeEnhancement) ? 3 : 1;
+                 : (mode == intelligence::ArrangementMode::ModeC_CreativeEnhancement) ? 3
+                 : (mode == intelligence::ArrangementMode::Mode0_Reference) ? 4 : 1;
     convMode_.setSelectedId(id, juce::dontSendNotification);
 }
 
@@ -1699,6 +1701,7 @@ bool StudioComponent::startStyleConversion(bool batchMode) {
     const int modeId = convMode_.getSelectedId();
     req.mode = (modeId == 2) ? intelligence::ArrangementMode::ModeB_IntelligentAdaptation
              : (modeId == 3) ? intelligence::ArrangementMode::ModeC_CreativeEnhancement
+             : (modeId == 4) ? intelligence::ArrangementMode::Mode0_Reference
                              : intelligence::ArrangementMode::ModeA_Faithful;
 
     const int targetId = convTarget_.getSelectedId();

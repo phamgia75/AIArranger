@@ -335,6 +335,11 @@ std::vector<SffMidiEvent> Sff1Reader::parseMidiEvents(const uint8_t* data,
                 result_.markers.size() < kMaxTopLevelChunks) {
                 std::string name(reinterpret_cast<const char*>(d + pos), len);
                 while (!name.empty() && static_cast<uint8_t>(name.back()) <= 32) name.pop_back();
+                if (name == "SFF2") {
+                    result_.format_variant = SffFormatVariant::Sff2;
+                } else if (name == "SFF1" && result_.format_variant == SffFormatVariant::Unknown) {
+                    result_.format_variant = SffFormatVariant::Sff1;
+                }
                 result_.markers.push_back({static_cast<uint32_t>(absolute_tick), std::move(name)});
             } else if (metaType == 0x58 && len >= 2) {
                 const uint8_t num = d[pos];
@@ -599,8 +604,15 @@ void parseCtabBlock(const uint8_t* data, size_t size, ParseResult& result, int c
     cfg.note_low = data[23];
     cfg.note_high = data[24];
     cfg.rtr = data[25];
+    if (size >= 33) {
+        std::memcpy(cfg.trailing_opaque.data(), data + 26, 7);
+        cfg.has_trailing_opaque = true;
+    }
     cfg.from_sff1_ctab = true;
     cfg.is_megavoice = false;
+    if (result.format_variant == SffFormatVariant::Unknown) {
+        result.format_variant = SffFormatVariant::Sff1;
+    }
 
     if (casm_section_idx >= 0 &&
         casm_section_idx < static_cast<int>(result.casm_sections.size())) {
@@ -668,14 +680,18 @@ bool Sff1Reader::parseCasm(const uint8_t* data, size_t size, int depth) {
         return false;
     }
 
+    constexpr size_t kMaxSdecBytes = 4096;
     size_t pos = 0;
 
-    // Optional CSEG marker (present at top level, absent in inner CSEG)
-    if (data[0] == 'C' && data[1] == 'S' && data[2] == 'E' && data[3] == 'G') {
-        pos = 8; // Skip CSEG + 4-byte big-endian size
+    // Scope section attachment cleanly per CSEG container so sibling CSEG blocks
+    // never bleed into an earlier section if Sdec is missing or malformed.
+    const int saved_section_idx = casm_section_idx_;
+    if (depth > 0) {
+        casm_section_idx_ = -1;
     }
 
-    // Parse sub-chunks: id(4) + size_be(4) + data(size)
+    // Parse sub-chunks: id(4) + size_be(4) + data(size).
+    // Sibling CSEG containers are each bounded strictly by their declared BE size.
     while (pos + 8 <= size) {
         std::string sub_id(reinterpret_cast<const char*>(data + pos), 4);
         // CASM sizes are BIG-ENDIAN
@@ -694,29 +710,58 @@ bool Sff1Reader::parseCasm(const uint8_t* data, size_t size, int depth) {
         } else if (sub_id == "Cntt") {
             parseCnttBlock(data + pos, sub_size, result_, casm_section_idx_);
         } else if (sub_id == "CSEG") {
-            // Inner CSEG — another section
+            // Sibling or nested CSEG container bounded strictly to sub_size.
             parseCasm(data + pos, sub_size, depth + 1);
         } else if (sub_id == "Sdec") {
-            // Section definition — extract section name and open a new
-            // CASM section. Subsequent Ctb2 / Ctab / Cntt blocks attach to it.
-            if (sub_size > 0 && sub_size <= 64) {
+            // Section definition — extract single or comma-separated section list
+            // (real SFF2 styles routinely exceed 64 bytes, e.g. 71-81+ bytes).
+            if (sub_size > 0 && sub_size <= kMaxSdecBytes) {
                 std::string sec_name(reinterpret_cast<const char*>(data + pos), sub_size);
-                // Strip padding
+                // Strip trailing and leading control/space/NUL padding
                 while (!sec_name.empty() &&
                        static_cast<uint8_t>(sec_name.back()) <= 32)
                     sec_name.pop_back();
+                size_t lead = 0;
+                while (lead < sec_name.size() &&
+                       static_cast<uint8_t>(sec_name[lead]) <= 32)
+                    ++lead;
+                if (lead > 0) sec_name.erase(0, lead);
+
                 if (!sec_name.empty()) {
                     result_.sections_parsed.push_back(sec_name);
                     CasmSection cs;
                     cs.name = sec_name;
+                    // Split comma-separated Sdec section lists into trimmed tokens.
+                    size_t start = 0;
+                    while (start <= sec_name.size()) {
+                        const size_t comma = sec_name.find(',', start);
+                        const size_t end = (comma == std::string::npos) ? sec_name.size() : comma;
+                        size_t s = start;
+                        size_t e = end;
+                        while (s < e && static_cast<uint8_t>(sec_name[s]) <= 32) ++s;
+                        while (e > s && static_cast<uint8_t>(sec_name[e - 1]) <= 32) --e;
+                        if (e > s) {
+                            cs.section_names.push_back(sec_name.substr(s, e - s));
+                        }
+                        if (comma == std::string::npos) break;
+                        start = comma + 1;
+                    }
                     result_.casm_sections.push_back(std::move(cs));
                     casm_section_idx_ =
                         static_cast<int>(result_.casm_sections.size()) - 1;
                 }
+            } else if (sub_size > kMaxSdecBytes) {
+                result_.warnings.push_back("CASM Sdec exceeds safety cap (" +
+                                           std::to_string(sub_size) + " > " +
+                                           std::to_string(kMaxSdecBytes) + " bytes); ignored");
             }
         }
 
         pos += sub_size;
+    }
+
+    if (depth > 0) {
+        casm_section_idx_ = saved_section_idx;
     }
 
     return true;
@@ -764,7 +809,12 @@ void Sff1Reader::parseCtb2Block(const uint8_t* data, size_t size) {
     if (size >= 40) {
         cfg.high_zone = readZone(data + 34);
     }
+    if (size >= 47) {
+        std::memcpy(cfg.trailing_opaque.data(), data + 40, 7);
+        cfg.has_trailing_opaque = true;
+    }
     cfg.from_sff1_ctab = false;
+    result_.format_variant = SffFormatVariant::Sff2;
 
     // MegaVoice is detected from velocity data (see report generator),
     // not from CASM track config — do not guess here.

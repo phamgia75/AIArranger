@@ -372,12 +372,17 @@ inline uint32_t auditRegisterSafetyAcross12Roots(const std::vector<NoteSpan>& no
 // Normalizes a chord-driven track from its Yamaha Ctb2[18..19] source chord into
 // Pa5X's target CV recording chord (default: C Major for cv1, C Minor for cv2).
 // Skips Bypass (NTR=1 & NTT=0) and Drum/Perc tracks untouched.
+// Phase 7 (RC-04): when `exempt_melodic_clamping` is true (melodic Intro 1..3,
+// Ending 1..3, or Melody NTT / Bypass melodic phrases), preserves phrasing
+// integrity by skipping destructive mid-phrase per-note octave clamping and
+// Low-Interval Limit (LIL) mud lift.
 inline NormalizeResult normalizeTrackToPa5xReference(
     const std::vector<NoteSpan>& notes,
     uint8_t korg_ch,
     uasf::TrackRole role,
     const CasmTrackView& casm,
-    arranger::ChordType target_cv_chord = arranger::ChordType::Major) noexcept {
+    arranger::ChordType target_cv_chord = arranger::ChordType::Major,
+    bool exempt_melodic_clamping = false) noexcept {
     NormalizeResult res{};
     res.notes.reserve(notes.size());
     for (const auto& s : notes) {
@@ -613,7 +618,7 @@ inline NormalizeResult normalizeTrackToPa5xReference(
     }
     adv.octave_shift_applied = 0;
 
-    if (!res.notes.empty()) {
+    if (!res.notes.empty() && !exempt_melodic_clamping) {
         // Check if initial (oct_shift = 0, initialWrap) is already 100% 12-root register-safe.
         uint32_t bestViol = norm_detail::countRegisterViolations(res.notes, 0, adv.wrap_around, targetLo, targetHi);
         int bestOctShift = 0;

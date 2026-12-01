@@ -45,6 +45,7 @@ enum class ArrangementMode : uint8_t {
     ModeA_Faithful              = 0, // IMMUTABLE DEFAULT: 0 mutations, bit-exact identity
     ModeB_IntelligentAdaptation = 1, // OPT-IN: target-aware bounded adaptation
     ModeC_CreativeEnhancement   = 2, // OPT-IN: bounded musical refinement + optional AI hook
+    Mode0_Reference             = 3, // Phase 7 P7-M2: strict faithful lossless-first reference mode
 };
 
 using ConversionMode = ArrangementMode;
@@ -54,6 +55,7 @@ inline constexpr const char* arrangementModeName(ArrangementMode mode) noexcept 
         case ArrangementMode::ModeA_Faithful:              return "ModeA_Faithful";
         case ArrangementMode::ModeB_IntelligentAdaptation: return "ModeB_IntelligentAdaptation";
         case ArrangementMode::ModeC_CreativeEnhancement:   return "ModeC_CreativeEnhancement";
+        case ArrangementMode::Mode0_Reference:             return "Mode0_Reference";
     }
     return "ModeA_Faithful";
 }
@@ -211,6 +213,8 @@ struct RNote {
     uint32_t off_tick = 0;
     uint8_t  pitch = 0;
     uint8_t  vel = 0;
+    uint64_t provenance_id = 0;
+    uint8_t provenance_bucket = 0;
 };
 
 inline double clamp01(double v) noexcept {
@@ -365,19 +369,24 @@ inline void restoreLockedChannels(
 inline std::vector<RNote> extractNotes(const exporters::korg::Element& el, uint8_t ch,
                                        uint32_t* out_hanging = nullptr) {
     std::vector<RNote> notes;
-    std::array<std::deque<std::pair<uint32_t, uint8_t>>, 128> active{};
+    std::array<std::deque<exporters::korg::Event>, 128> active{};
     for (const auto& ev : el.events) {
         if ((ev.status & 0x0Fu) != ch) continue;
         const uint8_t hi = ev.status & 0xF0u;
         const uint8_t p  = ev.d1 & 0x7Fu;
         if (hi == 0x90u && ev.d2 > 0u) {
-            active[p].emplace_back(ev.tick, static_cast<uint8_t>(ev.d2 & 0x7Fu));
+            active[p].push_back(ev);
         } else if (hi == 0x80u || (hi == 0x90u && ev.d2 == 0u)) {
             if (!active[p].empty()) {
-                const auto [on_t, vel] = active[p].front();
-                active[p].pop_front();
-                const uint32_t off_t = (ev.tick > on_t) ? ev.tick : (on_t + 1u);
-                notes.push_back(RNote{on_t, off_t, p, vel});
+                auto& queue = active[p];
+                auto match = ev.provenance_id ? std::find_if(queue.begin(), queue.end(), [&](const exporters::korg::Event& on) {
+                    return on.provenance_id == ev.provenance_id;
+                }) : queue.begin();
+                if (match == queue.end()) match = queue.begin();
+                const auto on = *match;
+                queue.erase(match);
+                const uint32_t off_t = (ev.tick > on.tick) ? ev.tick : (on.tick + 1u);
+                notes.push_back(RNote{on.tick, off_t, p, on.d2, on.provenance_id, on.provenance_bucket});
             }
         }
     }
@@ -439,8 +448,8 @@ inline void deoverlapAndReplaceNotes(exporters::korg::Element& el, uint8_t ch,
         kept.push_back(ev);
     }
     for (const auto& n : deov) {
-        kept.push_back(exporters::korg::Event{n.on_tick, static_cast<uint8_t>(0x90u | ch), n.pitch, n.vel});
-        kept.push_back(exporters::korg::Event{n.off_tick, static_cast<uint8_t>(0x80u | ch), n.pitch, 0u});
+        kept.push_back(exporters::korg::Event{n.on_tick, static_cast<uint8_t>(0x90u | ch), n.pitch, n.vel, n.provenance_id, n.provenance_bucket});
+        kept.push_back(exporters::korg::Event{n.off_tick, static_cast<uint8_t>(0x80u | ch), n.pitch, 0u, n.provenance_id, n.provenance_bucket});
     }
     el.events.swap(kept);
     canonicalSortEvents(el.events);
@@ -921,8 +930,8 @@ inline ReorchestrateResult reorchestrateForTarget(
     res.bass_piano_collisions_before =
         countBassPianoLowCollisionsInStyle(faithful_style, &faithful_report, &semantics);
 
-    // ── Mode A (Faithful): IMMUTABLE DEFAULT, bit-exact 0-mutation identity ──
-    if (opt.mode == ArrangementMode::ModeA_Faithful) {
+    // ── Mode 0 (Reference) & Mode A (Faithful): bit-exact 0-mutation identity ──
+    if (opt.mode == ArrangementMode::ModeA_Faithful || opt.mode == ArrangementMode::Mode0_Reference) {
         res.style = faithful_style;
         res.ntt_audit = auditStyleNttConformance(res.style, target_profile, &faithful_style);
         res.bass_piano_collisions_after = res.bass_piano_collisions_before;

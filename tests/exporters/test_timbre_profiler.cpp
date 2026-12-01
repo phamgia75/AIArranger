@@ -200,28 +200,38 @@ int main() {
         };
 
         bool all_gm_ok = true;
+        bool all_msb8_non_gm_ok = true;
         for (int pc = 0; pc <= 127; ++pc) {
             const auto p0   = profileTrackTimbre(0, 0, pc, "Chord1", TrackRole::Chord, {}, {}, 11, 11);
             const auto p8   = profileTrackTimbre(8, 1, pc, "Chord2", TrackRole::Chord, {}, {}, 12, 12);
             const auto p104 = profileTrackTimbre(104, 7, pc, "Phrase1", TrackRole::Phrase1, {}, {}, 14, 14);
             const auto want = expectGm(pc);
-            if (p0.inferred.family != want || p8.inferred.family != want || p104.inferred.family != want) {
-                std::fprintf(stderr, "    GM PC %d mismatch: got %d/%d/%d want %d\n",
-                             pc, int(p0.inferred.family), int(p8.inferred.family), int(p104.inferred.family), int(want));
+            if (p0.inferred.family != want || p104.inferred.family != want) {
+                std::fprintf(stderr, "    GM PC %d mismatch: got %d/%d want %d\n",
+                             pc, int(p0.inferred.family), int(p104.inferred.family), int(want));
                 all_gm_ok = false;
                 break;
             }
+            // Phase 7 RC-01: unverified MSB=8 MUST NEVER be classified via GM PC!
+            if (p8.inferred.family != TimbreFamily::Unknown ||
+                p8.evidence.verification != VerificationStatus::UnknownUnverified) {
+                std::fprintf(stderr, "    MSB=8 PC %d leaked GM classification: fam=%d\n",
+                             pc, int(p8.inferred.family));
+                all_msb8_non_gm_ok = false;
+                break;
+            }
         }
-        TEST("full GM/XG/Panel/Live-Cool-Sweet PC 0..127 maps every range across msb 0, 8, 104", all_gm_ok);
+        TEST("full GM/XG (msb=0) and weak-hint MSB=104 PC 0..127 maps every range cleanly", all_gm_ok);
+        TEST("Phase 7 RC-01: unverified MSB=8 (generic name) NEVER falls back to GM PC", all_msb8_non_gm_ok);
 
-        const auto sart_tpt = profileTrackTimbre(8, 64, 56, "Phrase2", TrackRole::Phrase2, {}, {}, 15, 15);
-        const auto sart2_sax = profileTrackTimbre(8, 120, 66, "Phrase1", TrackRole::Phrase1, {}, {}, 14, 14);
-        const auto panel_pno = profileTrackTimbre(8, 1, 0, "Chord1", TrackRole::Chord, {}, {}, 11, 11);
-        TEST("S.Art (msb=8, lsb=64) Trumpet sets Brass + prefers_dnc=true",
+        const auto sart_tpt = profileTrackTimbre(8, 66, 65, "Phrase2", TrackRole::Phrase2, {}, {}, 15, 15);
+        const auto sart2_sax = profileTrackTimbre(8, 120, 66, "SArtSax", TrackRole::Phrase1, {}, {}, 14, 14);
+        const auto panel_pno = profileTrackTimbre(104, 21, 0, "Chord1", TrackRole::Chord, {}, {}, 11, 11);
+        TEST("Verified S.Art2 (msb=8, lsb=66, pc=65) Trumpet sets Brass + prefers_dnc=true",
              sart_tpt.inferred.family == TimbreFamily::Brass && sart_tpt.inferred.prefers_dnc);
-        TEST("S.Art2 (msb=8, lsb=120) Tenor Sax sets SaxReed + prefers_dnc=true",
+        TEST("S.Art2 (msb=8, lsb=120) named 'SArtSax' sets SaxReed + prefers_dnc=true",
              sart2_sax.inferred.family == TimbreFamily::SaxReed && sart2_sax.inferred.prefers_dnc);
-        TEST("Panel (msb=8, lsb=1) Piano keeps prefers_dnc=false",
+        TEST("Verified CFX Grand (msb=104, lsb=21, pc=0) Piano keeps prefers_dnc=false",
              panel_pno.inferred.family == TimbreFamily::Piano && !panel_pno.inferred.prefers_dnc);
 
         // Panel Bass role guard (e.g. 8/37/17 on Bass track)
@@ -284,10 +294,12 @@ int main() {
              kwProf("Trp").inferred.family == TimbreFamily::Brass &&
              kwProf("Tpt").inferred.family == TimbreFamily::Brass &&
              kwProf("Horn").inferred.family == TimbreFamily::Brass);
-        TEST("keyword: 'Sax' / 'Oboe' / 'Cl' -> SaxReed",
+        TEST("keyword: 'Sax' / 'Oboe' / 'Clar' -> SaxReed (and '60sCl' -> ElectricGuitar, never Clarinet!)",
              kwProf("Sax").inferred.family == TimbreFamily::SaxReed &&
              kwProf("Oboe").inferred.family == TimbreFamily::SaxReed &&
-             kwProf("Cl").inferred.family == TimbreFamily::SaxReed);
+             kwProf("Clar").inferred.family == TimbreFamily::SaxReed &&
+             kwProf("60sCl").inferred.family == TimbreFamily::ElectricGuitar &&
+             kwProf("Cl").inferred.family == TimbreFamily::Unknown);
         TEST("keyword: 'Fl' / 'PanFlute' -> FlutePipe",
              kwProf("Fl").inferred.family == TimbreFamily::FlutePipe &&
              kwProf("PanFlute").inferred.family == TimbreFamily::FlutePipe);

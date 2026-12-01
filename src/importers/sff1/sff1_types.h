@@ -2,12 +2,20 @@
 #define AI_ARRANGER_SFF1_TYPES_H
 
 #include "importers/sff1/xg_sysex_parser.h"
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
 #include <map>
 
 namespace ai_arranger::importers::sff1 {
+
+// ── Independently Detected SFF Format Variant (Binary Marker / CASM) ──
+enum class SffFormatVariant : uint8_t {
+    Unknown = 0,
+    Sff1    = 1,
+    Sff2    = 2,
+};
 
 // ── SFF1 Section Types ────────────────────────────────────────────
 enum class SffSectionType : uint8_t {
@@ -115,6 +123,8 @@ struct CasmTrackConfig {
     uint8_t        rtr = 0;                        // Middle zone Retrigger Rule
     CasmZoneConfig low_zone{};                     // [22..27] SFF2 Low transposition zone
     CasmZoneConfig high_zone{};                    // [34..39] SFF2 High transposition zone
+    std::array<uint8_t, 7> trailing_opaque{};      // [40..46] Ctb2 or [26..32] Ctab opaque trailing bytes
+    bool           has_trailing_opaque = false;
     bool           from_sff1_ctab = false;         // True if parsed from SFF1 Ctab/Cntt
     bool           is_megavoice = false;           // Megavoice candidate flag
 };
@@ -122,9 +132,12 @@ struct CasmTrackConfig {
 // ── CASM Section (from Sdec declaration) ──────────────────────────
 // One per Sdec sub-chunk. Groups the Ctb2 track configs that follow it
 // within the same CSEG. Section names are the canonical Yamaha labels
-// ("Main A", "Fill In AA", "Intro B", "Ending A", ...).
+// ("Main A", "Fill In AA", "Intro B", "Ending A", ...). Multi-section
+// comma-separated Sdec strings are preserved in `name` and split into
+// trimmed entries in `section_names`.
 struct CasmSection {
     std::string name;
+    std::vector<std::string> section_names;
     std::vector<CasmTrackConfig> tracks;
 };
 
@@ -213,6 +226,8 @@ struct ParseResult {
     uint32_t end_of_track_tick = 0;
     // Live-parsed Yamaha XG / GM / GS SysEx summary from MTrk 0xF0/0xF7 events.
     XgSysExSummary xg_sysex;
+    // Independently detected binary SFF format variant (SFF1 vs SFF2 from marker & Ctab/Ctb2).
+    SffFormatVariant format_variant = SffFormatVariant::Unknown;
 };
 
 // ── Supported Chunk IDs ───────────────────────────────────────────

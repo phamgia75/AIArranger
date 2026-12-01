@@ -152,6 +152,8 @@ struct EnhNote {
     uint32_t off_tick = 0;
     uint8_t  pitch = 0;
     uint8_t  vel = 0;
+    uint64_t provenance_id = 0;
+    uint8_t provenance_bucket = 0;
 };
 
 inline std::string toLowerAscii(std::string_view s) {
@@ -241,20 +243,24 @@ inline void canonicalSortElement(Element& el) {
 
 inline std::vector<EnhNote> extractChannelNotes(const Element& el, uint8_t ch) {
     std::vector<EnhNote> out;
-    std::array<std::deque<std::pair<uint32_t, uint8_t>>, 128> active{};
+    std::array<std::deque<Event>, 128> active{};
     for (const auto& ev : el.events) {
         if ((ev.status & 0x0Fu) != ch) continue;
         const uint8_t hi = ev.status & 0xF0u;
         const uint8_t p  = ev.d1 & 0x7Fu;
         if (hi == 0x90u && ev.d2 > 0u) {
-            active[p].emplace_back(ev.tick, static_cast<uint8_t>(ev.d2 & 0x7Fu));
+            active[p].push_back(ev);
         } else if (hi == 0x80u || (hi == 0x90u && ev.d2 == 0u)) {
             auto& q = active[p];
             if (!q.empty()) {
-                const auto [on_t, vel] = q.front();
-                q.pop_front();
-                const uint32_t off_t = (ev.tick > on_t) ? ev.tick : (on_t + 1u);
-                out.push_back(EnhNote{on_t, off_t, p, vel});
+                auto match = ev.provenance_id ? std::find_if(q.begin(), q.end(), [&](const Event& on) {
+                    return on.provenance_id == ev.provenance_id;
+                }) : q.begin();
+                if (match == q.end()) match = q.begin();
+                const auto on = *match;
+                q.erase(match);
+                const uint32_t off_t = (ev.tick > on.tick) ? ev.tick : (on.tick + 1u);
+                out.push_back(EnhNote{on.tick, off_t, p, on.d2, on.provenance_id, on.provenance_bucket});
             }
         }
     }
@@ -327,8 +333,8 @@ inline void replaceChannelNotes(Element& el, uint8_t ch, const std::vector<EnhNo
         kept.push_back(ev);
     }
     for (const auto& n : notes) {
-        kept.push_back(Event{n.on_tick, static_cast<uint8_t>(0x90u | ch), n.pitch, n.vel});
-        kept.push_back(Event{n.off_tick, static_cast<uint8_t>(0x80u | ch), n.pitch, 0u});
+        kept.push_back(Event{n.on_tick, static_cast<uint8_t>(0x90u | ch), n.pitch, n.vel, n.provenance_id, n.provenance_bucket});
+        kept.push_back(Event{n.off_tick, static_cast<uint8_t>(0x80u | ch), n.pitch, 0u, n.provenance_id, n.provenance_bucket});
     }
     el.events.swap(kept);
     canonicalSortElement(el);
@@ -607,6 +613,10 @@ inline void applyJazzCvMelodySplit(Style& style,
 
             Element clone = el;
             clone.marker = new_marker;
+            for (auto& ev : clone.events) {
+                ev.provenance_id = 0;
+                ev.provenance_bucket = static_cast<uint8_t>(NoteProvenance::Synthesized);
+            }
             uint32_t total_adapted = 0;
             std::ostringstream detail_ss;
 

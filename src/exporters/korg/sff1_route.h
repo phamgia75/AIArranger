@@ -12,15 +12,64 @@
 
 namespace ai_arranger::exporters::korg {
 
-// CASM source -> destination channel routing (Ctb2 byte 9). A Genos part on a
-// non-part channel (POP_ACOUSTIC_2 "E.P  rt": ch 4 -> 15) plays through its
-// destination part, so it must land on that part's Korg track. First config
-// per source channel wins, as in Sff1ToUasfMapper.
+// CASM source -> destination channel routing (Ctb2 byte 9).
+// Flat global fallback map (first config per source channel wins); callers that
+// have per-section `TrackDefinition::articulation.dest_channel` populated by
+// Sff1ToUasfMapper MUST prefer per-section `dest_channel` over this flat map
+// so section-specific SFF2 CASM routing is never clobbered.
 inline std::map<uint8_t, uint8_t> routeFromCasm(const importers::sff1::ParseResult& p) {
     std::map<uint8_t, uint8_t> route;
     for (const auto& c : p.casm_configs)
         if (c.source_channel <= 15 && c.dest_channel <= 15) route.emplace(c.source_channel, c.dest_channel);
     return route;
+}
+
+// Per-section CASM routing map: (SectionType, src_ch) -> dest_ch, honoring
+// comma-separated Sdec section declarations cleanly.
+inline std::map<std::pair<uasf::SectionType, uint8_t>, uint8_t>
+sectionRoutesFromCasm(const importers::sff1::ParseResult& p) {
+    std::map<std::pair<uasf::SectionType, uint8_t>, uint8_t> routes;
+    using T = uasf::SectionType;
+    auto labelToType = [](const std::string& m, T& t) -> bool {
+        static const struct { const char* name; T type; } kMap[] = {
+            {"Intro A", T::Intro1}, {"Intro B", T::Intro2}, {"Intro C", T::Intro3},
+            {"Main A", T::Main1}, {"Main B", T::Main2}, {"Main C", T::Main3}, {"Main D", T::Main4},
+            {"Fill In AA", T::Fill1}, {"Fill In BB", T::Fill2},
+            {"Fill In CC", T::Fill3}, {"Fill In DD", T::Fill4},
+            {"Fill In BA", T::Break},
+            {"Ending A", T::Ending1}, {"Ending B", T::Ending2}, {"Ending C", T::Ending3},
+        };
+        for (const auto& e : kMap) if (m == e.name) { t = e.type; return true; }
+        return false;
+    };
+
+    for (const auto& cs : p.casm_sections) {
+        std::vector<std::string> names = cs.section_names;
+        if (names.empty() && !cs.name.empty()) {
+            size_t start = 0;
+            while (start <= cs.name.size()) {
+                const size_t comma = cs.name.find(',', start);
+                const size_t end = (comma == std::string::npos) ? cs.name.size() : comma;
+                size_t s = start;
+                size_t e = end;
+                while (s < e && static_cast<uint8_t>(cs.name[s]) <= 32) ++s;
+                while (e > s && static_cast<uint8_t>(cs.name[e - 1]) <= 32) --e;
+                if (e > s) names.push_back(cs.name.substr(s, e - s));
+                if (comma == std::string::npos) break;
+                start = comma + 1;
+            }
+        }
+        for (const auto& sn : names) {
+            T st{};
+            if (!labelToType(sn, st)) continue;
+            for (const auto& c : cs.tracks) {
+                if (c.source_channel <= 15 && c.dest_channel <= 15) {
+                    routes.emplace(std::make_pair(st, c.source_channel), c.dest_channel);
+                }
+            }
+        }
+    }
+    return routes;
 }
 
 // Extract per-section FF 51 Set Tempo maps (relative source ticks -> mpqn)

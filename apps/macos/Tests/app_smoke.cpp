@@ -2504,9 +2504,23 @@ int main() {
                      convStarted && convDispatchMs < 50 && snap.finished && snap.ok &&
                      fs::is_regular_file(convOut / "converted.mid") &&
                      fs::is_regular_file(convOut / "manifest.json") &&
+                     fs::is_regular_file(convOut / "fidelity_ledger.json") &&
                      fs::is_regular_file(convOut / "p5_intelligence" / "quality_intelligence.json") &&
                      st.converterReportText().contains("L2 OFFLINE PASS") &&
                      st.converterReportText().contains("HOLD"));
+                // Phase 7 P7-M2: verify Mode 0 Reference in macOS GUI converter selector
+                const fs::path convOutRef = root / "p7_gui_conv_ref_out";
+                st.setConverterOutputDir(juce::File(convOutRef.string()));
+                st.setConverterMode(intelligence::ArrangementMode::Mode0_Reference);
+                const bool refStarted = st.startStyleConversion(false);
+                waitIdle(10000);
+                pump(50);
+                const auto refSnap = st.converterSnapshot();
+                TEST("P7-M2 studio: MODE_0_REFERENCE produces validated bundle + fidelity_ledger.json",
+                     refStarted && refSnap.finished && refSnap.ok &&
+                     fs::is_regular_file(convOutRef / "converted.mid") &&
+                     fs::is_regular_file(convOutRef / "fidelity_ledger.json") &&
+                     refSnap.effective_mode_label.find("Reference") != std::string::npos);
                 st.showDomain(D::StyleStudio, 0);
                 TEST("P6-M4 studio: switching back to Style Editor hides Style Converter page cleanly",
                      !convPg->isVisible() && st.currentPage() != nullptr && st.currentPage()->isVisible());
