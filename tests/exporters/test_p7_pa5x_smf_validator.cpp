@@ -351,6 +351,18 @@ int main() {
         TEST("KSV-020 nested decoy inside qualitySummary does not override", st(run(good(), bo), "KSV-020") == "PASS");
         bo.manifest_text = "{\"qualitySummary\": {\"elementsExported\": 2, \"elementsExported\": 2, \"markerList\": [\"v1cv1\", \"e1cv1\"]}}";
         TEST("KSV-020 duplicate harvested key fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"qualitySummary\": {\"elementsExported\": 2, \"markerList\": [\"v1cv1\", \"e1cv1\"]}, \"qualitySummary\": {\"elementsExported\": 2, \"markerList\": [\"v1cv1\", \"e1cv1\"]}}";
+        TEST("KSV-020 duplicate qualitySummary fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"qualitySummary\": {\"markerList\": 7, \"markerList\": [\"v1cv1\", \"e1cv1\"], \"elementsExported\": 2}}";
+        TEST("KSV-020 duplicate markerList (invalid first) fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        bo.manifest_text = "{\"qualitySummary\": {\"elementsExported\": \"x\", \"elementsExported\": 2, \"markerList\": [\"v1cv1\", \"e1cv1\"]}}";
+        TEST("KSV-020 duplicate elementsExported (invalid first) fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        for (const char* bad : {"\xC3", "\xC3\x28", "\xC0\x80", "\xE0\x80\x80", "\xED\xA0\x80", "\xF4\x90\x80\x80", "\x80", "\xF5\x80\x80\x80"}) {
+            bo.manifest_text = std::string("{\"x\": \"") + bad + "\", \"qualitySummary\": {\"elementsExported\": 2, \"markerList\": [\"v1cv1\", \"e1cv1\"]}}";
+            TEST("KSV-020 invalid UTF-8 in JSON string fails", st(run(good(), bo), "KSV-020") == "FAIL");
+        }
+        bo.manifest_text = "{\"x\": \"\xC3\xA9\xE2\x82\xAC\xF0\x9F\x8E\xB5\", \"qualitySummary\": {\"elementsExported\": 2, \"markerList\": [\"v1cv1\", \"e1cv1\"]}}";
+        TEST("KSV-020 valid multibyte UTF-8 passes", st(run(good(), bo), "KSV-020") == "PASS");
         bo.manifest_text = "[]";
         TEST("KSV-020 non-object document fails", st(run(good(), bo), "KSV-020") == "FAIL");
     }

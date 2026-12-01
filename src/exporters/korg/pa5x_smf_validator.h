@@ -236,13 +236,13 @@ struct ManifestFields {
 };
 // Strict RFC 8259 recursive-descent parser. Only top-level "qualitySummary" (an object) is harvested:
 // its direct "markerList" (array of strings) and "elementsExported" (non-negative integer). Anything
-// nested deeper, or a sibling of qualitySummary, is validated but never captured. Duplicate harvested
-// keys make the document invalid (ambiguous).
+// nested deeper, or a sibling of qualitySummary, is validated but never captured. Duplicate qualitySummary/harvested
+// keys fail the parse immediately (ambiguous).
 struct ManifestParser {
     const std::string& s;
     size_t i = 0;
     ManifestFields f;
-    bool dup = false;
+    bool seenQS = false, seenList = false, seenCount = false;
     explicit ManifestParser(const std::string& t) : s(t) {}
     void ws() { while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i; }
     static void utf8(std::string& o, unsigned c) {
@@ -256,6 +256,16 @@ struct ManifestParser {
             const unsigned char c = static_cast<unsigned char>(s[i]);
             if (c == '"') { ++i; return true; }
             if (c < 0x20) return false;
+            if (c >= 0x80) {  // strict RFC 3629: no stray/bad continuation, overlong, surrogate, > U+10FFFF
+                const int n = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC2 ? 1 : 0;
+                if (n == 0 || c > 0xF4 || i + n >= s.size()) return false;
+                const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+                for (int k = 1; k <= n; ++k) if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+                if ((c == 0xE0 && c1 < 0xA0) || (c == 0xED && c1 > 0x9F) || (c == 0xF0 && c1 < 0x90) || (c == 0xF4 && c1 > 0x8F)) return false;
+                o.append(s, i, n + 1);
+                i += n;
+                continue;
+            }
             if (c != '\\') { o += s[i]; continue; }
             if (++i >= s.size()) return false;
             switch (s[i]) {
@@ -330,14 +340,15 @@ struct ManifestParser {
                 ws();
                 if (i >= s.size() || s[i] != ':') return false;
                 ++i;
+                if (role == 1 && k == "qualitySummary") { if (seenQS) return false; seenQS = true; }
+                if (role == 2 && k == "markerList") { if (seenList) return false; seenList = true; }
+                if (role == 2 && k == "elementsExported") { if (seenCount) return false; seenCount = true; }
                 Val v;
                 if (!val(depth + 1, role == 1 && k == "qualitySummary" ? 2 : 0, v)) return false;
                 if (role == 2 && k == "markerList") {
-                    if (f.haveList) dup = true;
                     f.haveList = v.kind == Val::Arr && v.allStr;
                     if (f.haveList) f.markers = std::move(v.strs);
                 } else if (role == 2 && k == "elementsExported") {
-                    if (f.haveCount) dup = true;
                     f.haveCount = v.kind == Val::Int;
                     if (f.haveCount) f.count = std::atoll(v.s.c_str());
                 }
@@ -378,7 +389,7 @@ inline ManifestFields parseManifestFields(const std::string& text) {
     ManifestParser::Val v;
     // The document must be an object: qualitySummary is only ever read from the top-level object.
     bool ok = p.i < text.size() && text[p.i] == '{' && p.val(0, 1, v);
-    if (ok) { p.ws(); ok = p.i == text.size() && !p.dup; }
+    if (ok) { p.ws(); ok = p.i == text.size(); }
     p.f.ok = ok;
     if (!ok) p.f = ManifestFields{};
     return p.f;
