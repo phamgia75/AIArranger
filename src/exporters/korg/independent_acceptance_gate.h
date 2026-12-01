@@ -31,7 +31,7 @@ struct GateInputs {
     std::vector<std::string> mode_b_rule_ids;        // enhancement rule ids actually applied
     std::string genre_evidence = "Unspecified";      // Unspecified|UnknownAbstain|Jazz|Other
     bool user_jazz_opt_in = false;
-    bool break_withheld_by_policy = false;           // --break-policy withhold chosen explicitly
+    bool break_withheld_by_policy = false;           // --break-policy withhold in force (library and CLI default)
     bool sidecars_match_final_style = true;
     bool hardware_verified = false;
     std::string l3_status = "NOT_TESTED";
@@ -145,7 +145,7 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
         std::string m = "source sections without a converted element:";
         for (const auto& b : bad) m += " " + b;
         if (bad.empty()) setv(D[5], "PASS", "all source sections with notes are represented");
-        else if (breakOnly && in.break_withheld_by_policy) setv(D[5], "PASS", m + " (Break / Fill In BA withheld by explicit --break-policy withhold; ledger: section_not_exported)");
+        else if (breakOnly && in.break_withheld_by_policy) setv(D[5], "PASS", m + " (Break / Fill In BA withheld by --break-policy withhold (the default; use --break-policy cap to export it); ledger: section_not_exported)");
         else if (breakOnly) setv(D[5], "WARN", m);
         else setv(D[5], "FAIL", m);
         // 7 section distinction
