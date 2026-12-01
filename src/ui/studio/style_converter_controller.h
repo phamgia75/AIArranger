@@ -22,6 +22,7 @@
 #include "engine/uasf/serializer.h"
 #include "exporters/korg/conversion_manifest.h"
 #include "exporters/korg/genos_to_korg.h"
+#include "exporters/korg/phase7_bundle.h"
 #include "exporters/korg/sff1_route.h"
 #include "exporters/korg/sound_map.h"
 #include "importers/sff1/sff1_mapper.h"
@@ -696,16 +697,54 @@ private:
             addMemArt("uasf", "style.uasf", serRes.data);
         }
 
+        // Phase 7 P7-M2: Deterministic Event Provenance Ledger & Round-Trip Validation
+        auto ledgerToWrite = mapped.report.fidelity_ledger;
+        ledgerToWrite.style_name = baseName;
+        if (gateDec.has_value() && gateDec->accepted) {
+            const std::string effMode =
+                (reorch.effective_mode == intelligence::ArrangementMode::ModeC_CreativeEnhancement)
+                    ? "enhance"
+                    : "adapt";
+            exporters::korg::quality::reconcileLedgerForReorchestratedStyle(
+                ledgerToWrite, mapped.style, *styleToWrite, effMode);
+        }
+        // Phase 7 P7-M7/M8: independent validator + 13-dimension acceptance gate on the bytes actually written.
+        const std::string effTok = isReferenceMode ? "reference"
+            : (effModeStr.find("ModeB") == 0 ? "adapt" : effModeStr.find("ModeC") == 0 ? "enhance" : "faithful");
+        exporters::korg::quality::Phase7BundleInputs bIn;
+        Report gateReport = mapped.report;
+        gateReport.fidelity_ledger = ledgerToWrite;
+        bIn.gate.source = &canon.style;
+        bIn.gate.final_style = styleToWrite;
+        bIn.gate.report = &gateReport;
+        bIn.gate.requested_mode = isReferenceMode ? "reference" : std::string(intelligence::arrangementModeName(req.mode));
+        bIn.gate.effective_mode = effTok;
+        bIn.gate.genre_evidence = exporters::korg::quality::genreEvidenceName(intelligence::genreEvidenceFrom(sem));
+        bIn.gate.break_withheld_by_policy = req.break_policy == BreakPolicy::Withhold;
+        if (gateDec.has_value() && gateDec->accepted)
+            for (const auto& act : reorch.plan_actions) bIn.gate.mode_b_rule_ids.push_back(act.action_id + "/" + act.domain);
+        bIn.baseline = &mapped.style;
+        bIn.smf_bytes = &written.bytes;
+        bIn.gate_decision = gateStr;
+        bIn.style_name = baseName;
+        const auto p7 = exporters::korg::quality::buildPhase7Bundle(bIn);
+
         const std::string soundmapText = mapped.report.soundmap_dump.empty()
                                              ? soundMapTemplate(mapped.report, baseName)
                                              : mapped.report.soundmap_dump;
-        if (!conv_detail::writeTextFile(bundleDir / "soundmap.txt", soundmapText)) return failWrite(bundleDir / "soundmap.txt");
-        addTextArt("soundmap", "soundmap.txt", soundmapText);
+        const std::string soundmapOut = soundmapText + p7.soundmap_addendum;
+        if (!conv_detail::writeTextFile(bundleDir / "soundmap.txt", soundmapOut)) return failWrite(bundleDir / "soundmap.txt");
+        addTextArt("soundmap", "soundmap.txt", soundmapOut);
 
-        if (!conv_detail::writeTextFile(bundleDir / "style_edit_sheet.md", mapped.report.style_edit_sheet_md)) {
+        const std::string editSheetFinal = mapped.report.style_edit_sheet_md + p7.edit_sheet_addendum;
+        if (!conv_detail::writeTextFile(bundleDir / "style_edit_sheet.md", editSheetFinal)) {
             return failWrite(bundleDir / "style_edit_sheet.md");
         }
-        addTextArt("style_edit_sheet", "style_edit_sheet.md", mapped.report.style_edit_sheet_md);
+        addTextArt("style_edit_sheet", "style_edit_sheet.md", editSheetFinal);
+        if (!conv_detail::writeTextFile(bundleDir / "pa5x_smf_validation.json", p7.smf_json)) return failWrite(bundleDir / "pa5x_smf_validation.json");
+        addTextArt("pa5x_smf_validation", "pa5x_smf_validation.json", p7.smf_json);
+        if (!conv_detail::writeTextFile(bundleDir / "acceptance_report.json", p7.gate_json)) return failWrite(bundleDir / "acceptance_report.json");
+        addTextArt("independent_acceptance", "acceptance_report.json", p7.gate_json);
 
         std::string reportMd = "Input: " + baseName + "\nTarget: " + std::string(targetPlatformUiLabel(req.target)) + "\n";
         if (!targetNotice.empty()) reportMd += "Notice: " + targetNotice + "\n";
@@ -714,6 +753,7 @@ private:
         reportMd += "Status: L2 OFFLINE PASS — Hardware Validation HOLD / NOT_TESTED | Native .STY/.KST Export: HOLD\n\n";
         reportMd += formatReport(mapped.report, *styleToWrite);
         reportMd += "\nValidator: PASS (" + std::to_string(reparsed.style.elements.size()) + " elements)\n";
+        reportMd += "\n" + p7.gate_md + "\n" + p7.smf_md;
         if (!conv_detail::writeTextFile(bundleDir / "report.md", reportMd)) return failWrite(bundleDir / "report.md");
         addTextArt("report", "report.md", reportMd);
 
@@ -726,17 +766,6 @@ private:
         }
         addTextArt("unresolved_sounds", "unresolved_sounds.md", unresMd);
 
-        // Phase 7 P7-M2: Deterministic Event Provenance Ledger & Round-Trip Validation
-        auto ledgerToWrite = mapped.report.fidelity_ledger;
-        ledgerToWrite.style_name = baseName;
-        if (gateDec.has_value() && gateDec->accepted) {
-            const std::string effMode =
-                (reorch.effective_mode == intelligence::ArrangementMode::ModeC_CreativeEnhancement)
-                    ? "enhance"
-                    : "adapt";
-            exporters::korg::quality::reconcileLedgerForReorchestratedStyle(
-                ledgerToWrite, mapped.style, *styleToWrite, effMode);
-        }
         const std::string ledgerJson = exporters::korg::quality::formatFidelityLedgerJson(ledgerToWrite);
         if (!conv_detail::writeTextFile(bundleDir / "fidelity_ledger.json", ledgerJson)) {
             return failWrite(bundleDir / "fidelity_ledger.json");
@@ -816,6 +845,8 @@ private:
         out.manifest = buildConversionManifest(
             baseName, inputSize, inputSha, optRecord, mapped.report, *styleToWrite,
             parsed.warnings, parsed.xg_sysex.malformed_count, artifacts);
+        out.manifest.accepted_mode = effTok;
+        out.manifest.uasf_scope = "parsed-source-ir (mode-independent; converted.mid is the accepted style)";
         out.manifest.p5_enabled = true;
         out.manifest.p5_requested_mode = intelligence::arrangementModeName(req.mode);
         out.manifest.p5_effective_mode = effModeStr;
