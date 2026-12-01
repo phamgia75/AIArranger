@@ -174,6 +174,31 @@ int main() {
         }
         fs::remove_all(work);
     }
+    // ── CC0 synthetic corpus (Dev 4 / Held-Out 4): every fixture x all modes ──
+    {
+        const fs::path dir = fs::path(REPO_DIR) / "tests" / "fixtures" / "phase7";
+        const fs::path work = fs::temp_directory_path() / "p7_corpus_e2e";
+        fs::remove_all(work); fs::create_directories(work);
+        int fixtures = 0;
+        for (const auto& de : fs::directory_iterator(dir)) {
+            if (de.path().extension() != ".sty") continue;
+            ++fixtures;
+            for (const char* m : {"reference", "faithful", "adapt", "enhance"}) {
+                const fs::path b = work / de.path().stem() / m;
+                const std::string cmd = std::string("\"") + CONVERT_BIN + "\" --input \"" + de.path().string() + "\" --target pa5x --output \"" +
+                                        (work / (de.path().stem().string() + m + ".mid")).string() + "\" --out-bundle \"" + b.string() + "\" --p5-mode " + m +
+                                        " --allow-overwrite > /dev/null 2>&1";
+                const int rc = std::system(cmd.c_str());
+                const std::string acc = slurp(b / "acceptance_report.json"), val = slurp(b / "pa5x_smf_validation.json");
+                const std::string label = de.path().stem().string() + "/" + m;
+                TEST((label + ": converts, gate not REJECT, KSV no FAIL").c_str(),
+                     rc == 0 && !acc.empty() && acc.find("\"verdict\": \"REJECT\"") == std::string::npos &&
+                     val.find("\"verdict\": \"FAIL\"") == std::string::npos);
+            }
+        }
+        TEST("corpus has 8 fixtures (Dev 4 + Held-Out 4)", fixtures == 8);
+        fs::remove_all(work);
+    }
     std::printf("%s (%d failures)\n", failures ? "FAILED" : "ALL PASSED", failures);
     return failures ? 1 : 0;
 }
