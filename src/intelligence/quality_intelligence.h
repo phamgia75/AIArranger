@@ -39,6 +39,9 @@
 
 namespace ai_arranger::intelligence {
 
+static_assert(target_cap_detail::kAccompanimentIdiomMinPitch == exporters::korg::kAccompanimentRegisterMin,
+              "P7-M5: accompaniment register lower bound must be shared by the normalizer and the idiom check");
+
 struct Layer1TechnicalScore {
     bool                     passed = false; // Hard gate: MUST be true (NO AI MAY BYPASS)
     uint32_t                 korg_validate_errors = 0;
@@ -67,6 +70,9 @@ struct Layer2MusicalScore {
     double                   track_role_preservation_score = 0.0;
     double                   section_differentiation_score = 0.0;
     double                   musical_identity_preservation_score = 100.0;
+    // P7-M7: 100 against itself is a tautology, not a measurement. The measured, non-circular figure is
+    // acceptance_report.json sourceIdentity (parsed source vs written output).
+    std::string              identity_reference = "SELF_REFERENCE_NOT_MEASURED";
     double                   decompressed_musical_score = 0.0; // Weighted transparent Layer 2 [0..100]
     uint32_t                 critical_findings = 0;
     uint32_t                 warning_findings = 0;
@@ -463,6 +469,7 @@ inline QualityIntelligenceReport evaluateQualityIntelligence(
             ? reorch_detail::computeIdentitySimilarity(*reference_faithful, style)
             : 1.0;
     l2.musical_identity_preservation_score = clamp0_100(id_sim_01 * 100.0);
+    l2.identity_reference = (reference_faithful != nullptr && reference_faithful != &style) ? "MODE_A_BASELINE" : "SELF_REFERENCE_NOT_MEASURED";
 
     // Weighted transparent Layer 2 composite (deliberately decompressed!)
     const double crit_pen = static_cast<double>(l2.critical_findings) * 12.0;
@@ -921,6 +928,7 @@ inline std::string formatQualityIntelligenceJson(const QualityIntelligenceReport
     o << "    \"trackRolePreservation\": " << fmt2(r.layer2_musical.track_role_preservation_score) << ",\n";
     o << "    \"sectionDifferentiation\": " << fmt2(r.layer2_musical.section_differentiation_score) << ",\n";
     o << "    \"musicalIdentityPreservation\": " << fmt2(r.layer2_musical.musical_identity_preservation_score) << ",\n";
+    o << "    \"musicalIdentityReference\": \"" << r.layer2_musical.identity_reference << "\",\n";
     o << "    \"criticalFindings\": " << r.layer2_musical.critical_findings << ",\n";
     o << "    \"warningFindings\": " << r.layer2_musical.warning_findings << "\n";
     o << "  },\n";
@@ -978,7 +986,8 @@ inline std::string formatQualityIntelligenceMd(const QualityIntelligenceReport& 
       << " | MQ12=" << fmt2(r.layer2_musical.base_mq12.overall_musical_score)
       << " (" << r.layer2_musical.saturated_dimensions_at_100 << "/12 @100), NTT="
       << fmt4(r.layer2_musical.ntt_audit.chord_tone_conformance)
-      << ", identity=" << fmt2(r.layer2_musical.musical_identity_preservation_score) << " |\n";
+      << ", identity=" << fmt2(r.layer2_musical.musical_identity_preservation_score)
+      << (r.layer2_musical.identity_reference == "MODE_A_BASELINE" ? " (vs Mode A baseline)" : " (self-reference, not measured; see acceptance_report.json sourceIdentity)") << " |\n";
     o << "| **Layer 3: Target Suitability** | `"
       << fmt2(r.layer3_target.score_0_100) << "`"
       << " | capViol=" << r.layer3_target.capability_cap_violations

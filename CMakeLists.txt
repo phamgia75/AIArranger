@@ -260,8 +260,9 @@ foreach(test_file ${EXPORTER_TEST_SRC})
     target_compile_definitions(${test_name} PRIVATE
         CORPUS_DIR="${AIARR_GENOS_CORPUS_DIR}"
         REPO_DIR="${CMAKE_SOURCE_DIR}"
-        CONVERT_BIN="$<TARGET_FILE:aiarranger-convert>")
-    add_dependencies(${test_name} aiarranger-convert)   # the CLI exit-code test runs it
+        CONVERT_BIN="$<TARGET_FILE:aiarranger-convert>"
+        SMF_VALIDATE_BIN="$<TARGET_FILE:aiarranger-smf-validate>")
+    add_dependencies(${test_name} aiarranger-convert aiarranger-smf-validate)   # the CLI tests run them
     aiarr_add_test(${test_name})
 endforeach()
 
@@ -395,6 +396,10 @@ target_link_libraries(sff1-parser importer-sff1 arranger-engine)
 # ── Genos -> Pa5X converter CLI ───────────────────────────────────────
 add_executable(aiarranger-convert tools/aiarranger_convert.cpp)
 target_link_libraries(aiarranger-convert exporter-korg importer-sff1 arranger-engine)
+
+# ── Independent Pa5X SMF validator CLI (P7-M8, KSV-001..020) ─────────
+add_executable(aiarranger-smf-validate tools/pa5x_smf_validate.cpp)
+target_include_directories(aiarranger-smf-validate PRIVATE src)
 
 # ── Offline Style Quality Benchmark CLI (Track B Q1) ──────────────────
 add_executable(aiarranger-style-bench tools/aiarranger_style_bench.cpp)

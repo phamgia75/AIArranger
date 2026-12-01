@@ -28,6 +28,11 @@ inline bool isChordDriven(uint8_t ch) noexcept { return ch == kBassCh || ch >= k
 // events, not as notes (Pa5X OS 1.2 New Features p.46).
 inline constexpr uint8_t kChordEventNoteMax = 11;
 
+// P7-M5: one shared lower register bound for chord-driven accompaniment (Acc1..Acc5), so the source-chord
+// normalizer's safe window and the target-capability idiom check agree: low acoustic guitar, cello and
+// strings (C2..D#2 = 36..39) are in-idiom and are not reported as out-of-idiom.
+inline constexpr uint8_t kAccompanimentRegisterMin = 36;
+
 enum class NoteProvenance : uint8_t { Unknown, SourcePreserved, SourceAdapted, SourceVoiceRemapped, SourceMerged, Synthesized };
 
 struct Event {

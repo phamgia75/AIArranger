@@ -73,13 +73,13 @@ void PerformerAdapter::handleControl(const control::ControlEvent& ev) noexcept {
             break;
         }
         case ControlAction::Intro:
-            player_.intro();   // sequencer switches at next bar boundary
+            player_.intro(ev.param);   // sequencer switches at next bar boundary
             break;
         case ControlAction::Break:
             player_.breakSection();
             break;
         case ControlAction::Ending:
-            player_.ending();
+            player_.ending(ev.param);
             break;
         case ControlAction::Chord: {
             // UI chord intent decoded on the engine thread (thread-safe via the

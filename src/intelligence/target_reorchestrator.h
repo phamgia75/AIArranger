@@ -179,6 +179,13 @@ struct ReorchestrateOptions {
         exporters::korg::quality::EnhanceOptions::recommended();
 };
 
+// P7-M5: semantic genre result -> enhancer genre evidence (abstention is preserved, never promoted to a genre).
+inline exporters::korg::quality::GenreEvidence genreEvidenceFrom(const SemanticArrangementAnalysis& sem) noexcept {
+    using GE = exporters::korg::quality::GenreEvidence;
+    if (sem.genre_abstained || sem.inferred_genre == GenreFeelClass::UnknownAbstain) return GE::UnknownAbstain;
+    return sem.inferred_genre == GenreFeelClass::JazzSwing ? GE::Jazz : GE::Other;
+}
+
 struct ReorchestrateResult {
     bool                                ok = false;
     std::string                         error;
@@ -1009,6 +1016,10 @@ inline ReorchestrateResult reorchestrateForTarget(
         if (!opt.enable_drum_perc_adaptation) {
             mode_b_opt.enhance_drum_ghost_dynamics = false;
             mode_b_opt.enhance_fill_crescendo = false;
+        }
+        // P7-M5: the enhancer never infers genre; hand it the semantic analysis result (abstention stays abstention).
+        if (mode_b_opt.genre_evidence == exporters::korg::quality::GenreEvidence::Unspecified) {
+            mode_b_opt.genre_evidence = genreEvidenceFrom(semantics);
         }
         if (mode_b_opt.anyEnabled()) {
             const auto enh = exporters::korg::quality::enhanceStyle(

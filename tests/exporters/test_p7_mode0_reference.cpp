@@ -562,10 +562,12 @@ int main() {
         std::ifstream incidentLedgerIn(incidentLedger);
         const std::string incidentJson((std::istreambuf_iterator<char>(incidentLedgerIn)), {});
         TEST("P0-1: incident Mode B provenance agrees with emitted NoteOns",
-             incidentRc == 0 && incidentParsed.ok && countKorgStyleNoteOns(incidentParsed.style) == 4245 &&
-             incidentJson.find("\"output_note_count\": 4245") != std::string::npos &&
+             // P7-M5 (RC-06) legitimate delta: before the genre gate the UnknownAbstain incident cloned CVs
+             // (4245 NoteOns, 2722 synthesized); it now stays at the 1523 adapted source notes, 0 synthesized.
+             incidentRc == 0 && incidentParsed.ok && countKorgStyleNoteOns(incidentParsed.style) == 1523 &&
+             incidentJson.find("\"output_note_count\": 1523") != std::string::npos &&
              incidentJson.find("\"notes_adapted\": 1523") != std::string::npos &&
-             incidentJson.find("\"notes_synthesized\": 2722") != std::string::npos &&
+             incidentJson.find("\"notes_synthesized\": 0") != std::string::npos &&
              incidentJson.find("\"output_note_delta\": 0") != std::string::npos &&
              incidentJson.find("\"conservation_ok\": true") != std::string::npos);
         fs::remove_all(incidentDir, incidentEc);

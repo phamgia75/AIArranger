@@ -88,14 +88,18 @@ LiveHostComponent::LiveHostComponent() {
     startBtn_.onClick  = [this] { driver_.facade().transportStart(); };
     stopBtn_.onClick   = [this] { driver_.facade().transportStop(); };
     syncBtn_.onClick   = [this] { driver_.facade().syncStart(); };
-    introBtn_.onClick  = [this] { driver_.facade().intro(); };
+    introBtn_.onClick  = [this] { driver_.facade().intro(1); };
+    intro2Btn_.onClick = [this] { driver_.facade().intro(2); };
+    intro3Btn_.onClick = [this] { driver_.facade().intro(3); };
     varA_.onClick      = [this] { driver_.facade().setVariation(0); };
     varB_.onClick      = [this] { driver_.facade().setVariation(1); };
     varC_.onClick      = [this] { driver_.facade().setVariation(2); };
     varD_.onClick      = [this] { driver_.facade().setVariation(3); };
     fillBtn_.onClick   = [this] { driver_.facade().fill(); };
     breakBtn_.onClick  = [this] { driver_.facade().breakSection(); };
-    endingBtn_.onClick = [this] { driver_.facade().ending(); };
+    endingBtn_.onClick = [this] { driver_.facade().ending(1); };
+    ending2Btn_.onClick = [this] { driver_.facade().ending(2); };
+    ending3Btn_.onClick = [this] { driver_.facade().ending(3); };
     panicBtn_.onClick  = [this] { driver_.facade().panic(); };
     autoFillBtn_.setToggleState(driver_.facade().autoFill(), juce::dontSendNotification);
     autoFillBtn_.onClick = [this] { driver_.facade().setAutoFill(autoFillBtn_.getToggleState()); };
@@ -132,14 +136,14 @@ LiveHostComponent::LiveHostComponent() {
     panicBtn_.setColour(juce::TextButton::buttonColourId, juce::Colours::darkred);
 
     for (auto* b : {&refreshBtn_, &loadBtn_, &resourcesBtn_, &studioBtn_, &startBtn_, &stopBtn_, &syncBtn_,
-                    &introBtn_, &varA_, &varB_, &varC_, &varD_, &fillBtn_,
-                    &breakBtn_, &endingBtn_, &panicBtn_})
+                    &introBtn_, &intro2Btn_, &intro3Btn_, &varA_, &varB_, &varC_, &varD_, &fillBtn_,
+                    &breakBtn_, &endingBtn_, &ending2Btn_, &ending3Btn_, &panicBtn_})
         addAndMakeVisible(*b);
 
     driver_.start();       // boot engine + open CoreMIDI (safe with 0 devices)
     refreshDevices();
     startTimerHz(30);
-    setSize(720, 460);
+    setSize(720, 500);
 }
 
 LiveHostComponent::~LiveHostComponent() {
@@ -278,21 +282,29 @@ void LiveHostComponent::resized() {
     }
     area.removeFromTop(8);
 
+    // two rows so every section button stays inside the default 720 px window (no right-edge clipping)
     auto sectionRow = area.removeFromTop(34);
-    introBtn_.setBounds(sectionRow.removeFromLeft(70));
+    for (auto* b : {&introBtn_, &intro2Btn_, &intro3Btn_}) {
+        b->setBounds(sectionRow.removeFromLeft(62));
+        sectionRow.removeFromLeft(4);
+    }
     sectionRow.removeFromLeft(6);
     for (auto* b : {&varA_, &varB_, &varC_, &varD_}) {
         b->setBounds(sectionRow.removeFromLeft(44));
         sectionRow.removeFromLeft(4);
     }
-    sectionRow.removeFromLeft(6);
-    fillBtn_.setBounds(sectionRow.removeFromLeft(64));
-    sectionRow.removeFromLeft(6);
-    breakBtn_.setBounds(sectionRow.removeFromLeft(64));
-    sectionRow.removeFromLeft(6);
-    endingBtn_.setBounds(sectionRow.removeFromLeft(72));
-    sectionRow.removeFromLeft(10);
-    autoFillBtn_.setBounds(sectionRow.removeFromLeft(100));
+    area.removeFromTop(6);
+    auto sectionRow2 = area.removeFromTop(34);
+    fillBtn_.setBounds(sectionRow2.removeFromLeft(64));
+    sectionRow2.removeFromLeft(6);
+    breakBtn_.setBounds(sectionRow2.removeFromLeft(64));
+    sectionRow2.removeFromLeft(6);
+    for (auto* b : {&endingBtn_, &ending2Btn_, &ending3Btn_}) {
+        b->setBounds(sectionRow2.removeFromLeft(68));
+        sectionRow2.removeFromLeft(4);
+    }
+    sectionRow2.removeFromLeft(10);
+    autoFillBtn_.setBounds(sectionRow2.removeFromLeft(100));
     area.removeFromTop(10);
 
     auto bottom = area.removeFromTop(34);

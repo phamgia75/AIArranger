@@ -21,11 +21,14 @@ void SectionSequencer::commitSection(int index) noexcept {
         queued_section_.store(pending, std::memory_order_release);
 }
 
-void SectionSequencer::queueIntro() noexcept {
-    // Find the first Intro section (symmetric with queueFill/queueEnding).
+void SectionSequencer::queueIntro(int n) noexcept {
+    // n in 1..3: exactly Intro n; otherwise the first Intro (symmetric with queueFill/queueEnding).
+    const bool exact = n >= 1 && n <= 3;
+    const auto want = static_cast<uasf::SectionType>(static_cast<int>(uasf::SectionType::Intro1) + (exact ? n - 1 : 0));
     for (size_t i = 0; i < section_count_; ++i) {
-        if (sections_ && sections_[i].type >= uasf::SectionType::Intro1 &&
-            sections_[i].type <= uasf::SectionType::Intro3) {
+        if (sections_ && (exact ? sections_[i].type == want
+                                : (sections_[i].type >= uasf::SectionType::Intro1 &&
+                                   sections_[i].type <= uasf::SectionType::Intro3))) {
             queued_section_.store(static_cast<int>(i), std::memory_order_release);
             return;
         }
@@ -69,11 +72,13 @@ void SectionSequencer::queueBreak() noexcept {
     }
 }
 
-void SectionSequencer::queueEnding() noexcept {
-    // Find the first Ending section
+void SectionSequencer::queueEnding(int n) noexcept {
+    const bool exact = n >= 1 && n <= 3;
+    const auto want = static_cast<uasf::SectionType>(static_cast<int>(uasf::SectionType::Ending1) + (exact ? n - 1 : 0));
     for (size_t i = 0; i < section_count_; ++i) {
-        if (sections_ && sections_[i].type >= uasf::SectionType::Ending1 &&
-            sections_[i].type <= uasf::SectionType::Ending3) {
+        if (sections_ && (exact ? sections_[i].type == want
+                                : (sections_[i].type >= uasf::SectionType::Ending1 &&
+                                   sections_[i].type <= uasf::SectionType::Ending3))) {
             queued_section_.store(static_cast<int>(i), std::memory_order_release);
             return;
         }

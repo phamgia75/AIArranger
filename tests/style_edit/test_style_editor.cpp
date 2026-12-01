@@ -24,8 +24,8 @@ static bool operator==(const Event& a, const Event& b) {
 }
 }
 
-static constexpr size_t GOLDEN_SIZE = 315;
-static constexpr uint64_t GOLDEN_HASH = 0x06664c609b46c5b0ull;
+static constexpr size_t GOLDEN_SIZE = 363;
+static constexpr uint64_t GOLDEN_HASH = 0x78e3ed371b92ab6eull;
 
 using namespace ai_arranger;
 using namespace ai_arranger::style_edit;
@@ -667,7 +667,7 @@ static void testKorgSmfImport() {
     TEST("same sound in every element -> style-wide, taken out of the events", kx.sounds.size() == 1 && kx.element_sounds.empty() &&
          kx.sounds.at(korg::kDrumCh) == (uasf::KorgSound{120, 0, 16}) &&
          std::none_of(in.style.sections[0].tracks[1].events.begin(), in.style.sections[0].tracks[1].events.end(),
-                      [](const auto& e) { return e.type == MidiEventType::ProgramChange || e.type == MidiEventType::ControlChange; }));
+                      [](const auto& e) { return e.type == MidiEventType::ProgramChange || (e.type == MidiEventType::ControlChange && e.data1 != 7 && e.data1 != 11); }));   // CC7/CC11: explicit tick-0 init (Round-2 P1-1)
     const auto y = exportPa5xSmf(in.style);
     TEST("re-export equals the first export", y.ok && korg::compareStyles(x.korg, y.korg).differences.empty() && y.bytes == x.bytes);
     // A Chord Variation 2 element is reported, not imported.

@@ -24,6 +24,7 @@
 #include "exporters/korg/genos_to_korg.h"
 #include "exporters/korg/musical_quality_analyzer.h"
 #include "exporters/korg/pa5x_sound_matcher.h"
+#include "exporters/korg/phase7_bundle.h"
 #include "exporters/korg/sff1_route.h"
 #include "exporters/korg/sound_map.h"
 #include "exporters/korg/style_enhancer.h"
@@ -539,10 +540,17 @@ SingleConvertOutcome convertOneStyle(
     // When applyEnhanceRecommended == false (default Mode A), style_enhancer.h is never called,
     // guaranteeing bit-for-bit identical bytes to Mode A.
     const Style* styleToWrite = &mapped.style;
+    std::string genreEvidenceLabel = "Unspecified";
     std::optional<quality::EnhanceResult> enhancedResult;
     if (applyEnhanceRecommended) {
-        enhancedResult = quality::enhanceStyle(
-            mapped.style, quality::EnhanceOptions::recommended(), &mapped.report, &canon.style);
+        auto enhOpt = quality::EnhanceOptions::recommended();
+        {   // P7-M5: Mode B is genre-gated; an abstained genre must stay abstained.
+            intelligence::SemanticAnalyzeOptions semOptB{};
+            const auto semB = intelligence::analyzeMusicalSemantics(canon.style, &mapped.style, &mapped.report, semOptB);
+            enhOpt.genre_evidence = intelligence::genreEvidenceFrom(semB);
+        }
+        genreEvidenceLabel = quality::genreEvidenceName(enhOpt.genre_evidence);
+        enhancedResult = quality::enhanceStyle(mapped.style, enhOpt, &mapped.report, &canon.style);
         if (!enhancedResult->ok) {
             outcome.exit_code = 2;
             outcome.manifest.ok = false;
@@ -575,6 +583,7 @@ SingleConvertOutcome convertOneStyle(
         intelligence::SemanticAnalyzeOptions semOpt{};
         semOpt.target_platform = p5Cfg->target;
         p5Semantics = intelligence::analyzeMusicalSemantics(canon.style, &mapped.style, &mapped.report, semOpt);
+        genreEvidenceLabel = quality::genreEvidenceName(intelligence::genreEvidenceFrom(*p5Semantics));
 
         intelligence::ContextSoundMatchOptions csmOpt{};
         csmOpt.target_platform = p5Cfg->target;
@@ -634,6 +643,52 @@ SingleConvertOutcome convertOneStyle(
     const auto back = parse(written.bytes);
     const std::vector<std::string> errs = back.ok ? validate(back.style) : std::vector<std::string>{back.error};
 
+    auto ledgerToWrite = mapped.report.fidelity_ledger;
+    ledgerToWrite.style_name = baseStyleName;
+    if (p5GateDecision.has_value() && p5GateDecision->accepted && p5Reorch.has_value()) {
+        const std::string effMode =
+            (p5Reorch->effective_mode == intelligence::ArrangementMode::ModeC_CreativeEnhancement)
+                ? "enhance"
+                : "adapt";
+        quality::reconcileLedgerForReorchestratedStyle(ledgerToWrite, mapped.style, *styleToWrite, effMode);
+    } else if (styleToWrite != &mapped.style) {
+        quality::reconcileLedgerForReorchestratedStyle(
+            ledgerToWrite, mapped.style, *styleToWrite, ledgerToWrite.conversion_mode);
+    }
+    const std::string fidelityLedgerJson = quality::formatFidelityLedgerJson(ledgerToWrite);
+
+    // ── P7-M7/M8: independent validator on the written bytes + independent acceptance gate ──
+    const bool modeBAccepted = styleToWrite != &mapped.style;
+    std::string effModeTok = opt.reference_mode ? "reference" : "faithful";
+    if (p5Cfg != nullptr && p5Cfg->enabled) {
+        if (p5EffectiveModeLabel.find("Mode0") == 0) effModeTok = "reference";
+        else if (p5EffectiveModeLabel.find("ModeB") == 0) effModeTok = "adapt";
+        else if (p5EffectiveModeLabel.find("ModeC") == 0) effModeTok = "enhance";
+        else effModeTok = "faithful";
+    } else if (applyEnhanceRecommended) {
+        effModeTok = "enhance";
+    }
+    quality::Phase7BundleInputs bIn;
+    Report gateReport = mapped.report;
+    gateReport.fidelity_ledger = ledgerToWrite;
+    bIn.gate.source = &canon.style;
+    bIn.gate.final_style = styleToWrite;
+    bIn.gate.report = &gateReport;
+    bIn.gate.requested_mode = (p5Cfg != nullptr && p5Cfg->enabled) ? std::string(intelligence::arrangementModeName(p5Cfg->mode)) : effModeTok;
+    bIn.gate.effective_mode = effModeTok;
+    bIn.gate.genre_evidence = genreEvidenceLabel;
+    bIn.gate.break_withheld_by_policy = opt.break_policy == BreakPolicy::Withhold;
+    if (enhancedResult.has_value()) for (const auto& a : enhancedResult->actions) bIn.gate.mode_b_rule_ids.push_back(a.rule_id);
+    if (p5GateDecision.has_value() && p5GateDecision->accepted && p5Reorch.has_value())
+        for (const auto& a : p5Reorch->plan_actions) bIn.gate.mode_b_rule_ids.push_back(a.action_id + "/" + a.domain);
+    bIn.baseline = &mapped.style;
+    bIn.smf_bytes = &written.bytes;
+    bIn.gate_decision = p5GateDecisionLabel.empty() ? (modeBAccepted ? "ENHANCE_RECOMMENDED" : "BASELINE") : p5GateDecisionLabel;
+    bIn.style_name = baseStyleName;
+    const auto p7 = quality::buildPhase7Bundle(bIn);
+    const std::string editSheetFinal = mapped.report.style_edit_sheet_md + p7.edit_sheet_addendum;
+    const std::string soundmapFinalSuffix = p7.soundmap_addendum;
+
     std::string report = "Input: " + baseStyleName + "\nTarget: Korg Pa5X Style SMF separated by markers (format 0)\n" +
                          formatReport(mapped.report, mapped.style);
     if (!p5TargetExportNotice.empty()) {
@@ -661,6 +716,7 @@ SingleConvertOutcome convertOneStyle(
     report += "\nValidator: " +
               (errs.empty() ? "PASS (" + std::to_string(back.style.elements.size()) + " elements)" : "FAIL") + "\n";
     for (const auto& e : errs) report += "  " + e + "\n";
+    report += "\n" + p7.gate_md + "\n" + p7.smf_md;
     outcome.report_text = report;
 
     if (!quietStdout) std::cout << report;
@@ -672,13 +728,13 @@ SingleConvertOutcome convertOneStyle(
         outcome.manifest.error = "failed to write sound template";
         return outcome;
     }
-    if (dumpSoundMapPath.has_value() && !writeText(*dumpSoundMapPath, mapped.report.soundmap_dump)) {
+    if (dumpSoundMapPath.has_value() && !writeText(*dumpSoundMapPath, mapped.report.soundmap_dump + soundmapFinalSuffix)) {
         outcome.exit_code = 1;
         outcome.manifest.ok = false;
         outcome.manifest.error = "failed to write soundmap dump";
         return outcome;
     }
-    if (styleEditSheetPath.has_value() && !writeText(*styleEditSheetPath, mapped.report.style_edit_sheet_md)) {
+    if (styleEditSheetPath.has_value() && !writeText(*styleEditSheetPath, editSheetFinal)) {
         outcome.exit_code = 1;
         outcome.manifest.ok = false;
         outcome.manifest.error = "failed to write style edit sheet";
@@ -727,19 +783,6 @@ SingleConvertOutcome convertOneStyle(
         parsed.warnings, parsed.xg_sysex.malformed_count, {});
     const std::string unresolvedMd = formatUnresolvedSoundsMd(prelim);
 
-    auto ledgerToWrite = mapped.report.fidelity_ledger;
-    ledgerToWrite.style_name = baseStyleName;
-    if (p5GateDecision.has_value() && p5GateDecision->accepted && p5Reorch.has_value()) {
-        const std::string effMode =
-            (p5Reorch->effective_mode == intelligence::ArrangementMode::ModeC_CreativeEnhancement)
-                ? "enhance"
-                : "adapt";
-        quality::reconcileLedgerForReorchestratedStyle(ledgerToWrite, mapped.style, *styleToWrite, effMode);
-    } else if (styleToWrite != &mapped.style) {
-        quality::reconcileLedgerForReorchestratedStyle(
-            ledgerToWrite, mapped.style, *styleToWrite, ledgerToWrite.conversion_mode);
-    }
-    const std::string fidelityLedgerJson = quality::formatFidelityLedgerJson(ledgerToWrite);
 
     if (outBundleDir.has_value()) {
         std::error_code ec;
@@ -784,21 +827,31 @@ SingleConvertOutcome convertOneStyle(
         const std::string soundmapText = mapped.report.soundmap_dump.empty()
                                              ? soundMapTemplate(mapped.report, baseStyleName)
                                              : mapped.report.soundmap_dump;
-        if (!writeText(*outBundleDir / "soundmap.txt", soundmapText)) {
+        const std::string soundmapOut = soundmapText + soundmapFinalSuffix;
+        if (!writeText(*outBundleDir / "soundmap.txt", soundmapOut)) {
             outcome.exit_code = 1;
             outcome.manifest.ok = false;
             outcome.manifest.error = "cannot write bundle soundmap.txt";
             return outcome;
         }
-        recordTextArtifact("soundmap", "soundmap.txt", soundmapText);
+        recordTextArtifact("soundmap", "soundmap.txt", soundmapOut);
+        if (!writeText(*outBundleDir / "pa5x_smf_validation.json", p7.smf_json) ||
+            !writeText(*outBundleDir / "acceptance_report.json", p7.gate_json)) {
+            outcome.exit_code = 1;
+            outcome.manifest.ok = false;
+            outcome.manifest.error = "cannot write phase7 gate/validator reports";
+            return outcome;
+        }
+        recordTextArtifact("pa5x_smf_validation", "pa5x_smf_validation.json", p7.smf_json);
+        recordTextArtifact("independent_acceptance", "acceptance_report.json", p7.gate_json);
 
-        if (!writeText(*outBundleDir / "style_edit_sheet.md", mapped.report.style_edit_sheet_md)) {
+        if (!writeText(*outBundleDir / "style_edit_sheet.md", editSheetFinal)) {
             outcome.exit_code = 1;
             outcome.manifest.ok = false;
             outcome.manifest.error = "cannot write bundle style_edit_sheet.md";
             return outcome;
         }
-        recordTextArtifact("style_edit_sheet", "style_edit_sheet.md", mapped.report.style_edit_sheet_md);
+        recordTextArtifact("style_edit_sheet", "style_edit_sheet.md", editSheetFinal);
 
         if (!writeText(*outBundleDir / "report.md", report)) {
             outcome.exit_code = 1;
@@ -908,7 +961,7 @@ SingleConvertOutcome convertOneStyle(
             recordTextArtifact("soundmap", dumpSoundMapPath->filename().string(), mapped.report.soundmap_dump);
         }
         if (styleEditSheetPath.has_value()) {
-            recordTextArtifact("style_edit_sheet", styleEditSheetPath->filename().string(), mapped.report.style_edit_sheet_md);
+            recordTextArtifact("style_edit_sheet", styleEditSheetPath->filename().string(), editSheetFinal);
         }
         if (reportPath.has_value()) {
             recordTextArtifact("report", reportPath->filename().string(), report);
@@ -935,6 +988,9 @@ SingleConvertOutcome convertOneStyle(
         baseStyleName, inputSize, inputSha, optRecord, mapped.report, *styleToWrite,
         parsed.warnings, parsed.xg_sysex.malformed_count, artifacts);
 
+    outcome.manifest.accepted_mode = effModeTok;
+    outcome.manifest.uasf_scope = "parsed-source-ir (mode-independent; converted.mid is the accepted style)";
+
     // GAP-P6-03 & GAP-P6-06: Stamp additive Phase 5 provenance into manifest.json when P5 is active
     // (leaves non-P5 manifests 100% byte-identical to Frozen Q1 / legacy baselines!).
     if (p5Cfg != nullptr && p5Cfg->enabled) {
@@ -960,6 +1016,23 @@ SingleConvertOutcome convertOneStyle(
             outcome.manifest.ok = false;
             outcome.manifest.error = "cannot write bundle manifest.json";
             return outcome;
+        }
+        {   // authoritative KSV-020: validate against the sidecars as actually written
+            std::string sheetBack, manBack;
+            if (!readTextFile(*outBundleDir / "style_edit_sheet.md", sheetBack) || !readTextFile(*outBundleDir / "manifest.json", manBack)) {
+                outcome.exit_code = 1;
+                outcome.manifest.ok = false;
+                outcome.manifest.error = "cannot read back bundle sidecars";
+                return outcome;
+            }
+            const std::string parity = quality::validateWrittenSidecars(written.bytes, sheetBack, manBack);
+            if (!parity.empty()) {
+                outcome.exit_code = 2;
+                outcome.manifest.ok = false;
+                outcome.manifest.error = parity;
+                if (!quietStdout) std::cerr << parity << "\n";
+                return outcome;
+            }
         }
         if (!quietStdout) {
             std::cout << "Wrote bundle " << outBundleDir->string() << " (" << artifacts.size()
@@ -1520,9 +1593,15 @@ int main(int argc, char** argv) {
             uint32_t candidateHardViolations = 0;
 
             if (enhanceRecommended) {
+                auto enhOptC = quality::EnhanceOptions::recommended();
+                {
+                    intelligence::SemanticAnalyzeOptions semOptC{};
+                    const auto semC = intelligence::analyzeMusicalSemantics(
+                        resB.source_uasf, &resB.korg_style, &resB.map_report, semOptC);
+                    enhOptC.genre_evidence = intelligence::genreEvidenceFrom(semC);
+                }
                 enhC = quality::enhanceStyle(
-                    resB.korg_style, quality::EnhanceOptions::recommended(),
-                    &resB.map_report, &resB.source_uasf);
+                    resB.korg_style, enhOptC, &resB.map_report, &resB.source_uasf);
                 if (!enhC->ok) {
                     std::cerr << "Mode B enhancement failed (rolled back): " << enhC->error << "\n";
                     return 2;

@@ -5,6 +5,7 @@
 #include "exporters/korg/cv_splitter.h"
 #include "exporters/korg/genos_to_korg.h"
 #include "exporters/korg/korg_style_smf.h"
+#include "exporters/korg/section_controller_state.h"
 #include "exporters/korg/source_chord_normalizer.h"
 
 #include <algorithm>
@@ -52,6 +53,23 @@ inline const char* conversionModeName(ConversionMode mode) noexcept {
     return "Faithful";
 }
 
+// P7-M5: genre evidence handed to the enhancer by the caller (it never infers genre itself).
+//   Unspecified    = legacy direct-library call with no semantic analysis (rules keep their historic behavior)
+//   UnknownAbstain = analysis ran and abstained: jazz CV split is OFF and the pitch/velocity-editing
+//                    rules are bounded by abstain_edit_budget_pct (an ambiguous style gets no wholesale rewrite)
+//   Jazz           = analysis confidently classified Jazz
+//   Other          = analysis confidently classified a non-Jazz genre (Rock/Ballad/Pop/Funk/Latin/...): jazz split OFF
+enum class GenreEvidence : uint8_t { Unspecified = 0, UnknownAbstain, Jazz, Other };
+
+inline const char* genreEvidenceName(GenreEvidence g) noexcept {
+    switch (g) {
+        case GenreEvidence::UnknownAbstain: return "UnknownAbstain";
+        case GenreEvidence::Jazz: return "Jazz";
+        case GenreEvidence::Other: return "Other";
+        default: return "Unspecified";
+    }
+}
+
 struct EnhanceOptions {
     // ── Mode Switch (DEFAULT = Mode A Faithful -> guaranteed 0 mutations!) ──
     ConversionMode mode = ConversionMode::Faithful;
@@ -74,6 +92,12 @@ struct EnhanceOptions {
     uint8_t cc11_ramp_steps             = 4;    // Clamped [2..6]
     bool    enable_loop_cc11_declick_ramp = true; // Sub-option of Rule 5 for looping V/F/I elements
     bool    synthesize_cv4_dim_on_mains = true; // Sub-option of Rule 6 for Main1..4
+
+    // ── P7-M5 genre safety (RC-06) ──
+    GenreEvidence genre_evidence = GenreEvidence::Unspecified; // product pipelines MUST set this from the semantic analysis
+    bool    user_jazz_opt_in = false;           // explicit user request: the only way to allow Rule 6 on a non-Jazz/abstained style
+    double  abstain_edit_budget_pct = 2.0;      // under UnknownAbstain: max % of NoteOns that Rules 3/4/1 may edit in total
+    double  max_cv_synth_note_ratio = 0.75;     // Rule 6 (when genre evidence is supplied): synthesized CV NoteOns <= this fraction of the original
 
     static EnhanceOptions faithful() noexcept { return EnhanceOptions{}; }
     static EnhanceOptions off() noexcept { return faithful(); }
@@ -141,6 +165,7 @@ struct EnhanceResult {
     bool                           hardware_verified = false;
     std::string                    l3_status = "NOT_TESTED";
     bool                           independent_from_frozen_q1 = true;
+    std::vector<std::string>       skipped_rules;   // rules withheld/rolled back by the P7-M5 genre-safety gates (with reason)
 };
 
 using EnhancementReport = EnhanceResult;
@@ -551,6 +576,16 @@ inline void applyJazzCvMelodySplit(Style& style,
     std::vector<Element> rebuilt;
     rebuilt.reserve(style.elements.size() * 2u);
 
+    // P7-M5 bounded containment: synthesized CVs may add at most max_cv_synth_note_ratio of the original NoteOns.
+    uint64_t orig_note_ons = 0, synth_note_ons = 0;
+    for (const auto& el0 : style.elements)
+        for (const auto& ev : el0.events)
+            if ((ev.status & 0xF0u) == 0x90u && ev.d2 > 0u) ++orig_note_ons;
+    // Direct-library callers with no genre evidence (Unspecified) keep the historic unbounded behavior.
+    const double synth_limit = opt.genre_evidence == GenreEvidence::Unspecified
+                                   ? 1e18
+                                   : static_cast<double>(orig_note_ons) * std::clamp(opt.max_cv_synth_note_ratio, 0.0, 4.0);
+
     for (const auto& el : style.elements) {
         rebuilt.push_back(el);
 
@@ -665,6 +700,11 @@ inline void applyJazzCvMelodySplit(Style& style,
             }
 
             if (total_adapted == 0u) return;
+            uint64_t clone_notes = 0;
+            for (const auto& ev : clone.events)
+                if ((ev.status & 0xF0u) == 0x90u && ev.d2 > 0u) ++clone_notes;
+            if (static_cast<double>(synth_note_ons + clone_notes) > synth_limit) return;   // bounded: no CV cloning past the ratio
+            synth_note_ons += clone_notes;
             existing_markers.insert(new_marker);
             rebuilt.push_back(std::move(clone));
             ++stats.cv_elements_synthesized;
@@ -1625,21 +1665,49 @@ inline EnhanceResult enhanceStyle(
         stats.mode_a_bit_exact_bypass = false;
         std::vector<EnhancementAction> actions;
 
+        // P7-M5 genre-safety gates.
+        const bool abstain = opt.genre_evidence == GenreEvidence::UnknownAbstain;
+        const bool jazz_allowed = opt.user_jazz_opt_in || opt.genre_evidence == GenreEvidence::Jazz ||
+                                  opt.genre_evidence == GenreEvidence::Unspecified;
+        uint64_t total_note_ons = 0;
+        for (const auto& el0 : candidate.elements)
+            for (const auto& ev : el0.events)
+                if ((ev.status & 0xF0u) == 0x90u && ev.d2 > 0u) ++total_note_ons;
+        double budget = abstain ? std::ceil(static_cast<double>(total_note_ons) * std::clamp(opt.abstain_edit_budget_pct, 0.0, 100.0) / 100.0) : 1e18;
+        // Runs one pitch/velocity-editing rule; under abstention it is rolled back when it would exceed the shared edit budget.
+        auto boundedRule = [&](const char* name, auto&& rule) {
+            const Style snap = candidate;
+            const EnhanceStats before = stats;
+            const size_t n_actions = actions.size();
+            rule();
+            if (!abstain) return;
+            const double used = double(stats.notes_pitch_adjusted - before.notes_pitch_adjusted) +
+                                double(stats.notes_velocity_adjusted - before.notes_velocity_adjusted);
+            if (used > budget) {
+                candidate = snap;
+                stats = before;
+                actions.resize(n_actions);
+                res.skipped_rules.push_back(std::string(name) + ": withheld, would edit " + std::to_string(static_cast<uint64_t>(used)) +
+                                            " notes on a style with UnknownAbstain genre (budget " + std::to_string(static_cast<uint64_t>(budget)) + ")");
+            } else budget -= used;
+        };
+
         // Canonical deterministic order: B6 -> B3 -> B4 -> B2 -> B1 -> B5
         if (opt.enhance_jazz_cv_melody_split) {
-            applyJazzCvMelodySplit(candidate, opt, mode_a_report, stats, actions);
+            if (jazz_allowed) applyJazzCvMelodySplit(candidate, opt, mode_a_report, stats, actions);
+            else res.skipped_rules.push_back("jazz_cv_melody_split: withheld, genre evidence is not Jazz and no explicit Jazz opt-in");
         }
         if (opt.enhance_bass_register_guard) {
-            applyBassRegisterGuard(candidate, opt, stats, actions);
+            boundedRule("bass_register_guard", [&] { applyBassRegisterGuard(candidate, opt, stats, actions); });
         }
         if (opt.enhance_piano_mud_voicing) {
-            applyPianoMudVoicing(candidate, opt, mode_a_report, stats, actions);
+            boundedRule("piano_mud_voicing", [&] { applyPianoMudVoicing(candidate, opt, mode_a_report, stats, actions); });
         }
         if (opt.enhance_drum_ghost_dynamics) {
             applyDrumGhostDynamics(candidate, opt, stats, actions);
         }
         if (opt.enhance_variation_energy_curve) {
-            applyVariationEnergyCurve(candidate, opt, stats, actions);
+            boundedRule("variation_energy_curve", [&] { applyVariationEnergyCurve(candidate, opt, stats, actions); });
         }
         if (opt.enhance_ending_fade_pop_guard) {
             applyEndingFadePopGuard(candidate, opt, stats, actions);
@@ -1651,6 +1719,10 @@ inline EnhanceResult enhanceStyle(
             for (auto& el : candidate.elements) {
                 canonicalSortElement(el);
             }
+            // P7-M6: cloned/edited CVs must not reintroduce same-tick controller conflicts or leaked state.
+            const auto cs = normalizeSectionControllerState(candidate);
+            stats.cc_events_added += cs.synthesizedEvents();
+            stats.cc_events_removed += cs.same_tick_events_removed;
         }
 
         // ── Hard Post-Enhancement Anti-Degradation Guardrails ───────────

@@ -25,6 +25,7 @@ bool StylePlayer::loadStyle(const uasf::StyleDefinition& style) noexcept {
     for (auto& sec : style_.sections) uasf::closeOpenNotes(sec);
     style_loaded_ = true;
     sequencer_.setSections(style_.sections.data(), style_.sections.size());
+    buildSectionInit();
     // Selecting a style adopts its tempo and grid; start() then keeps whatever
     // tempo the performer has set since. Without the resolution, a 1920-PPQN
     // Genos import ran on the engine's default 480-PPQN clock (4x too slow).
@@ -32,6 +33,75 @@ bool StylePlayer::loadStyle(const uasf::StyleDefinition& style) noexcept {
     applyStyleGrid();
     return_main_ = -1;
     return true;
+}
+
+void StylePlayer::buildSectionInit() noexcept {
+    section_init_.assign(style_.sections.size(), SectionInit{});
+    for (auto& d : voice_default_) d = VoiceDefault{};
+    for (auto& d : cc7_default_) d = 0;
+    for (size_t si = 0; si < style_.sections.size(); ++si) {
+        auto& init = section_init_[si];
+        uint8_t m[16] = {}, l[16] = {};
+        for (const auto& tr : style_.sections[si].tracks) {
+            const int dest = (tr.articulation.has_casm_meta && tr.articulation.dest_channel <= 15) ? tr.articulation.dest_channel : -1;
+            for (const auto& e : tr.events) {
+                const int ch = (dest >= 0 ? dest : e.channel) & 0x0F;
+                if (e.type == uasf::MidiEventType::NoteOn && e.data2 > 0) init.used = static_cast<uint16_t>(init.used | (1u << ch));
+                if (e.tick != 0) continue;
+                if (e.type == uasf::MidiEventType::ControlChange) {
+                    if (e.data1 == 11) init.cc11_t0 = static_cast<uint16_t>(init.cc11_t0 | (1u << ch));
+                    else if (e.data1 == 7) {
+                        init.cc7_t0 = static_cast<uint16_t>(init.cc7_t0 | (1u << ch));
+                        if (e.data2 > 0 && cc7_default_[ch] == 0) cc7_default_[ch] = e.data2;
+                    }
+                    else if (e.data1 == 0) m[ch] = e.data2;
+                    else if (e.data1 == 32) l[ch] = e.data2;
+                } else if (e.type == uasf::MidiEventType::ProgramChange) {
+                    init.prog_t0 = static_cast<uint16_t>(init.prog_t0 | (1u << ch));
+                    if (!voice_default_[ch].valid) { voice_default_[ch] = {true, m[ch], l[ch], e.data1}; }
+                }
+            }
+        }
+    }
+}
+
+// Section entry: reset what a previous section may have left behind (CC7/CC11 faded to 0, other voice), only for
+// channels this section plays but does not initialise itself. Fixed-size, allocation-free.
+void StylePlayer::emitSectionEntryState(size_t sectionIdx) noexcept {
+    if (sectionIdx >= section_init_.size()) return;
+    const auto& init = section_init_[sectionIdx];
+    for (uint8_t ch = 0; ch < 16; ++ch) {
+        const uint16_t bit = static_cast<uint16_t>(1u << ch);
+        if (!(init.used & bit)) continue;
+        auto emit = [&](uasf::MidiEventType t, uint8_t d1, uint8_t d2) {
+            uasf::MidiEvent ev{};
+            ev.type = t; ev.channel = ch; ev.data1 = d1; ev.data2 = d2;
+            ev.tick = static_cast<uint64_t>(section_origin_tick_);
+            scheduler_.scheduleEvent(ev);
+        };
+        if (!(init.prog_t0 & bit) && voice_default_[ch].valid) {
+            emit(uasf::MidiEventType::ControlChange, 0, voice_default_[ch].msb);
+            emit(uasf::MidiEventType::ControlChange, 32, voice_default_[ch].lsb);
+            emit(uasf::MidiEventType::ProgramChange, voice_default_[ch].pc, 0);
+        }
+        if (!(init.cc7_t0 & bit)) emit(uasf::MidiEventType::ControlChange, 7, cc7_default_[ch] ? cc7_default_[ch] : 100);
+        if (!(init.cc11_t0 & bit)) emit(uasf::MidiEventType::ControlChange, 11, 127);
+    }
+}
+
+// CASM chord_mute_mask is a 34-bit Yamaha chord-type bitfield (bit set = track plays that chord).
+// Maps arranger ChordType -> Yamaha chord-type index; types with no Yamaha counterpart play (never muted).
+static int yamahaChordIndex(ChordType t) noexcept {
+    switch (t) {
+        case ChordType::Major: return 0;   case ChordType::Maj6: return 1;    case ChordType::Maj7: return 2;
+        case ChordType::Add9: return 4;    case ChordType::Maj9: return 5;    case ChordType::Aug: return 7;
+        case ChordType::Minor: return 8;   case ChordType::Min6: return 9;    case ChordType::Min7: return 10;
+        case ChordType::Min7b5: return 11; case ChordType::Min9: return 12;   case ChordType::MinMaj7: return 15;
+        case ChordType::Dim: return 17;    case ChordType::Dim7: return 18;   case ChordType::Dom7: return 19;
+        case ChordType::Dom7Sus4: return 20; case ChordType::Dom9: return 22; case ChordType::Aug7: return 29;
+        case ChordType::Power: return 31;  case ChordType::Sus4: return 32;   case ChordType::Sus2: return 33;
+        default: return -1;
+    }
 }
 
 // The clock's PPQN and bar grid must match the loaded style's event ticks.
@@ -106,8 +176,8 @@ void StylePlayer::panic() noexcept {
     if (event_cb_) event_cb_("PANIC");
 }
 
-void StylePlayer::intro() noexcept {
-    sequencer_.queueIntro();
+void StylePlayer::intro(int n) noexcept {
+    sequencer_.queueIntro(n);
     if (event_cb_) event_cb_("INTRO_QUEUED");
 }
 
@@ -121,8 +191,8 @@ void StylePlayer::breakSection() noexcept {
     if (event_cb_) event_cb_("BREAK_QUEUED");
 }
 
-void StylePlayer::ending() noexcept {
-    sequencer_.queueEnding();
+void StylePlayer::ending(int n) noexcept {
+    sequencer_.queueEnding(n);
     if (event_cb_) event_cb_("ENDING_QUEUED");
 }
 
@@ -341,6 +411,9 @@ void StylePlayer::dispatchSectionEvents(const uasf::SectionDefinition& section,
     // time advances, so NoteOn/NoteOff pairs stay balanced (no stuck notes).
     const int64_t rel = currentTick - section_origin_tick_;
     if (rel < 0 || rel <= section_rel_cursor_) return;
+    if (section_rel_cursor_ < 0 && noteOffOnlyFrom == INT64_MAX)
+        emitSectionEntryState(static_cast<size_t>(&section - style_.sections.data()));
+    const int chordIdx = yamahaChordIndex(chord.type);
 
     SchedulerSink sink(scheduler_);
     const uint8_t swing = swing_percent_.load(std::memory_order_relaxed);
@@ -355,6 +428,14 @@ void StylePlayer::dispatchSectionEvents(const uasf::SectionDefinition& section,
                 continue;   // a NoteOn at the very end starts the next pass
 
             uasf::MidiEvent dispatched = event;
+            const auto& art = track.articulation;
+            if (art.has_casm_meta) {
+                if (art.dest_channel <= 15) dispatched.channel = art.dest_channel;
+                const uint64_t mask = art.chord_mute_mask & 0x3FFFFFFFFull;
+                if (chordIdx >= 0 && mask != 0 && mask != 0x3FFFFFFFFull &&
+                    !((mask >> chordIdx) & 1ull) && dispatched.type == uasf::MidiEventType::NoteOn)
+                    continue;   // track muted for this chord type; its NoteOff is dropped as an orphan below
+            }
             if (dispatched.type == uasf::MidiEventType::NoteOn ||
                 dispatched.type == uasf::MidiEventType::NoteOff) {
                 dispatched.data1 = transposeNote(dispatched.data1, chord, track.role, track.articulation);

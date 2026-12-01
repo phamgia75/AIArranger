@@ -238,6 +238,7 @@ struct Report {
     uint32_t dedicated_fx_tracks_suppressed = 0;
     uint32_t same_tick_cc_conflicts_resolved = 0;
     uint32_t section_boundary_cc11_inits = 0;
+    uint32_t section_entry_cc_inits = 0;        // P7-M6: explicit tick-0 CC7/CC10/CC11 + entry/end sustain/bend closes
 };
 
 struct MapResult {

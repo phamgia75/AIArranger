@@ -117,17 +117,22 @@ int main() {
     {
         auto host = std::make_unique<ai_arranger::app::LiveHostComponent>();
         pump(200);
-        TEST("constructs at its design size", host->getWidth() == 720 && host->getHeight() == 460);
-        for (const char* b : {"Start", "Stop", "Sync Start", "Intro", "A", "B", "C", "D", "Fill",
-                              "Break", "Ending", "PANIC", "Refresh", "Load Style...", "Auto Fill"})
+        TEST("constructs at its design size", host->getWidth() == 720 && host->getHeight() == 500);
+        for (const char* b : {"Start", "Stop", "Sync Start", "Intro 1", "Intro 2", "Intro 3", "A", "B", "C", "D", "Fill",
+                              "Break", "Ending 1", "Ending 2", "Ending 3", "PANIC", "Refresh", "Load Style...", "Auto Fill"})
             TEST((juce::String("button present: ") + b).toRawUTF8(), find<juce::Button>(*host, b) != nullptr);
+        for (const char* b : {"Intro 1", "Intro 2", "Intro 3", "Ending 1", "Ending 2", "Ending 3", "Auto Fill"}) {
+            auto* btn = find<juce::Button>(*host, b);
+            TEST((juce::String("button visible & unclipped: ") + b).toRawUTF8(),
+                 btn && btn->isVisible() && host->getLocalBounds().contains(btn->getBounds()));
+        }
         TEST("starts stopped", section(*host).contains("(stopped)"));
 
         click(*host, "Start");
         pump(300);
         TEST("Start -> section label says playing", section(*host).contains("(playing)"));
 
-        for (const char* b : {"B", "C", "D", "A", "Fill", "Break", "Intro"}) click(*host, b);
+        for (const char* b : {"B", "C", "D", "A", "Fill", "Break", "Intro 1", "Intro 2", "Intro 3"}) click(*host, b);
         pump(200);
         TEST("section controls while playing keep it playing", section(*host).contains("(playing)"));
 
@@ -145,7 +150,7 @@ int main() {
         pump(300);
         TEST("Stop -> section label says stopped", section(*host).contains("(stopped)"));
 
-        click(*host, "Ending");   // ending while stopped: must not start playback
+        click(*host, "Ending 1"); click(*host, "Ending 2"); click(*host, "Ending 3");   // ending while stopped: must not start playback
         pump(200);
         TEST("Ending while stopped stays stopped", section(*host).contains("(stopped)"));
 

@@ -270,7 +270,7 @@ inline void targetRegisterBounds(uint8_t korg_ch,
         out_lo = 40;  // E2
         out_hi = 88;  // E6
     } else {
-        out_lo = 36;  // C2
+        out_lo = kAccompanimentRegisterMin;  // C2 (shared with target_capability.h HarmonicComp)
         out_hi = 84;  // C6
     }
 }

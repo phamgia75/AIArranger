@@ -5,6 +5,7 @@
 #include "exporters/korg/megavoice_translator.h"
 #include "exporters/korg/mix_normalizer.h"
 #include "exporters/korg/pa5x_sound_matcher.h"
+#include "exporters/korg/section_controller_state.h"
 #include "exporters/korg/timbre_profiler.h"
 
 #include <algorithm>
@@ -901,7 +902,8 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             secOtherEvs += to;
         }
         if (!baseMarker) {
-            row.note = "Break not exported: marker form unconfirmed on Pa5X, Genos break import open (#26)";
+            row.note = "Break not exported: marker form unconfirmed on Pa5X, Genos break import open (#26); source section '" + sec.name +
+                       "' (" + std::to_string(secNoteOns) + " notes) is withheld by --break-policy withhold and accounted in the ledger as section_not_exported; use --break-policy cap to export it as a 1-bar 'br'";
             rep.dropped[kDropSection] += static_cast<uint32_t>(secEvents);
             rep.fidelity_ledger.addSuppressedEvents(secNoteOns, "section_not_exported", true);
             rep.fidelity_ledger.addSuppressedEvents(secOtherEvs, "section_not_exported", false);
@@ -2139,6 +2141,17 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
     }
 
     if (r.style.elements.empty()) { r.error = "no section maps to a Korg style element"; return r; }
+    // Phase 7 (P7-M6): section-aware controller state for sequential AND random-access playback (all modes).
+    // Skipped when the caller explicitly disabled loop/mix normalization (e.g. --mix-normalize off) unless MODE_0_REFERENCE.
+    if (opt.enable_mix_normalization || opt.reference_mode) {
+        const auto cs = quality::normalizeSectionControllerState(r.style);
+        rep.section_entry_cc_inits = cs.synthesizedEvents();
+        rep.same_tick_cc_conflicts_resolved += cs.same_tick_events_removed;
+        auto& led = rep.fidelity_ledger;
+        led.addSynthesizedEvents(cs.synthesizedEvents(), "section_entry_cc_init", false);
+        led.reclassifySourceEventsToSuppressed(cs.removed_source_events, "same_tick_cc_dedup", false);
+        led.newly_synthesized -= std::min<uint64_t>(led.newly_synthesized, cs.removed_synthesized_events);
+    }
     // Phase 7 (P0-1): Independently scan emitted NoteOns in r.style.elements so
     // validateSourceRoundTrip() verifies actual SMF output parity (non-tautological!).
     // Keep event accounting independent while replacing aggregate note estimates
@@ -2283,6 +2296,7 @@ std::string formatReport(const Report& r, const Style& s) {
          ", compromises=" + std::to_string(r.allocation_compromises.size()) +
          ", same_tick_cc_fixed=" + std::to_string(r.same_tick_cc_conflicts_resolved) +
          ", cc11_boundary_inits=" + std::to_string(r.section_boundary_cc11_inits) +
+         ", section_entry_cc_inits=" + std::to_string(r.section_entry_cc_inits) +
          ", ledger_roundtrip=" + (quality::validateSourceRoundTrip(r.fidelity_ledger).conservation_ok ? "PASS" : "FAIL"));
     if (!r.track_edit_advice.empty()) {
         line("Pa5X Style Edit advice (per Korg track):");
