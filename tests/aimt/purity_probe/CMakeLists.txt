@@ -11,6 +11,9 @@ if(INJECT STREQUAL "genex")            # config-gated nested generator expressio
     target_link_libraries(helper PUBLIC aimt-dsp)
 elseif(INJECT STREQUAL "genexop")      # operator that cannot be resolved statically: fail closed
     target_link_libraries(zone PUBLIC "$<TARGET_PROPERTY:helper,INTERFACE_LINK_LIBRARIES>")
+elseif(INJECT STREQUAL "incgenex")     # include dir only reachable through a TARGET_PROPERTY expression
+    target_include_directories(zone PRIVATE "$<TARGET_PROPERTY:helper,INTERFACE_INCLUDE_DIRECTORIES>")
+    target_include_directories(helper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/aimt)
 else()
     target_link_libraries(zone PUBLIC helper)
 endif()

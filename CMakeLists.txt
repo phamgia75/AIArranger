@@ -484,7 +484,7 @@ if(AIARR_ENABLE_AIMT)
     add_test(NAME AIMT_ZONE_A_PURITY COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}
              -P ${CMAKE_SOURCE_DIR}/tests/aimt/zone_a_purity.cmake)
 
-    foreach(probe none:pass link:fail include:fail source:fail scan:fail genex:fail genexop:fail)
+    foreach(probe none:pass link:fail include:fail source:fail scan:fail genex:fail genexop:fail incgenex:fail)
         string(REPLACE ":" ";" pr ${probe})
         list(GET pr 0 inj)
         list(GET pr 1 exp)
