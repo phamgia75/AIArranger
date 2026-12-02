@@ -29,7 +29,10 @@ int main(int argc, char** argv) {
     const AudioQualityReport rep = analyze(audio);
     const std::string json = reportToJson(rep);
     if (out.empty()) {
-        std::fputs(json.c_str(), stdout);
+        if (std::fputs(json.c_str(), stdout) == EOF || std::fflush(stdout) != 0 || std::ferror(stdout)) {
+            std::fprintf(stderr, "aimt-analyze: cannot write to stdout\n");
+            return 2;
+        }
     } else if (!writeFileNoClobber(out, json, err)) {
         std::fprintf(stderr, "aimt-analyze: %s\n", err.c_str());
         return 2;

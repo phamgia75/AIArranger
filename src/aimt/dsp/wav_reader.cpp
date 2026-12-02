@@ -46,7 +46,7 @@ void finalizeAudio(WavAudio& a, uint32_t sample_rate, const std::vector<float>& 
     if (ch1) {
         clipStats(a, *ch1, 1);
         a.mono.resize(ch0.size());
-        for (std::size_t i = 0; i < ch0.size(); ++i) a.mono[i] = (ch0[i] + (*ch1)[i]) * 0.5f;
+        for (std::size_t i = 0; i < ch0.size(); ++i) a.mono[i] = float(0.5 * double(ch0[i]) + 0.5 * double((*ch1)[i]));
     } else {
         a.mono = ch0;
     }
@@ -64,13 +64,20 @@ bool readWavBytes(const uint8_t* d, std::size_t size, WavAudio& out, std::string
     std::size_t data_off = 0, data_len = 0;
     bool have_data = false;
 
-    // All offset arithmetic is in size_t (64-bit) and checked against `size` before use,
+    // The declared RIFF size bounds every chunk; uint64 so `8 + riff_size` cannot wrap.
+    const uint32_t riff_size = rd32(d + 4);
+    if (riff_size < 4) return fail(err, "RIFF size too small");
+    const uint64_t container_end = 8ull + riff_size;
+    if (container_end > size) return fail(err, "RIFF size exceeds file size");
+    const std::size_t end = std::size_t(container_end);
+
+    // All offset arithmetic is in size_t (64-bit) and checked against the RIFF container end before use,
     // so a 0xFFFFFFFF chunk size can neither wrap nor drive an allocation.
     std::size_t pos = 12;
-    while (pos + 8 <= size) {
+    while (pos + 8 <= end) {
         const uint32_t csz = rd32(d + pos + 4);
         const std::size_t body = pos + 8;
-        if (csz > size - body) return fail(err, "truncated or oversized chunk");
+        if (csz > end - body) return fail(err, "truncated or oversized chunk");
         if (std::memcmp(d + pos, "fmt ", 4) == 0 && !have_fmt) {
             if (csz < 16) return fail(err, "fmt chunk too small");
             tag = rd16(d + body);
@@ -78,9 +85,15 @@ bool readWavBytes(const uint8_t* d, std::size_t size, WavAudio& out, std::string
             rate = rd32(d + body + 4);
             block_align = rd16(d + body + 12);
             bits = rd16(d + body + 14);
-            if (tag == 0xFFFE) {  // WAVE_FORMAT_EXTENSIBLE: real format = first 2 bytes of SubFormat GUID
+            if (tag == 0xFFFE) {  // WAVE_FORMAT_EXTENSIBLE: full-GUID, cbSize and valid-bits validation
+                static const uint8_t tail[14] = {0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71};
                 if (csz < 40) return fail(err, "extensible fmt chunk too small");
-                tag = rd16(d + body + 24);
+                if (rd16(d + body + 16) < 22) return fail(err, "extensible cbSize < 22");
+                if (rd16(d + body + 18) != bits) return fail(err, "wValidBitsPerSample != bits per sample");
+                const uint8_t* g = d + body + 24;
+                if (g[1] != 0 || std::memcmp(g + 2, tail, sizeof tail) != 0 || (g[0] != 1 && g[0] != 3))
+                    return fail(err, "unsupported extensible SubFormat GUID");
+                tag = g[0];
             }
             have_fmt = true;
         } else if (std::memcmp(d + pos, "data", 4) == 0 && !have_data) {
@@ -89,7 +102,7 @@ bool readWavBytes(const uint8_t* d, std::size_t size, WavAudio& out, std::string
             have_data = true;
         }
         const std::size_t next = body + csz + (csz & 1u);
-        if (next > size) break;  // odd-size pad byte missing at EOF: tolerated for the last chunk
+        if (next > end) break;  // odd-size pad byte missing at end of container: tolerated for the last chunk
         pos = next;
     }
     if (!have_fmt) return fail(err, "missing fmt chunk");
@@ -115,7 +128,7 @@ bool readWavBytes(const uint8_t* d, std::size_t size, WavAudio& out, std::string
             if (tag == 3) {
                 const uint32_t u = rd32(p);
                 std::memcpy(&v, &u, 4);
-                if (!std::isfinite(v)) return fail(err, "NaN/Inf float sample");
+                if (!std::isfinite(v) || std::fabs(v) > kMaxFloatSample) return fail(err, "NaN/Inf or absurd-magnitude float sample");
             } else if (bits == 16) {
                 v = float(int16_t(rd16(p))) / 32768.0f;
             } else if (bits == 24) {

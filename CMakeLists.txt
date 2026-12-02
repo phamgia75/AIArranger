@@ -484,19 +484,14 @@ if(AIARR_ENABLE_AIMT)
     add_test(NAME AIMT_ZONE_A_PURITY COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}
              -P ${CMAKE_SOURCE_DIR}/tests/aimt/zone_a_purity.cmake)
 
-    # Configure-time half of the purity check: Zone A targets must not link or include aimt.
-    foreach(zone arranger-engine exporter-korg importer-sff1 style-edit)
-        foreach(prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES)
-            get_target_property(_v ${zone} ${prop})
-            if(_v AND "${_v}" MATCHES "aimt-dsp|src/aimt")
-                message(FATAL_ERROR "AIMT_ZONE_A_PURITY: ${zone} ${prop} references aimt: ${_v}")
-            endif()
-        endforeach()
+    foreach(probe none:pass link:fail include:fail source:fail scan:fail)
+        string(REPLACE ":" ";" pr ${probe})
+        list(GET pr 0 inj)
+        list(GET pr 1 exp)
+        add_test(NAME AIMT_ZONE_A_PURITY_probe_${inj} COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}
+                 -DBIN=${CMAKE_BINARY_DIR}/aimt_purity_probe_${inj} -DINJECT=${inj} -DEXPECT=${exp}
+                 -P ${CMAKE_SOURCE_DIR}/tests/aimt/run_purity_probe.cmake)
     endforeach()
-    get_target_property(_aimt_deps aimt-dsp LINK_LIBRARIES)
-    if(_aimt_deps)
-        message(FATAL_ERROR "AIMT_ZONE_A_PURITY: aimt-dsp must have no link dependencies: ${_aimt_deps}")
-    endif()
 endif()
 
 # ── Gate 14 macOS app shell (JUCE) — CI-optional ──────────────────────
@@ -530,3 +525,17 @@ function(aiarr_guard_midi_tests dir)
     endforeach()
 endfunction()
 aiarr_guard_midi_tests(${CMAKE_CURRENT_SOURCE_DIR})
+
+# ── AIMT_ZONE_A_PURITY (configure-time): final transitive graph of the Zone A targets ──
+# Must stay at the very end so every target and property has been set.
+if(AIARR_ENABLE_AIMT)
+    include(${CMAKE_SOURCE_DIR}/tests/aimt/zone_a_purity_graph.cmake)
+    aimt_zone_a_violations(_aimt_zone_bad arranger-engine exporter-korg importer-sff1 style-edit)
+    if(_aimt_zone_bad)
+        message(FATAL_ERROR "AIMT_ZONE_A_PURITY: ${_aimt_zone_bad}")
+    endif()
+    get_target_property(_aimt_deps aimt-dsp LINK_LIBRARIES)
+    if(_aimt_deps)
+        message(FATAL_ERROR "AIMT_ZONE_A_PURITY: aimt-dsp must have no link dependencies: ${_aimt_deps}")
+    endif()
+endif()

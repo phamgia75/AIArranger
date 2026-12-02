@@ -78,7 +78,8 @@ Spectral spectrum(const std::vector<float>& x, uint32_t sr) {
     }
 
     const std::size_t n = x.size();
-    const std::size_t frames = n >= kFft ? 1 + (n - kFft) / kHop : 1;  // short input: one zero-padded frame
+    // Zero-padded final frame whenever a tail remains, so no sample is silently dropped.
+    const std::size_t frames = n <= kFft ? 1 : 1 + (n - kFft + kHop - 1) / kHop;
     std::vector<std::complex<double>> buf(kFft);
     std::vector<double> p(bins), mel(kMelBands);
     for (std::size_t f = 0; f < frames; ++f) {

@@ -12,6 +12,7 @@ inline constexpr std::size_t kMaxWavFileBytes = 64u * 1024u * 1024u;  // hard in
 inline constexpr double kMaxAudioSeconds = 600.0;
 inline constexpr uint32_t kMinSampleRate = 4000;
 inline constexpr uint32_t kMaxSampleRate = 192000;
+inline constexpr float kMaxFloatSample = 1.0e6f;  // +120 dBFS: keeps squares/FFT sums finite
 inline constexpr float kClipThreshold = 0.999f;
 
 struct WavAudio {

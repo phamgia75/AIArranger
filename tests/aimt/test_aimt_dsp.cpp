@@ -154,9 +154,30 @@ static bool finiteAll(const AudioQualityReport& r) {
 
 struct Case { const char* name; Sig sig; uint32_t expect; };  // expect==0: clean control
 
-static int runCli(const std::string& cli, const std::string& args) {
-    const int rc = std::system((cli + " " + args + " >/dev/null 2>&1").c_str());
+static int runCliRedir(const std::string& cli, const std::string& args, const std::string& redir) {
+    const int rc = std::system((cli + " " + args + " " + redir).c_str());
     return WIFEXITED(rc) ? WEXITSTATUS(rc) : -1;
+}
+static int runCli(const std::string& cli, const std::string& args) {
+    return runCliRedir(cli, args, ">/dev/null 2>&1");
+}
+
+static const uint8_t kGuidPcm[16] = {1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71};
+static const uint8_t kGuidFloat[16] = {3, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71};
+// WAVE_FORMAT_EXTENSIBLE with a 40-byte fmt chunk; the extension fields are caller-controlled.
+static std::vector<uint8_t> extWav(const uint8_t* guid, uint16_t bits, uint16_t cb, uint16_t valid,
+                                   const std::vector<uint8_t>& data, uint16_t ch = 1) {
+    std::vector<uint8_t> b = {'R', 'I', 'F', 'F'};
+    p32(b, uint32_t(4 + 8 + 40 + 8 + data.size()));
+    for (char c : std::string("WAVEfmt ")) b.push_back(uint8_t(c));
+    p32(b, 40); p16(b, 0xFFFE); p16(b, ch); p32(b, kSr);
+    p32(b, kSr * ch * (bits / 8)); p16(b, uint16_t(ch * (bits / 8))); p16(b, bits);
+    p16(b, cb); p16(b, valid); p32(b, 0);
+    b.insert(b.end(), guid, guid + 16);
+    for (char c : std::string("data")) b.push_back(uint8_t(c));
+    p32(b, uint32_t(data.size()));
+    b.insert(b.end(), data.begin(), data.end());
+    return b;
 }
 
 int main(int argc, char** argv) {
@@ -217,7 +238,11 @@ int main(int argc, char** argv) {
     // 4. Determinism and formats: identical JSON, reader round-trips every supported encoding.
     {
         const Sig s = pianoChord();
-        CHECK(json(s) == json(s));
+        // Two independent executions: freshly generated buffers, fresh analyzer calls.
+        // Scope: byte-identical across repeated runs on the same build/platform. Cross-platform
+        // libm rounding of sin/cos/exp/log is NOT claimed to be identical.
+        CHECK(json(pianoChord()) == json(pianoChord()));
+        CHECK(json(drumLoop()) == json(drumLoop()));
         WavAudio a; std::string e;
         const auto b = pcm16(s);
         CHECK(readWavBytes(b.data(), b.size(), a, e));
@@ -325,6 +350,83 @@ int main(int argc, char** argv) {
         } else {
             std::printf("NOTE: CLI path not given; CLI subtests skipped\n");
         }
+        fs::remove_all(dir);
+    }
+
+    // 8. Round-2 regressions (independent audit findings).
+    {
+        WavAudio a; std::string e;
+        const auto good = pcm16(Sig(4410, 0.1f));
+        // P1-1: the declared RIFF container bounds all chunk parsing.
+        { auto b = good; b[4] = 4; b[5] = b[6] = b[7] = 0; CHECK(rejects(b)); }            // riff size 4, chunks beyond
+        { auto b = good; b[4] = b[5] = b[6] = b[7] = 0xFF; CHECK(rejects(b)); }            // riff size > file
+        { auto b = good; b[4] = 0; b[5] = b[6] = b[7] = 0; CHECK(rejects(b)); }            // riff size < 4
+        { auto b = good; const uint32_t rs = 4 + 8 + 16; b[4] = rs & 255; b[5] = b[6] = b[7] = 0; CHECK(rejects(b)); }  // data beyond container
+        { auto b = good; b.insert(b.end(), {'J', 'U', 'N', 'K', 0xFF, 0xFF, 0xFF, 0xFF}); CHECK(!rejects(b)); }       // trailing bytes outside the container are ignored
+
+        // P1-2: strict WAVE_FORMAT_EXTENSIBLE.
+        std::vector<uint8_t> d16, df;
+        for (int i = 0; i < 100; ++i) { p16(d16, uint16_t(i * 100)); const float f = 0.1f; uint32_t u; std::memcpy(&u, &f, 4); p32(df, u); }
+        { auto w = extWav(kGuidPcm, 16, 22, 16, d16); CHECK(readWavBytes(w.data(), w.size(), a, e) && a.mono.size() == 100); }
+        { auto w = extWav(kGuidFloat, 32, 22, 32, df); CHECK(readWavBytes(w.data(), w.size(), a, e) && a.mono.size() == 100); }
+        { uint8_t g[16]; std::memcpy(g, kGuidPcm, 16); g[15] = 0x70; CHECK(rejects(extWav(g, 16, 22, 16, d16))); }          // bogus trailing GUID bytes
+        { uint8_t g[16] = {1, 0}; CHECK(rejects(extWav(g, 16, 22, 16, d16))); }                                         // only the 2-byte prefix
+        { uint8_t g[16] = {3, 0}; CHECK(rejects(extWav(g, 32, 22, 32, df))); }
+        { uint8_t g[16]; std::memcpy(g, kGuidPcm, 16); g[2] = 1; CHECK(rejects(extWav(g, 16, 22, 16, d16))); }            // non-zero middle byte
+        CHECK(rejects(extWav(kGuidPcm, 16, 21, 16, d16)));                                                              // cbSize < 22
+        CHECK(rejects(extWav(kGuidPcm, 16, 22, 12, d16)));                                                              // wValidBits != bits
+        CHECK(rejects(extWav(kGuidFloat, 32, 22, 24, df)));
+        CHECK(rejects(extWav(kGuidFloat, 16, 22, 16, d16)));                                                            // float must be 32-bit
+        { auto w = extWav(kGuidPcm, 16, 22, 16, d16); w[16] = 24; w[17] = 0; CHECK(rejects(w)); }                       // fmt chunk shorter than 40
+
+        // P1-3: stereo float overflow and absurd magnitudes are rejected, never turned into Inf.
+        auto stereoF = [&](float l, float r) {
+            std::vector<uint8_t> d;
+            for (int i = 0; i < 800; ++i) for (float f : {l, r}) { uint32_t u; std::memcpy(&u, &f, 4); p32(d, u); }
+            return wavBytes(3, 2, kSr, 32, d);
+        };
+        CHECK(rejects(stereoF(3.4e38f, 3.4e38f)));
+        CHECK(rejects(stereoF(3.4e38f, -3.4e38f)));
+        CHECK(rejects(stereoF(2e6f, 0.f)));
+        { auto w = stereoF(1000.f, 1000.f); CHECK(readWavBytes(w.data(), w.size(), a, e)); CHECK(finiteAll(analyze(a))); }
+
+        // P1-4: energy only in the final <1024 samples must reach the spectral metrics.
+        {
+            Sig x(2048 + 500, 0.f);
+            for (size_t i = 2048; i < x.size(); ++i) x[i] = float(0.5 * std::sin(2 * kPi * 1000.0 * double(i) / kSr));
+            const AudioQualityReport r = analyze(mk(x));
+            CHECK(r.spectral_centroid_hz > 700.0 && r.spectral_centroid_hz < 1400.0);
+            Sig y(2048 + 1023, 0.f);
+            for (size_t i = 2048; i < y.size(); ++i) y[i] = float(0.5 * std::sin(2 * kPi * 100.0 * double(i) / kSr));
+            CHECK(analyze(mk(y)).low_mud_ratio > 0.5);
+            Sig z(2048, 0.f);  // exact multiple: no phantom frame needed, still analyzes
+            for (size_t i = 0; i < z.size(); ++i) z[i] = float(0.5 * std::sin(2 * kPi * 1000.0 * double(i) / kSr));
+            CHECK(analyze(mk(z)).spectral_centroid_hz > 700.0);
+        }
+    }
+
+    // 9. CLI: stdout failures and independent-process determinism.
+    if (argc > 1) {
+        const fs::path dir = fs::temp_directory_path() / ("aimt_test2_" + std::to_string(::getpid()));
+        fs::create_directories(dir);
+        const std::string cli = "'" + std::string(argv[1]) + "'";
+        const std::string wav = (dir / "ok.wav").string();
+        const auto bytes = pcm16(pianoChord());
+        std::ofstream(wav, std::ios::binary).write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+        const std::string in = "'" + wav + "'";
+        CHECK(runCliRedir(cli, in, ">&- 2>/dev/null") == 2);           // stdout closed => I/O error, never 0/10
+        const auto clipb = pcm16(hardClip());
+        const std::string clipw = (dir / "clip.wav").string();
+        std::ofstream(clipw, std::ios::binary).write(reinterpret_cast<const char*>(clipb.data()), std::streamsize(clipb.size()));
+        CHECK(runCliRedir(cli, "'" + clipw + "'", ">&- 2>/dev/null") == 2);
+        if (fs::exists("/dev/full")) CHECK(runCliRedir(cli, in, ">/dev/full 2>/dev/null") == 2);
+        const std::string o1 = (dir / "run1.txt").string(), o2 = (dir / "run2.txt").string();
+        CHECK(runCliRedir(cli, in, "> '" + o1 + "' 2>/dev/null") == 0);
+        CHECK(runCliRedir(cli, in, "> '" + o2 + "' 2>/dev/null") == 0);
+        auto slurp = [](const std::string& p) { std::ifstream f(p, std::ios::binary); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); };
+        CHECK(!slurp(o1).empty() && slurp(o1) == slurp(o2));
+        WavAudio a; std::string e;
+        CHECK(readWavBytes(bytes.data(), bytes.size(), a, e) && slurp(o1) == reportToJson(analyze(a)));
         fs::remove_all(dir);
     }
 
