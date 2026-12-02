@@ -460,6 +460,45 @@ endif()
 # the top-level test run (scripts/run_tests.sh + CI).
 add_subdirectory(tools/korg_validation)
 
+# ── AIMT-M1 offline zero-ML DSP analyzer (Zone B; default OFF) ─────────
+# Nothing here is reachable from a default build. aimt-dsp has no dependencies, and no
+# Zone A target may depend on it (checked below at configure time and by AIMT_ZONE_A_PURITY).
+option(AIARR_ENABLE_AIMT "Build offline AIMT (Acoustic Intelligence & Music Transcription) libraries and CLI tools" OFF)
+if(AIARR_ENABLE_AIMT)
+    add_library(aimt-dsp STATIC src/aimt/dsp/wav_reader.cpp src/aimt/dsp/audio_analyzer.cpp src/aimt/dsp/report_json.cpp)
+    target_include_directories(aimt-dsp PUBLIC src/aimt)
+    target_compile_options(aimt-dsp PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    add_executable(aimt-analyze tools/aimt_analyze.cpp)
+    target_link_libraries(aimt-analyze PRIVATE aimt-dsp)
+    add_executable(test_aimt_dsp tests/aimt/test_aimt_dsp.cpp)
+    target_link_libraries(test_aimt_dsp PRIVATE aimt-dsp)
+    add_executable(aimt_odr_check tests/aimt/odr_tu1.cpp tests/aimt/odr_tu2.cpp)
+    target_link_libraries(aimt_odr_check PRIVATE aimt-dsp)
+    foreach(t test_aimt_dsp aimt-analyze aimt_odr_check)
+        target_compile_options(${t} PRIVATE
+            $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    endforeach()
+    add_test(NAME test_aimt_dsp COMMAND test_aimt_dsp $<TARGET_FILE:aimt-analyze>)
+    add_test(NAME test_aimt_odr_two_tu COMMAND aimt_odr_check)
+    add_test(NAME AIMT_ZONE_A_PURITY COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}
+             -P ${CMAKE_SOURCE_DIR}/tests/aimt/zone_a_purity.cmake)
+
+    # Configure-time half of the purity check: Zone A targets must not link or include aimt.
+    foreach(zone arranger-engine exporter-korg importer-sff1 style-edit)
+        foreach(prop LINK_LIBRARIES INTERFACE_LINK_LIBRARIES INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES)
+            get_target_property(_v ${zone} ${prop})
+            if(_v AND "${_v}" MATCHES "aimt-dsp|src/aimt")
+                message(FATAL_ERROR "AIMT_ZONE_A_PURITY: ${zone} ${prop} references aimt: ${_v}")
+            endif()
+        endforeach()
+    endforeach()
+    get_target_property(_aimt_deps aimt-dsp LINK_LIBRARIES)
+    if(_aimt_deps)
+        message(FATAL_ERROR "AIMT_ZONE_A_PURITY: aimt-dsp must have no link dependencies: ${_aimt_deps}")
+    endif()
+endif()
+
 # ── Gate 14 macOS app shell (JUCE) — CI-optional ──────────────────────
 # The headless app-shell modules (src/session|control|ui|midi) are always built
 # into arranger-engine and CI-tested above. The JUCE GUI app is built ONLY when

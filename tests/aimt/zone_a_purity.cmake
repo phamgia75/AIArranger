@@ -1,0 +1,17 @@
+# AIMT_ZONE_A_PURITY (test-time): no Zone A source/header may mention aimt.
+# usage: cmake -DSRC=<repo root> -P zone_a_purity.cmake
+set(bad "")
+foreach(dir src/engine src/exporters src/importers src/style_edit src/session src/jobs src/control src/ui src/midi)
+    file(GLOB_RECURSE files "${SRC}/${dir}/*.cpp" "${SRC}/${dir}/*.h" "${SRC}/${dir}/*.hpp" "${SRC}/${dir}/*.mm")
+    foreach(f ${files})
+        file(READ "${f}" txt)
+        string(TOLOWER "${txt}" low)
+        if(low MATCHES "aimt")
+            list(APPEND bad "${f}")
+        endif()
+    endforeach()
+endforeach()
+if(bad)
+    message(FATAL_ERROR "AIMT_ZONE_A_PURITY violated by: ${bad}")
+endif()
+message(STATUS "AIMT_ZONE_A_PURITY ok")
