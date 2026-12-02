@@ -10,6 +10,7 @@
 #include "exporters/korg/korg_style_smf.h"
 #include "exporters/korg/mix_normalizer.h"
 #include "exporters/korg/pa5x_smf_validator.h"
+#include "exporters/korg/phase7_bundle.h"
 #include "exporters/korg/pa5x_sound_matcher.h"
 #include "exporters/korg/same_pitch_lifecycle.h"
 #include "exporters/korg/section_fingerprint.h"
@@ -498,6 +499,62 @@ int main() {
             mk(3, "DsGt 5th", TrackRole::Chord, 8, 0, 5, ds5, {{0, 1900, 55, 80}})})});
         const auto rb = mapToKorg(stB, MapOptions::quality());
         TEST("M5: with a free Acc slot the part is reallocated and no compromise is recorded", rb.ok && rb.report.allocation_compromises.empty());
+    }
+
+    // ───────────────────────── Audit P2-1..P2-3 regressions ─────────────────────────
+    {   // P2-1: Tier 1/2 derive from validator + gate, never printed ACHIEVED unconditionally
+        MapOptions so = MapOptions::quality();
+        so.capture_style_edit_sheet = true;
+        const auto st = style("P71_P21_TIER", {sec(SectionType::Main1, "Main A", 1, {
+            mk(11, "StGt", TrackRole::Chord, 8, 0, 1, CasmOpts{}, {{0, 960, 60, 80}})})});
+        const std::string sheet = mapToKorg(st, so).report.style_edit_sheet_md;
+        TEST("P2-1: before validation Tier 1/2 are NOT_EVALUATED, never ACHIEVED",
+             sheet.find("`Tier 1: Valid MIDI` — NOT_EVALUATED") != std::string::npos &&
+             sheet.find("`Tier 2: Offline-Validated Korg SMF` — NOT_EVALUATED") != std::string::npos &&
+             sheet.find("ACHIEVED") == std::string::npos);
+        Phase7BundleOutputs bad;
+        bad.smf.verdict = "FAIL"; bad.smf.summary.fail_count = 1; bad.gate.verdict = "REJECT";
+        const std::string failed = stampTierStatus(sheet, bad, true);
+        TEST("P2-1: a FAILed SMF reports Tier 1 and Tier 2 NOT_ACHIEVED",
+             failed.find("`Tier 1: Valid MIDI` — FAIL / NOT_ACHIEVED") != std::string::npos &&
+             failed.find("`Tier 2: Offline-Validated Korg SMF` — FAIL / NOT_ACHIEVED") != std::string::npos &&
+             failed.find("ACHIEVED offline") == std::string::npos);
+        Phase7BundleOutputs good;
+        good.smf.verdict = "PASS"; good.gate.verdict = "ACCEPT";
+        const std::string ok = stampTierStatus(sheet, good, true);
+        TEST("P2-1: a PASS validator + ACCEPT gate reports both tiers ACHIEVED offline",
+             ok.find("`Tier 1: Valid MIDI` — ACHIEVED offline") != std::string::npos &&
+             ok.find("`Tier 2: Offline-Validated Korg SMF` — ACHIEVED offline only") != std::string::npos);
+        Phase7BundleOutputs rej;
+        rej.smf.verdict = "PASS"; rej.gate.verdict = "REJECT";
+        const std::string t2 = stampTierStatus(sheet, rej, true);
+        TEST("P2-1: valid SMF but rejected gate => Tier 1 ACHIEVED, Tier 2 NOT_ACHIEVED",
+             t2.find("`Tier 1: Valid MIDI` — ACHIEVED") != std::string::npos &&
+             t2.find("`Tier 2: Offline-Validated Korg SMF` — FAIL / NOT_ACHIEVED") != std::string::npos);
+        TEST("P2-1: no SMF evaluated => sheet stays NOT_EVALUATED", stampTierStatus(sheet, good, false) == sheet);
+    }
+    {   // P2-2: explicit Intro label is never overwritten by generic Main 'Channel N'
+        CasmOpts strC; strC.dest = 14; strC.ntr = 1; strC.ntt = 2;
+        std::vector<Note> n5 = {{0, 960, 72, 80}};
+        const auto st = style("P71_P22_NAME", {
+            sec(SectionType::Intro1, "Intro A", 1, {mk(5, "Str", TrackRole::Chord, 8, 0, 49, strC, {})}),
+            sec(SectionType::Main1, "Main A", 1, {mk(5, "Channel 5", TrackRole::Chord, 8, 0, 49, strC, n5)})});
+        const auto res = mapToKorg(st, MapOptions::quality());
+        std::string nm;
+        for (const auto& t : res.report.tracks) if (t.src_ch == 5) nm = t.name;
+        TEST("P2-2: explicit Intro name 'Str' survives a generic Main 'Channel 5'", res.ok && nm == "Str");
+    }
+    {   // P2-3: [NoteOn, CC7, NoteOn, CC11] at one tick affects both onsets
+        TrackDefinition tr = mk(11, "StGt", TrackRole::Chord, 8, 0, 1, CasmOpts{}, {});
+        tr.events.push_back({MidiEventType::NoteOn, 11, 60, 80, 0});
+        tr.events.push_back({MidiEventType::ControlChange, 11, 7, 90, 0});
+        tr.events.push_back({MidiEventType::NoteOn, 11, 64, 80, 0});
+        tr.events.push_back({MidiEventType::ControlChange, 11, 11, 100, 0});
+        tr.events.push_back({MidiEventType::NoteOff, 11, 60, 0, 960});
+        tr.events.push_back({MidiEventType::NoteOff, 11, 64, 0, 960});
+        const auto res = mapToKorg(style("P71_P23_ONSETS", {sec(SectionType::Main1, "Main A", 1, {tr})}), MapOptions::quality());
+        TEST("P2-3: [NoteOn,CC7,NoteOn,CC11] at one tick counts 2 affected onsets",
+             res.ok && res.report.fidelity_ledger.raw_source_same_tick_cc_after_noteon_notes == 2);
     }
 
     std::printf("\n%d passed, %d failed\n", passes, failures);

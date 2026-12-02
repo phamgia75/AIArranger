@@ -686,7 +686,8 @@ SingleConvertOutcome convertOneStyle(
     bIn.gate_decision = p5GateDecisionLabel.empty() ? (modeBAccepted ? "ENHANCE_RECOMMENDED" : "BASELINE") : p5GateDecisionLabel;
     bIn.style_name = baseStyleName;
     const auto p7 = quality::buildPhase7Bundle(bIn);
-    const std::string editSheetFinal = mapped.report.style_edit_sheet_md + p7.edit_sheet_addendum;
+    const std::string editSheetFinal = quality::stampTierStatus(
+        mapped.report.style_edit_sheet_md + p7.edit_sheet_addendum, p7, bIn.smf_bytes != nullptr);
     const std::string soundmapFinalSuffix = p7.soundmap_addendum;
 
     std::string report = "Input: " + baseStyleName + "\nTarget: Korg Pa5X Style SMF separated by markers (format 0)\n" +

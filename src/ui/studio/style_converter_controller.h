@@ -737,7 +737,8 @@ private:
         if (!conv_detail::writeTextFile(bundleDir / "soundmap.txt", soundmapOut)) return failWrite(bundleDir / "soundmap.txt");
         addTextArt("soundmap", "soundmap.txt", soundmapOut);
 
-        const std::string editSheetFinal = mapped.report.style_edit_sheet_md + p7.edit_sheet_addendum;
+        const std::string editSheetFinal = exporters::korg::quality::stampTierStatus(
+            mapped.report.style_edit_sheet_md + p7.edit_sheet_addendum, p7, true);
         if (!conv_detail::writeTextFile(bundleDir / "style_edit_sheet.md", editSheetFinal)) {
             return failWrite(bundleDir / "style_edit_sheet.md");
         }
@@ -885,7 +886,7 @@ private:
         out.gate_decision_label = gateStr;
         out.mode_comp_text = gateText + "\n" + qiMd;
         out.track_text = semMd + "\n---\n\n" + unresMd + "\n---\n\n" + csmMd;
-        out.edit_sheet_text = mapped.report.style_edit_sheet_md;
+        out.edit_sheet_text = editSheetFinal;
         out.summary_text = gateText + "\n---\n\n" + reportMd;
         out.ok = true;
         return out;

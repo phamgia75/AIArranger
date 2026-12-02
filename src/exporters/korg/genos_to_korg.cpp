@@ -439,12 +439,14 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 if (tr.articulation.has_casm_meta) ++led0.raw_source_casm_track_count;
                 {   // NoteOns followed (in source order) by a same-tick CC7/CC11 on this channel: target orders controllers first
                     std::map<uint32_t, uint32_t> onsAtTick;
-                    std::set<uint32_t> counted;
+                    std::map<uint32_t, uint32_t> counted;   // per tick: NoteOns already attributed to an earlier CC
                     for (const auto& e : tr.events) {
                         if (e.type == MidiEventType::NoteOn && e.data2 > 0) ++onsAtTick[e.tick];
-                        else if (e.type == MidiEventType::ControlChange && (e.data1 == 7 || e.data1 == 11) && onsAtTick.count(e.tick) &&
-                                 counted.insert(e.tick).second)
-                            led0.raw_source_same_tick_cc_after_noteon_notes += onsAtTick[e.tick];
+                        else if (e.type == MidiEventType::ControlChange && (e.data1 == 7 || e.data1 == 11) && onsAtTick.count(e.tick)) {
+                            // every NoteOn preceding this CC at the same tick, counted once across all such CCs
+                            led0.raw_source_same_tick_cc_after_noteon_notes += onsAtTick[e.tick] - counted[e.tick];
+                            counted[e.tick] = onsAtTick[e.tick];
+                        }
                     }
                 }
                 std::vector<const uasf::MidiEvent*> ev;
@@ -685,7 +687,8 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                     // P7.1-M3: a synthesized generic latch ("Channel 5") never locks out an explicit CASM name from a
                     // note-bearing section (mirrors timbre_profiler.h profileStyleTracks).
                     if ((acc.name.empty() && !tr.name.empty()) ||
-                        (isMainSection && acc.main_note_count == 0 && !spans.empty() && !tr.name.empty()) ||
+                        (isMainSection && acc.main_note_count == 0 && !spans.empty() && !tr.name.empty() &&
+                         !quality::isGenericYamahaTrackName(tr.name)) ||
                         (!spans.empty() && quality::isGenericYamahaTrackName(acc.name) && !quality::isGenericYamahaTrackName(tr.name))) {
                         acc.name = tr.name;
                     }

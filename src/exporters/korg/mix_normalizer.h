@@ -598,8 +598,8 @@ inline std::string formatPa5xStyleEditSheetMd(
                "STRUCTURALLY VALID, NOT VERIFIED ON A PA5X HARDWARE UNIT.\n\n";
         out << "### Export Maturity (5 tiers)\n\n";
         out << "| Tier | Claim | Status |\n|---|---|---|\n";
-        out << "| 1 | Valid MIDI (SMF0, timing, note lifecycle) | `Tier 1: Valid MIDI` — checked offline |\n";
-        out << "| 2 | Offline-validated Korg SMF (KSV-001..020 + acceptance gate) | `Tier 2: Offline-Validated Korg SMF` — offline only |\n";
+        out << "| 1 | Valid MIDI (SMF0, timing, note lifecycle) | `Tier 1: Valid MIDI` — NOT_EVALUATED (PENDING: validator has not run) |\n";
+        out << "| 2 | Offline-validated Korg SMF (KSV-001..020 + acceptance gate) | `Tier 2: Offline-Validated Korg SMF` — NOT_EVALUATED (PENDING: validator + acceptance gate have not run) |\n";
         out << "| 3-4 | Imported on a Pa5X / verified playable | `Tier 3–4: NOT_TESTED / P7-M9 HOLD` — never imported, never listened to |\n";
         out << "| 5 | Native Korg Style file | `Tier 5: Native Korg Style BLOCKED / Gate 4 HOLD` — this sheet is not a native export |\n\n";
 
