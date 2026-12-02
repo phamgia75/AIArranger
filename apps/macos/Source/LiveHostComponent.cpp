@@ -8,6 +8,7 @@
 
 #include <fstream>
 #include <iterator>
+#include <memory>
 
 namespace ai_arranger::app {
 
@@ -151,6 +152,8 @@ LiveHostComponent::LiveHostComponent() {
 }
 
 LiveHostComponent::~LiveHostComponent() {
+    ++loadGen_;                                  // pending callAsync results become no-ops
+    for (auto& worker : loadWorkers_) if (worker.joinable()) worker.join();
     stopTimer();
     driver_.stop();
 }
@@ -172,44 +175,68 @@ void LiveHostComponent::refreshDevices() {
     outputBox_.setSelectedId(selOut < 0 ? 1 : selOut + 2, juce::dontSendNotification);
 }
 
-bool LiveHostComponent::loadStyleFile(const juce::File& f) {
-    uasf::StyleDefinition style;
+// Pure file -> StyleDefinition step: no UI, no driver access, safe on any thread.
+static bool parseStyleFile(const juce::File& f, uasf::StyleDefinition& style, juce::String& err) {
+    if (!f.existsAsFile() || f.getSize() > (8 << 20)) {
+        err = "Load failed: not a regular style file of at most 8 MiB";
+        return false;
+    }
     if (f.hasFileExtension("mid")) {
         // A converted Korg Style SMF (<OriginalStem>.mid): element markers become Intro/Variation/Fill/Break/Ending sections.
-        if (!f.existsAsFile() || f.getSize() > (8 << 20)) {
-            styleLabel(styleLabel_, "Load failed: not a regular .mid of at most 8 MiB");
-            return false;
-        }
         std::ifstream in(f.getFullPathName().toStdString(), std::ios::binary);
         const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         auto km = style_edit::importKorgSmf(bytes, f.getFileNameWithoutExtension().toStdString(), style_edit::SoundLoss::KeepFirst);
         if (!km.ok || km.style.sections.empty()) {
-            styleLabel(styleLabel_, "Load failed: " + juce::String(km.ok ? "no Style elements with events" : km.error));
+            err = "Load failed: " + juce::String(km.ok ? "no Style elements with events" : km.error);
             return false;
         }
         style = std::move(km.style);
-    } else {
-        importers::sff1::Sff1Reader reader;
-        auto pr = reader.parseFile(f.getFullPathName().toStdString());
-        if (!pr.success) {
-            styleLabel(styleLabel_, "Load failed: " + juce::String(pr.error));
-            return false;
-        }
-        importers::sff1::Sff1ToUasfMapper mapper;
-        auto mr = mapper.map(pr);
-        if (!mr.success) {
-            styleLabel(styleLabel_, "Map failed: " + juce::String(mr.error));
-            return false;
-        }
-        style = std::move(mr.style);
+        return true;
     }
-    // Parse + map succeeded, so the old style is only replaced by a valid one.
-    // reloadStyle() quiesces the engine tick thread (stopTimer blocks until the
-    // in-flight callback returns) before swapping, so the load never races
-    // tick(). Transport is left stopped — press Start to play the new style.
+    importers::sff1::Sff1Reader reader;
+    auto pr = reader.parseFile(f.getFullPathName().toStdString());
+    if (!pr.success) { err = "Load failed: " + juce::String(pr.error); return false; }
+    importers::sff1::Sff1ToUasfMapper mapper;
+    auto mr = mapper.map(pr);
+    if (!mr.success) { err = "Map failed: " + juce::String(mr.error); return false; }
+    style = std::move(mr.style);
+    return true;
+}
+
+// Message thread only. Parse + map succeeded, so the old style is only replaced by a valid one.
+// reloadStyle() quiesces the engine tick thread (stopTimer blocks until the in-flight callback returns)
+// before swapping, so the load never races tick(). Transport is left stopped: press Start to play.
+void LiveHostComponent::applyLoadedStyle(const uasf::StyleDefinition& style, const juce::File& f) {
     driver_.reloadStyle(style);
     styleLabel(styleLabel_, "Style: " + f.getFileNameWithoutExtension());
+}
+
+bool LiveHostComponent::loadStyleFile(const juce::File& f) {
+    ++loadGen_;
+    loadPending_ = false;
+    uasf::StyleDefinition style;
+    juce::String err;
+    if (!parseStyleFile(f, style, err)) { styleLabel(styleLabel_, err); return false; }
+    applyLoadedStyle(style, f);
     return true;
+}
+
+// Parse off the message thread (up to 8 MiB); only the newest request may publish its result.
+void LiveHostComponent::loadStyleFileAsync(const juce::File& f) {
+    const auto gen = ++loadGen_;
+    juce::Component::SafePointer<LiveHostComponent> self(this);
+    loadWorkers_.emplace_back([self, f, gen] {
+        auto style = std::make_shared<uasf::StyleDefinition>();
+        juce::String err;
+        const bool ok = parseStyleFile(f, *style, err);
+        juce::MessageManager::callAsync([self, f, gen, ok, style, err] {
+            if (self == nullptr || self->loadGen_.load() != gen) return;
+            if (ok) self->applyLoadedStyle(*style, f);
+            else styleLabel(self->styleLabel_, err);
+            self->loadPending_ = false;
+        });
+    });
+    loadPending_ = true;
 }
 
 void LiveHostComponent::loadStyleDialog() {
@@ -217,10 +244,10 @@ void LiveHostComponent::loadStyleDialog() {
         "Select a Yamaha .sty style or a converted Korg Style .mid", juce::File{}, "*.sty;*.STY;*.mid;*.MID");
     const auto flags = juce::FileBrowserComponent::openMode |
                        juce::FileBrowserComponent::canSelectFiles;
-    chooser_->launchAsync(flags, [this](const juce::FileChooser& fc) {
+    chooser_->launchAsync(flags, [self = juce::Component::SafePointer<LiveHostComponent>(this)](const juce::FileChooser& fc) {
         const juce::File f = fc.getResult();
-        if (f == juce::File{}) return;   // cancelled
-        loadStyleFile(f);
+        if (f == juce::File{} || self == nullptr) return;   // cancelled
+        self->loadStyleFileAsync(f);
     });
 }
 

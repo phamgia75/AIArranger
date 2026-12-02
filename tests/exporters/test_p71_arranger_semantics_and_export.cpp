@@ -314,6 +314,64 @@ int main() {
         TEST("rejected input is never published: nonzero exit, destination stays empty", rc != 0 && countEntries(out) == 0);
         fs::remove_all(in); fs::remove_all(out);
     }
+    {   // legacy --input/--target/--output goes through the same fail-closed publisher
+        const fs::path d = freshDir("legacy");
+        const fs::path src = d / "Src.mid";   // a source whose path equals the --output destination
+        fs::copy_file(fixture("SYNTH_WALTZ_68.sty"), src);
+        const auto srcBytes = slurp(src);
+        const int rcSame = runCli("--input " + q(src) + " --target pa5x --output " + q(src));
+        TEST("legacy --output equal to the source is refused and the source is untouched", rcSame != 0 && slurp(src) == srcBytes);
+        const fs::path o = d / "Legacy.mid";
+        const int rcNew = runCli("--input " + q(fixture("SYNTH_WALTZ_68.sty")) + " --target pa5x --output " + q(o));
+        const auto first = slurp(o);
+        { std::ofstream(o, std::ios::binary) << "keep me"; }
+        const int rcNo = runCli("--input " + q(fixture("SYNTH_WALTZ_68.sty")) + " --target pa5x --output " + q(o));
+        const bool kept = slurp(o) == std::vector<uint8_t>{'k', 'e', 'e', 'p', ' ', 'm', 'e'};
+        const int rcYes = runCli("--input " + q(fixture("SYNTH_WALTZ_68.sty")) + " --target pa5x --output " + q(o) + " --overwrite");
+        TEST("legacy --output: fresh publish ok; existing file refused without --overwrite (untouched); --overwrite replaces",
+             rcNew == 0 && readSmf(first).ok && rcNo != 0 && kept && rcYes == 0 && slurp(o) == first);
+        size_t staging = 0;
+        for (auto& e : fs::directory_iterator(d)) if (e.path().filename().string().find(".tmp") != std::string::npos) ++staging;
+        TEST("legacy --output leaves no staging files", staging == 0);
+        const fs::path bad = d / "Broken.sty", badOut = d / "Broken.mid";
+        { std::ofstream(bad, std::ios::binary) << "this is not a style"; }
+        const int rcBad = runCli("--input " + q(bad) + " --target pa5x --output " + q(badOut));
+        TEST("legacy --output of an unconvertible/rejected input exits nonzero and publishes nothing", rcBad != 0 && !fs::exists(badOut));
+        fs::remove_all(d);
+    }
+    {   // no-clobber publisher never replaces an existing file and fails closed (no overwriting rename fallback)
+        const fs::path d = freshDir("noclobber");
+        const fs::path dest = d / "X.mid";
+        { std::ofstream(dest, std::ios::binary) << "orig"; }
+        std::string err;
+        const bool refused = !ui::studio::conv_detail::publishFileAtomic(dest, {1, 2, 3}, false, err);
+        const bool intact = slurp(dest) == std::vector<uint8_t>{'o', 'r', 'i', 'g'};
+        std::string err2;
+        const bool badDir = !ui::studio::conv_detail::publishFileAtomic(d / "nodir" / "Y.mid", {1}, false, err2);
+        std::string err3;
+        const bool replaced = ui::studio::conv_detail::publishFileAtomic(dest, {9}, true, err3) && slurp(dest) == std::vector<uint8_t>{9};
+        TEST("no-clobber publish: existing dest refused with an explicit error and left intact; overwrite=true replaces",
+             refused && !err.empty() && intact && badDir && !err2.empty() && replaced && countEntries(d) == 1);
+        fs::remove_all(d);
+    }
+    {   // batch: the worst per-item status wins and per-item warnings are surfaced
+        const fs::path out = freshDir("batch_out"), in = freshDir("batch_in");
+        fs::copy_file(fixture("SYNTH_BREAK_TAIL.sty"), in / "SYNTH_BREAK_TAIL.sty");
+        fs::copy_file(fixture("SYNTH_WALTZ_68.sty"), in / "SYNTH_WALTZ_68.sty");
+        ui::studio::StyleConvertRequest req;
+        req.source_path = in; req.output_dir = out; req.batch_mode = true; req.flat_batch = true;
+        ui::studio::StyleConverterController ctl;
+        std::string err;
+        const bool started = ctl.start(req, {}, &err);
+        ctl.waitForCompletion();
+        const auto snap = ctl.snapshot();
+        bool breakWarn = false;
+        for (const auto& w : snap.warnings) if (w.rfind("SYNTH_BREAK_TAIL.sty: ", 0) == 0) breakWarn = true;
+        TEST("batch with a REVIEW_REQUIRED item (SYNTH_BREAK_TAIL.sty) is not reported as SUCCESS and lists its warnings",
+             started && snap.ok && snap.status == ui::studio::ExportStatus::ReviewRequired && breakWarn &&
+             fs::is_regular_file(out / "SYNTH_WALTZ_68.mid"));
+        fs::remove_all(out); fs::remove_all(in);
+    }
     std::printf("%d passed, %d failed\n", passes, failures);
     return failures ? 1 : 0;
 }

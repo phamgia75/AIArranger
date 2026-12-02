@@ -2559,6 +2559,24 @@ int main() {
                     const bool junkOk = live->loadStyleFile(juce::File(junk.string()));
                     TEST("P7.1 live host: a converted <stem>.mid loads as a Style; garbage is refused and says why",
                          midOk && okLabel.contains("SYNTH_WALTZ_68") && !junkOk && live->styleLabelText().startsWith("Load failed"));
+                    // async: parse on a worker, publish on the message thread; garbage reports why; destroying with a load
+                    // in flight joins cleanly and drops the stale result (no use-after-free)
+                    live->loadStyleFileAsync(juce::File((convOut / "SYNTH_WALTZ_68.mid").string()));
+                    for (int i = 0; i < 100 && live->loadPending(); ++i) pump(50);
+                    const bool asyncOk = !live->loadPending() && live->styleLabelText().contains("SYNTH_WALTZ_68");
+                    live->loadStyleFileAsync(juce::File(junk.string()));
+                    for (int i = 0; i < 100 && live->loadPending(); ++i) pump(50);
+                    const bool asyncBad = live->styleLabelText().startsWith("Load failed");
+                    live->loadStyleFileAsync(juce::File((convOut / "SYNTH_WALTZ_68.mid").string()));
+                    const bool syncBad = !live->loadStyleFile(juce::File(junk.string()));
+                    pump(200);
+                    TEST("P7.1 live host: synchronous load supersedes pending asynchronous load",
+                         syncBad && !live->loadPending() && live->styleLabelText().startsWith("Load failed"));
+                    live->loadStyleFileAsync(juce::File((convOut / "SYNTH_WALTZ_68.mid").string()));
+                    live.reset();
+                    pump(200);
+                    TEST("P7.1 live host: async Load Style publishes on the message thread; destruction mid-load is safe",
+                         asyncOk && asyncBad);
                 }
             }
 

@@ -479,9 +479,27 @@ SingleConvertOutcome convertOneStyle(
     bool applyEnhanceRecommended = false,
     bool captureValidationData = false,
     const Phase5CliConfig* p5Cfg = nullptr,
-    const std::optional<fs::path>& fidelityLedgerPath = std::nullopt) {
+    const std::optional<fs::path>& fidelityLedgerPath = std::nullopt,
+    bool allowOverwriteOutput = false) {
     SingleConvertOutcome outcome{};
     const std::string baseStyleName = inputPath.filename().string();
+
+    // Legacy --output goes through the same fail-closed checks as Standard Export.
+    if (directOutputMid.has_value()) {
+        std::error_code oec;
+        std::string why;
+        if (ui::studio::conv_detail::samePath(inputPath, *directOutputMid))
+            why = "--output must not be the source file: " + directOutputMid->string();
+        else if (!allowOverwriteOutput && fs::exists(*directOutputMid, oec))
+            why = "refused to overwrite existing " + directOutputMid->string() + " (pass --overwrite to replace it)";
+        if (!why.empty()) {
+            outcome.exit_code = 1;
+            outcome.manifest.ok = false;
+            outcome.manifest.error = why;
+            if (!quietStdout) std::cerr << "refused: " << why << "\n";
+            return outcome;
+        }
+    }
 
     uint64_t inputSize = 0;
     const std::string inputSha = manifest_detail::sha256FileHex(inputPath, inputSize);
@@ -759,6 +777,15 @@ SingleConvertOutcome convertOneStyle(
         outcome.manifest.error = "SMF validation failed: " + errs.front();
         return outcome;
     }
+    // Fail closed: a Phase 7 REJECTED candidate is never published and never exits 0.
+    if (p7.smf.verdict == "FAIL" || p7.gate.verdict == "REJECT") {
+        outcome.exit_code = 2;
+        outcome.manifest.ok = false;
+        outcome.manifest.error = "Rejected (never published): validator " + p7.smf.verdict + ", gate " + p7.gate.verdict;
+        for (const auto& rr : p7.gate.reject_reasons) outcome.manifest.error += "; " + rr;
+        if (!quietStdout) std::cerr << outcome.manifest.error << "\n";
+        return outcome;
+    }
 
     std::vector<ArtifactEntry> artifacts;
     auto recordMemArtifact = [&](const std::string& role, const std::string& rel, const uint8_t* data, size_t sz) {
@@ -769,10 +796,12 @@ SingleConvertOutcome convertOneStyle(
     };
 
     if (directOutputMid.has_value()) {
-        if (!writeBytes(*directOutputMid, written.bytes)) {
+        std::string pubErr;
+        if (!ui::studio::conv_detail::publishFileAtomic(*directOutputMid, written.bytes, allowOverwriteOutput, pubErr)) {
             outcome.exit_code = 1;
             outcome.manifest.ok = false;
-            outcome.manifest.error = "cannot write " + directOutputMid->string();
+            outcome.manifest.error = "cannot write " + directOutputMid->string() + ": " + pubErr;
+            if (!quietStdout) std::cerr << outcome.manifest.error << "\n";
             return outcome;
         }
         if (!quietStdout) {
@@ -1671,7 +1700,8 @@ int main(int argc, char** argv) {
                 unresolvedReportPath.empty() ? std::nullopt : std::optional<fs::path>(unresolvedReportPath),
                 false,
                 /*applyEnhanceRecommended=*/false,
-                /*captureValidationData=*/true);
+                /*captureValidationData=*/true,
+                nullptr, std::nullopt, overwriteFlag);
             if (resB.exit_code != 0) return resB.exit_code;
 
             const std::string baseStyleName = fs::path(input).filename().string();
@@ -1961,7 +1991,8 @@ int main(int argc, char** argv) {
             enhanceRecommended,
             needValidationCapture,
             p5Config.enabled ? &p5Config : nullptr,
-            fidelityLedgerPath.empty() ? std::nullopt : std::optional<fs::path>(fidelityLedgerPath));
+            fidelityLedgerPath.empty() ? std::nullopt : std::optional<fs::path>(fidelityLedgerPath),
+            overwriteFlag);
         if (res.exit_code != 0) return res.exit_code;
 
         if (!analyzeQualityArg.empty() && res.has_validation_data) {

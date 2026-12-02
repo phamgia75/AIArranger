@@ -136,12 +136,11 @@ inline bool publishFileAtomic(const std::filesystem::path& dest, const std::vect
 #endif
     fs::create_hard_link(tmp, dest, ec);   // fails with EEXIST if dest exists: never clobbers
     if (ec && ec != std::errc::file_exists) {
-        // Volume without hard links (FAT/exFAT USB stick, some network shares): check-then-rename instead.
-        // shortcut: small check/rename race window on such volumes; the caller already checked existence.
-        if (fs::exists(dest, rc)) { fs::remove(tmp, rc); err = "Refused to overwrite existing " + dest.filename().string(); return false; }
-        fs::rename(tmp, dest, ec);
-        if (ec) { fs::remove(tmp, rc); err = "Cannot publish output file: " + ec.message(); return false; }
-        return true;
+        // No atomic no-replace primitive on this volume (e.g. FAT/exFAT): fail closed, never fall back to rename().
+        fs::remove(tmp, rc);
+        err = "Cannot publish without overwriting: atomic no-replace is unavailable on this volume (" + ec.message() +
+              "); choose another folder or confirm overwrite";
+        return false;
     }
     fs::remove(tmp, rc);
     if (ec) { err = "Refused to overwrite existing " + dest.filename().string() + " (" + ec.message() + ")"; return false; }
@@ -1167,6 +1166,8 @@ private:
         std::set<std::string> usedStems;
         uint32_t cancelledRemaining = 0;
         std::string lastTrackText, lastModeText, lastEditSheet;
+        ExportStatus worstItem = ExportStatus::Success;   // REJECTED > REVIEW_REQUIRED > SUCCESS
+        std::vector<std::string> batchWarnings;
 
         for (size_t i = 0; i < discovered.size(); ++i) {
             if (cancelled()) {
@@ -1217,6 +1218,11 @@ private:
                 cancelledRemaining = static_cast<uint32_t>(discovered.size() - i);
                 break;
             }
+
+            if (res.status == ExportStatus::Rejected) worstItem = ExportStatus::Rejected;
+            else if (res.status == ExportStatus::ReviewRequired && worstItem == ExportStatus::Success)
+                worstItem = ExportStatus::ReviewRequired;
+            for (const auto& w : res.warnings) batchWarnings.push_back(relStr + ": " + w);
 
             BatchItemSummary item{};
             item.input_relative_path = relStr;
@@ -1301,8 +1307,11 @@ private:
             snap_.batch_failed = batch.failed;
             snap_.batch_skipped_unsupported = batch.skipped_unsupported_count;
             snap_.batch_cancelled_remaining = cancelledRemaining;
-            snap_.status = (batch.failed > 0u || wasCancelled) ? ExportStatus::ReviewRequired
-                           : (batch.succeeded > 0u ? ExportStatus::Success : ExportStatus::Rejected);
+            snap_.warnings = batchWarnings;
+            snap_.status = batch.succeeded == 0u && !wasCancelled ? ExportStatus::Rejected
+                           : (batch.failed > 0u || wasCancelled || worstItem != ExportStatus::Success)
+                               ? (worstItem == ExportStatus::Rejected ? ExportStatus::Rejected : ExportStatus::ReviewRequired)
+                               : ExportStatus::Success;
             snap_.diagnostic_requested = req.diagnostic_export;
             snap_.diagnostic_ok = req.diagnostic_export && batchWriteErr.empty() && batchItemDiagErr.empty();
             snap_.diagnostic_error = batchWriteErr.empty() ? batchItemDiagErr : batchWriteErr;
