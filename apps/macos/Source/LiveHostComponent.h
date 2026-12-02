@@ -14,6 +14,7 @@
 #include <vector>
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "LiveHostDriver.h"
+#include "ui/live/crossfade_preview_engine.h"
 #include "ui/tempo_control_model.h"
 
 namespace ai_arranger::app {
@@ -45,12 +46,20 @@ public:
     bool loadPending() const { return loadPending_; }
     size_t loaderThreadCount() const { return loadWorkers_.size(); }
     juce::String styleLabelText() const { return styleLabel_.getText(); }
+    // Original <-> MIDI preview (AIMT-M4): the reference WAV is decoded + peak-analysed on a bounded worker thread (newest request
+    // wins, destruction joins it) and published to the lock-free engine on the message thread. Default (no reference) = MIDI only.
+    void loadReferenceAudioAsync(const juce::File& f);
+    ui::live::CrossfadePreviewEngine& crossfade() { return crossfade_; }
+    juce::Slider& balanceSlider() { return balanceSlider_; }
+    juce::String referenceLabelText() const { return refLabel_.getText(); }
+    size_t referencePeakCount() const { return refPeaks_.size(); }
 
 private:
     void timerCallback() override;     // message thread: poll snapshot -> labels
     void refreshDevices();
     void reapLoadWorkers();
     void loadStyleDialog();
+    void loadReferenceDialog();
     void applyLoadedStyle(const uasf::StyleDefinition& style, const juce::File& f);
 
     LiveHostDriver driver_;
@@ -58,7 +67,13 @@ private:
     juce::Label   titleLabel_, inLabel_, outLabel_, styleLabel_, chordLabel_,
                   sectionLabel_, tempoLabel_, statusLabel_;
     juce::ComboBox inputBox_, outputBox_;
-    juce::Slider  tempoSlider_;
+    juce::Slider  tempoSlider_, balanceSlider_;   // balance: 0 = Original ... 100 = MIDI
+    juce::Label   refLabel_;
+    juce::TextButton refBtn_{"Reference Audio..."};
+    ui::live::CrossfadePreviewEngine crossfade_;
+    std::vector<float> refPeaks_;         // message thread; precomputed off-RT, the strip only draws these
+    juce::Rectangle<int> waveBounds_;
+    std::atomic<unsigned> refGen_{0};
     ui::TempoControlModel tempoModel_;   // slider <-> engine tempo (Issue #7)
 
     juce::TextButton refreshBtn_{"Refresh"}, loadBtn_{"Load Style..."},

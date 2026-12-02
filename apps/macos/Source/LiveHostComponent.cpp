@@ -147,12 +147,25 @@ LiveHostComponent::LiveHostComponent() {
 
     driver_.start();       // boot engine + open CoreMIDI (safe with 0 devices)
     refreshDevices();
+    balanceSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
+    balanceSlider_.setRange(0.0, 100.0, 1.0);
+    balanceSlider_.setValue(100.0, juce::dontSendNotification);
+    balanceSlider_.setTextValueSuffix("% MIDI");
+    balanceSlider_.setTooltip("Original (0%) <-> MIDI (100%) equal-power balance");
+    balanceSlider_.onValueChange = [this] { crossfade_.setBalance(float(balanceSlider_.getValue() / 100.0)); };
+    refLabel_.setText("Reference: none (MIDI only)", juce::dontSendNotification);
+    refLabel_.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+    refBtn_.onClick = [this] { loadReferenceDialog(); };
+    addAndMakeVisible(balanceSlider_);
+    addAndMakeVisible(refLabel_);
+    addAndMakeVisible(refBtn_);
     startTimerHz(30);
     setSize(720, 500);
 }
 
 LiveHostComponent::~LiveHostComponent() {
     ++loadGen_;                                  // pending callAsync results become no-ops
+    ++refGen_;
     for (auto& worker : loadWorkers_) if (worker.thread.joinable()) worker.thread.join();
     stopTimer();
     driver_.stop();
@@ -251,6 +264,41 @@ void LiveHostComponent::loadStyleFileAsync(const juce::File& f) {
     loadPending_ = true;
 }
 
+// Decode + peaks off the message thread; only the newest request may publish. A failure leaves the previous reference in place.
+void LiveHostComponent::loadReferenceAudioAsync(const juce::File& f) {
+    reapLoadWorkers();
+    const auto gen = ++refGen_;
+    juce::Component::SafePointer<LiveHostComponent> self(this);
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    loadWorkers_.push_back({std::thread([self, f, gen, done] {
+        std::string err;
+        auto buf = ui::live::ReferenceAudioBuffer::loadWav(f.getFullPathName().toStdString(), err);
+        juce::MessageManager::callAsync([self, f, gen, buf, err] {
+            if (self == nullptr) return;
+            self->reapLoadWorkers();
+            if (self->refGen_.load() != gen) return;
+            if (buf) {
+                self->crossfade_.publishReference(buf);
+                self->refPeaks_ = buf->peaks;
+                self->refLabel_.setText("Reference: " + f.getFileName(), juce::dontSendNotification);
+            } else {
+                self->refLabel_.setText("Reference load failed: " + juce::String(err), juce::dontSendNotification);
+            }
+            self->repaint(self->waveBounds_);
+        });
+        done->store(true);
+    }), done});
+}
+
+void LiveHostComponent::loadReferenceDialog() {
+    chooser_ = std::make_unique<juce::FileChooser>("Select the original-recording WAV", juce::File{}, "*.wav;*.WAV");
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [self = juce::Component::SafePointer<LiveHostComponent>(this)](const juce::FileChooser& fc) {
+        const juce::File f = fc.getResult();
+        if (f != juce::File{} && self != nullptr) self->loadReferenceAudioAsync(f);
+    });
+}
+
 void LiveHostComponent::loadStyleDialog() {
     chooser_ = std::make_unique<juce::FileChooser>(
         "Select a Yamaha .sty style or a converted Korg Style .mid", juce::File{}, "*.sty;*.STY;*.mid;*.MID");
@@ -304,6 +352,16 @@ void LiveHostComponent::timerCallback() {
 
 void LiveHostComponent::paint(juce::Graphics& g) {
     g.fillAll(juce::Colour(0xff1e1e1e));
+    if (waveBounds_.isEmpty()) return;
+    g.setColour(juce::Colour(0xff2a2a2a));
+    g.fillRect(waveBounds_);
+    if (refPeaks_.empty()) return;
+    g.setColour(juce::Colour(0xff6fa8dc));
+    const float mid = float(waveBounds_.getCentreY()), half = float(waveBounds_.getHeight()) * 0.5f - 1.f;
+    for (int x = 0; x < waveBounds_.getWidth(); ++x) {   // UI thread: draws only the precomputed peak array
+        const float p = refPeaks_[size_t(x) * refPeaks_.size() / size_t(waveBounds_.getWidth())];
+        g.drawVerticalLine(waveBounds_.getX() + x, mid - p * half, mid + p * half);
+    }
 }
 
 void LiveHostComponent::resized() {
@@ -339,6 +397,15 @@ void LiveHostComponent::resized() {
     auto tempoRow = area.removeFromTop(28);
     tempoLabel_.setBounds(tempoRow.removeFromLeft(100));
     tempoSlider_.setBounds(tempoRow);
+    area.removeFromTop(6);
+
+    auto refRow = area.removeFromTop(26);                 // Original <-> MIDI preview (AIMT-M4)
+    refBtn_.setBounds(refRow.removeFromLeft(140));
+    refRow.removeFromLeft(8);
+    refLabel_.setBounds(refRow.removeFromLeft(240));
+    balanceSlider_.setBounds(refRow);
+    area.removeFromTop(4);
+    waveBounds_ = area.removeFromTop(40);
     area.removeFromTop(10);
 
     auto transportRow = area.removeFromTop(34);

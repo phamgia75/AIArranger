@@ -470,7 +470,8 @@ if(AIARR_ENABLE_AIMT)
     target_compile_options(aimt-dsp PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
     # AIMT-M2 ingest seam: one-way dependency aimt-ingest -> exporter-korg (never the reverse).
-    add_library(aimt-ingest STATIC src/aimt/ingest/transcription_parser.cpp src/aimt/ingest/style_ingester.cpp)
+    add_library(aimt-ingest STATIC src/aimt/ingest/transcription_parser.cpp src/aimt/ingest/style_ingester.cpp
+        src/aimt/ingest/reliability_calibrator.cpp src/aimt/ingest/groove_extractor.cpp)
     target_include_directories(aimt-ingest PUBLIC src/aimt)
     target_link_libraries(aimt-ingest PUBLIC exporter-korg)
     target_compile_options(aimt-ingest PRIVATE
@@ -480,18 +481,21 @@ if(AIARR_ENABLE_AIMT)
     target_link_libraries(aimt-ingest-cli PRIVATE aimt-ingest aimt-dsp)
     add_executable(test_aimt_m2 tests/aimt/test_aimt_m2.cpp)
     target_link_libraries(test_aimt_m2 PRIVATE aimt-ingest aimt-dsp)
+    add_executable(test_aimt_m4 tests/aimt/test_aimt_m4.cpp)
+    target_link_libraries(test_aimt_m4 PRIVATE aimt-ingest)
     add_executable(aimt-analyze tools/aimt_analyze.cpp)
     target_link_libraries(aimt-analyze PRIVATE aimt-dsp)
     add_executable(test_aimt_dsp tests/aimt/test_aimt_dsp.cpp)
     target_link_libraries(test_aimt_dsp PRIVATE aimt-dsp)
     add_executable(aimt_odr_check tests/aimt/odr_tu1.cpp tests/aimt/odr_tu2.cpp)
     target_link_libraries(aimt_odr_check PRIVATE aimt-dsp aimt-ingest)
-    foreach(t test_aimt_dsp aimt-analyze aimt_odr_check test_aimt_m2 aimt-ingest-cli)
+    foreach(t test_aimt_dsp aimt-analyze aimt_odr_check test_aimt_m2 test_aimt_m4 aimt-ingest-cli)
         target_compile_options(${t} PRIVATE
             $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
     endforeach()
     add_test(NAME test_aimt_dsp COMMAND test_aimt_dsp $<TARGET_FILE:aimt-analyze>)
     add_test(NAME test_aimt_m2 COMMAND test_aimt_m2 $<TARGET_FILE:aimt-ingest-cli>)
+    add_test(NAME test_aimt_m4 COMMAND test_aimt_m4)
     add_test(NAME test_aimt_odr_two_tu COMMAND aimt_odr_check)
     add_test(NAME AIMT_ZONE_A_PURITY COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}
              -P ${CMAKE_SOURCE_DIR}/tests/aimt/zone_a_purity.cmake)
