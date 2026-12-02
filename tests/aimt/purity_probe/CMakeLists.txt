@@ -1,0 +1,30 @@
+# Probe for the AIMT_ZONE_A_PURITY negative tests: a fake Zone A target with a transitive helper.
+# -DINJECT=none|link|include|source selects the simulated violation.
+cmake_minimum_required(VERSION 3.20)
+project(aimt_purity_probe LANGUAGES CXX)
+include(${PURITY_MODULE})
+add_library(aimt-dsp STATIC src/aimt/dsp/dummy.cpp)
+add_library(helper STATIC helper.cpp)
+add_library(zone STATIC helper.cpp)
+if(INJECT STREQUAL "genex")            # config-gated nested generator expression
+    target_link_libraries(zone PUBLIC "$<$<CONFIG:Debug>:helper>")
+    target_link_libraries(helper PUBLIC aimt-dsp)
+elseif(INJECT STREQUAL "genexop")      # operator that cannot be resolved statically: fail closed
+    target_link_libraries(zone PUBLIC "$<TARGET_PROPERTY:helper,INTERFACE_LINK_LIBRARIES>")
+elseif(INJECT STREQUAL "incgenex")     # include dir only reachable through a TARGET_PROPERTY expression
+    target_include_directories(zone PRIVATE "$<TARGET_PROPERTY:helper,INTERFACE_INCLUDE_DIRECTORIES>")
+    target_include_directories(helper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/aimt)
+else()
+    target_link_libraries(zone PUBLIC helper)
+endif()
+if(INJECT STREQUAL "link")
+    target_link_libraries(helper PUBLIC aimt-dsp)
+elseif(INJECT STREQUAL "include")
+    target_include_directories(helper PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/aimt)
+elseif(INJECT STREQUAL "source")
+    target_sources(helper PRIVATE src/aimt/dsp/dummy.cpp)
+endif()
+aimt_zone_a_violations(v zone)
+if(v)
+    message(FATAL_ERROR "AIMT_ZONE_A_PURITY violated: ${v}")
+endif()
