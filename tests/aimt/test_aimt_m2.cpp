@@ -1,0 +1,542 @@
+// AIMT-M2 tests. All audio is SYNTHETIC_AUDIO generated in memory (nothing committed). Results say nothing about
+// real audio: PUBLIC_LICENSED_AUDIO / OWNER_REAL_AUDIO = NOT_MEASURED.
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <variant>
+#include <vector>
+
+#include "dsp/beat_tracker.h"
+#include "exporters/korg/korg_style_smf.h"
+#include "ingest/style_ingester.h"
+#include "ingest/transcription_parser.h"
+
+namespace dsp = ai_arranger::aimt::dsp;
+using namespace ai_arranger::aimt::ingest;
+namespace korg = ai_arranger::exporters::korg;
+namespace fs = std::filesystem;
+
+static int g_fail = 0;
+#define CHECK(c)                                                                          \
+    do {                                                                                  \
+        if (!(c)) { std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); ++g_fail; } \
+    } while (0)
+
+constexpr double kPi = 3.14159265358979323846;
+constexpr uint32_t kSr = 44100;
+using Sig = std::vector<float>;
+
+struct Rng {
+    uint64_t s;
+    explicit Rng(uint64_t seed = 0x9E3779B97F4A7C15ull) : s(seed) {}
+    uint64_t u() { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return s; }
+    double next() { return double(u() >> 11) / double(1ull << 52) - 1.0; }   // [-1,1)
+    uint32_t below(uint32_t n) { return uint32_t(u() % n); }
+};
+
+// ── beat fixtures ────────────────────────────────────────────────────────
+struct Truth { std::vector<double> beats, downbeats; };
+
+// `nb` beats per bar; beat 1 = low kick (accent), others = noise ticks / hats. Beats on an exact grid from t=0.
+static Sig clickLoop(double bpm, int nb, int bars, Truth& truth, bool snare_mix = true) {
+    const double per = 60.0 / bpm;
+    Sig x(size_t((bars * nb * per + 0.3) * kSr), 0.f);
+    Rng r;
+    for (int i = 0; i < bars * nb; ++i) {
+        const double t0 = i * per;
+        truth.beats.push_back(t0);
+        if (i % nb == 0) truth.downbeats.push_back(t0);
+        const size_t o = size_t(std::llround(t0 * kSr));
+        const bool kick = i % nb == 0;
+        for (size_t k = 0; o + k < x.size() && k < size_t(0.12 * kSr); ++k) {
+            const double t = double(k) / kSr;
+            double v;
+            if (kick) v = 0.7 * std::exp(-t / 0.05) * std::sin(2 * kPi * (55 + 90 * std::exp(-t / 0.015)) * t);
+            else if (snare_mix && i % nb == 1) v = 0.35 * std::exp(-t / 0.04) * r.next();
+            else v = 0.18 * std::exp(-t / 0.012) * std::sin(2 * kPi * 3500 * t);
+            x[o + k] += float(v);
+        }
+    }
+    return x;
+}
+
+static double f1(const std::vector<double>& est, const std::vector<double>& ref, double tol = 0.07) {
+    std::vector<bool> used(est.size(), false);
+    size_t tp = 0;
+    for (double r : ref)
+        for (size_t i = 0; i < est.size(); ++i)
+            if (!used[i] && std::fabs(est[i] - r) <= tol) { used[i] = true; ++tp; break; }
+    if (tp == 0) return 0;
+    const double p = double(tp) / double(est.size()), rc = double(tp) / double(ref.size());
+    return 2 * p * rc / (p + rc);
+}
+
+static bool gridSane(const dsp::BeatGrid& g, double dur_s) {
+    if (!std::isfinite(g.tempo_bpm) || !std::isfinite(g.confidence)) return false;
+    if (g.confidence < 0 || g.confidence > 1) return false;
+    if (g.time_sig_den != 4 || (g.time_sig_num != 3 && g.time_sig_num != 4)) return false;
+    if (g.tempo_bpm != 0 && (g.tempo_bpm < 40.0 || g.tempo_bpm > 240.0)) return false;
+    for (size_t i = 0; i < g.beats_s.size(); ++i) {
+        if (!std::isfinite(g.beats_s[i]) || g.beats_s[i] < 0 || g.beats_s[i] >= dur_s) return false;
+        if (i && g.beats_s[i] <= g.beats_s[i - 1]) return false;
+    }
+    std::set<double> b(g.beats_s.begin(), g.beats_s.end());
+    for (double d : g.downbeats_s) if (!b.count(d)) return false;
+    if (!g.downbeats_s.empty() && g.downbeats_s.size() >= g.beats_s.size()) return false;   // strict subset
+    if (g.confidence == 0 && (!g.beats_s.empty() || !g.downbeats_s.empty())) return false;
+    return true;
+}
+
+static void beatTests() {
+    struct C { double bpm; int nb; int bars; };
+    double worstTempoErr = 0, minBeatF1 = 1, minDownF1 = 1;
+    for (C c : {C{75, 4, 8}, C{96, 4, 8}, C{120, 4, 8}, C{140, 4, 8}, C{108, 3, 8}}) {
+        Truth t;
+        const Sig x = clickLoop(c.bpm, c.nb, c.bars, t);
+        const auto g = dsp::trackBeats(x, kSr);
+        const double dur = double(x.size()) / kSr;
+        CHECK(gridSane(g, dur));
+        const double err = std::fabs(g.tempo_bpm - c.bpm) / c.bpm;
+        const double bf = f1(g.beats_s, t.beats), df = f1(g.downbeats_s, t.downbeats);
+        std::printf("beat bpm=%.0f nb=%d -> est %.2f (err %.2f%%) sig=%d/4 beatF1=%.3f downF1=%.3f conf=%.2f\n", c.bpm, c.nb,
+                    g.tempo_bpm, 100 * err, g.time_sig_num, bf, df, g.confidence);
+        CHECK(err <= 0.04);
+        CHECK(g.time_sig_num == c.nb);
+        CHECK(bf >= 0.9);
+        CHECK(df >= 0.8);
+        CHECK(g.confidence > 0.3);
+        worstTempoErr = std::max(worstTempoErr, err);
+        minBeatF1 = std::min(minBeatF1, bf);
+        minDownF1 = std::min(minDownF1, df);
+        CHECK(dsp::trackBeats(x, kSr).beats_s == g.beats_s);   // deterministic
+    }
+    std::printf("SUMMARY SYNTHETIC_AUDIO worst_tempo_err=%.2f%% min_beat_F1=%.3f min_down_F1=%.3f\n", 100 * worstTempoErr, minBeatF1, minDownF1);
+
+    // Resilience: nothing may crash, go non-finite, or invent a grid.
+    const auto empty = dsp::trackBeats({}, kSr);
+    CHECK(empty.confidence == 0 && empty.beats_s.empty() && empty.tempo_bpm == 0);
+    const Sig silent(size_t(10 * kSr), 0.f);
+    CHECK(dsp::trackBeats(silent, kSr).confidence == 0);
+    Truth t0;
+    const Sig shortSig = clickLoop(120, 4, 1, t0);   // ~2.3 s < kBeatMinSeconds
+    CHECK(dsp::trackBeats(shortSig, kSr).confidence == 0);
+    Rng r(7);
+    Sig noise(size_t(12 * kSr));
+    for (auto& v : noise) v = float(0.5 * r.next());
+    const auto gn = dsp::trackBeats(noise, kSr);
+    CHECK(gridSane(gn, 12.0));
+    CHECK(gn.confidence == 0);   // non-periodic
+    Sig nan = clickLoop(120, 4, 6, t0);
+    nan[1000] = std::numeric_limits<float>::quiet_NaN();
+    nan[2000] = std::numeric_limits<float>::infinity();
+    CHECK(gridSane(dsp::trackBeats(nan, kSr), double(nan.size()) / kSr));
+    Sig huge = clickLoop(120, 4, 6, t0);
+    for (auto& v : huge) v *= 1e30f;
+    CHECK(gridSane(dsp::trackBeats(huge, kSr), double(huge.size()) / kSr));
+    CHECK(dsp::trackBeats(silent, 100).confidence == 0);       // bad sample rates
+    CHECK(dsp::trackBeats(silent, 4000000).confidence == 0);
+    Sig dc(size_t(10 * kSr), 0.7f);
+    CHECK(dsp::trackBeats(dc, kSr).confidence == 0);
+    // Tail is never dropped: a click track that ends exactly on a beat still gets a late beat.
+    Truth t1;
+    const Sig tailSig = clickLoop(120, 4, 4, t1);
+    const auto gt = dsp::trackBeats(tailSig, kSr);
+    CHECK(!gt.beats_s.empty() && gt.beats_s.back() > t1.beats.back() - 0.1);
+}
+
+// ── parser fixtures ──────────────────────────────────────────────────────
+static const std::string kBase =
+    R"({"schema":"aimt_transcription_v1","producer":{"name":"aimt-worker","version":"0.0.1"},)"
+    R"("source":{"stem":"My Style","sample_rate":48000,"duration_s":10.5,"rights_attestation":"owner"},)"
+    R"("audio_quality":{"snr_db":30.0,"clipped_ratio":0.0,"loop_wrap_jump":0.5,"flags":[]},)"
+    R"("grid":{"tempo_bpm":120.0,"time_sig":[4,4],"beats_s":[0.0,0.5],"downbeats_s":[0.0],"confidence":0.9,"method":"dsp"},)"
+    R"("sections":[{"id":"s1","start_bar":0,"bars":2,"role_guess":"main","transpose_to_cmajor7":-2,"chord_label_meta":["Dm7"]},)"
+    R"({"id":"s2","start_bar":2,"bars":1,"role_guess":"fill","transpose_to_cmajor7":0}],)"
+    R"("tracks":[)"
+    R"({"role":"DRUM","section_id":"s1","reliability":0.9,"excluded":false,"exclude_reason":"","notes":[)"
+    R"({"tick":0,"dur":120,"pitch":36,"vel":100,"conf":0.9},{"tick":480,"dur":120,"pitch":5,"vel":90},)"
+    R"({"tick":3700,"dur":140,"pitch":38,"vel":80},{"tick":3839,"dur":1,"pitch":42,"vel":70}]},)"
+    R"({"role":"BASS","section_id":"s1","reliability":0.8,"notes":[)"
+    R"({"tick":0,"dur":480,"pitch":40,"vel":100},{"tick":480,"dur":240,"pitch":9,"vel":100},)"
+    R"({"tick":960,"dur":240,"pitch":14,"vel":100},{"tick":1440,"dur":240,"pitch":2,"vel":100}]},)"
+    R"({"role":"ACC1","section_id":"s1","reliability":0.3,"notes":[{"tick":0,"dur":480,"pitch":60,"vel":90}]},)"
+    R"({"role":"ACC2","section_id":"s2","reliability":0.95,"excluded":true,"exclude_reason":"bleed","notes":[{"tick":0,"dur":480,"pitch":64,"vel":90}]},)"
+    R"({"role":"PERC","section_id":"s2","reliability":0.7,"notes":[{"tick":0,"dur":60,"pitch":3,"vel":90}]})"
+    R"(],"ppqn":480})";
+
+static std::string mut(const std::string& find, const std::string& repl, const std::string& base = kBase) {
+    const auto p = base.find(find);
+    if (p == std::string::npos) { std::printf("FAIL fixture missing '%s'\n", find.c_str()); ++g_fail; return base; }
+    std::string s = base;
+    s.replace(p, find.size(), repl);
+    return s;
+}
+static bool rejects(const std::string& json, const char* name, const char* needle = nullptr) {
+    const auto r = parseAimtTranscriptionV1(json);
+    const auto* e = std::get_if<std::string>(&r);
+    if (!e) { std::printf("FAIL parser accepted: %s\n", name); ++g_fail; return false; }
+    if (needle && e->find(needle) == std::string::npos) {
+        std::printf("FAIL %s: reason '%s' lacks '%s'\n", name, e->c_str(), needle);
+        ++g_fail;
+        return false;
+    }
+    return true;
+}
+
+static void parserTests() {
+    const auto ok = parseAimtTranscriptionV1(kBase);
+    CHECK(std::holds_alternative<AimtTranscription>(ok));
+    if (auto* t = std::get_if<AimtTranscription>(&ok)) {
+        CHECK(t->ppqn == 480 && t->tempo_bpm == 120.0 && t->num == 4 && t->den == 4);
+        CHECK(t->sections.size() == 2 && t->tracks.size() == 5);
+        CHECK(t->tracks[1].korg_channel == korg::kBassCh && t->tracks[0].korg_channel == korg::kDrumCh);
+        CHECK(t->tracks[2].korg_channel == korg::kAcc1Ch && t->tracks[3].korg_channel == korg::kAcc1Ch + 1);
+        CHECK(t->tracks[4].korg_channel == korg::kPercCh);
+        CHECK(t->source_stem == "My Style");
+    }
+    rejects("", "empty");
+    rejects(kBase + "x", "trailing garbage", "trailing");
+    rejects(kBase + " {}", "trailing second doc", "trailing");
+    rejects(mut(",\"ppqn\":480}", ",\"ppqn\":480,\"extra\":1}"), "unknown top key", "unknown key");
+    rejects(mut("\"stem\":", "\"stemm\":"), "unknown nested key", "unknown key");
+    rejects(mut("\"pitch\":5,", "\"pitch\":5,\"bogus\":1,"), "unknown note key", "unknown key");
+    rejects(mut(",\"ppqn\":480}", ",\"ppqn\":480,\"ppqn\":480}"), "duplicate key", "duplicate key");
+    rejects(mut("\"pitch\":36,", "\"pitch\":36,\"pitch\":36,"), "duplicate note key", "duplicate key");
+    rejects(mut("120.0", "NaN"), "NaN tempo");
+    rejects(mut("120.0", "Infinity"), "Infinity tempo");
+    rejects(mut("120.0", "-Infinity"), "-Infinity tempo");
+    rejects(mut("120.0", "1e999"), "overflow tempo", "not finite");
+    rejects(mut("0.9,\"excluded\"", "NaN,\"excluded\""), "NaN reliability");
+    rejects(mut("aimt_transcription_v1", "aimt_transcription_v2"), "schema mismatch", "schema");
+    rejects(mut("{\"schema\":\"aimt_transcription_v1\",", "{"), "missing schema", "missing key");
+    rejects(mut("\"tick\":0,\"dur\":120,\"pitch\":36", "\"tick\":-1,\"dur\":120,\"pitch\":36"), "negative tick", "tick");
+    rejects(mut("\"tick\":0,\"dur\":120,\"pitch\":36", "\"tick\":4294967296,\"dur\":120,\"pitch\":36"), "tick > u32", "tick");
+    rejects(mut("\"tick\":0,\"dur\":120,\"pitch\":36", "\"tick\":99999999999999999999,\"dur\":120,\"pitch\":36"), "tick int64 overflow", "overflow");
+    rejects(mut("\"tick\":0,\"dur\":120,\"pitch\":36", "\"tick\":0.0,\"dur\":120,\"pitch\":36"), "float tick", "integer");
+    rejects(mut("\"tick\":0,\"dur\":120,\"pitch\":36", "\"tick\":600,\"dur\":120,\"pitch\":36"), "non-monotonic ticks", "non-monotonic");
+    rejects(mut("\"tick\":3700,\"dur\":140", "\"tick\":3700,\"dur\":141"), "tick+dur > length", "exceeds");
+    rejects(mut("\"tick\":0,\"dur\":120,\"pitch\":36", "\"tick\":0,\"dur\":0,\"pitch\":36"), "dur 0", "dur");
+    rejects(mut("\"pitch\":36", "\"pitch\":128"), "pitch 128", "pitch");
+    rejects(mut("\"pitch\":36", "\"pitch\":-1"), "pitch -1", "pitch");
+    rejects(mut("\"vel\":100,\"conf\"", "\"vel\":0,\"conf\""), "vel 0", "vel");
+    rejects(mut("\"vel\":100,\"conf\"", "\"vel\":128,\"conf\""), "vel 128", "vel");
+    rejects(mut("\"conf\":0.9}", "\"conf\":1.5}"), "note conf > 1", "conf");
+    rejects(mut("\"reliability\":0.9", "\"reliability\":-0.1"), "reliability < 0", "reliability");
+    rejects(mut("\"reliability\":0.9", "\"reliability\":1.01"), "reliability > 1", "reliability");
+    rejects(mut("\"role\":\"BASS\"", "\"role\":\"GUITAR\""), "unknown role", "unknown track role");
+    rejects(mut("\"role\":\"ACC1\"", "\"role\":\"ACC6\""), "ACC6", "unknown track role");
+    rejects(mut("\"role\":\"BASS\"", "\"role\":\"bass\""), "lowercase role", "unknown track role");
+    rejects(mut("\"section_id\":\"s2\",\"reliability\":0.7", "\"section_id\":\"nope\",\"reliability\":0.7"), "unknown section_id", "section_id");
+    rejects(mut("\"role\":\"PERC\"", "\"role\":\"ACC2\""), "duplicate role+section", "duplicate");
+    rejects(mut("\"ppqn\":480", "\"ppqn\":95"), "ppqn 95", "ppqn");
+    rejects(mut("\"ppqn\":480", "\"ppqn\":1921"), "ppqn 1921", "ppqn");
+    rejects(mut("\"ppqn\":480", "\"ppqn\":\"480\""), "ppqn string", "integer");
+    rejects(mut("\"ppqn\":480", "\"ppqn\":480.0"), "ppqn float", "integer");
+    rejects(mut("120.0", "19.9"), "tempo 19.9", "tempo_bpm");
+    rejects(mut("120.0", "300.1"), "tempo 300.1", "tempo_bpm");
+    rejects(mut("[4,4]", "[0,4]"), "num 0", "time_sig");
+    rejects(mut("[4,4]", "[13,4]"), "num 13", "time_sig");
+    rejects(mut("[4,4]", "[4,3]"), "den 3", "time_sig");
+    rejects(mut("[4,4]", "[4,16]"), "den 16", "time_sig");
+    rejects(mut("[4,4]", "[4]"), "short time_sig", "time_sig");
+    rejects(mut("[4,4]", "[4,4,4]"), "long time_sig", "time_sig");
+    rejects(mut("\"bars\":2", "\"bars\":0"), "bars 0", "bars");
+    rejects(mut("\"bars\":2", "\"bars\":65"), "bars 65", "bars");
+    rejects(mut("\"transpose_to_cmajor7\":-2", "\"transpose_to_cmajor7\":12"), "transpose 12", "transpose");
+    rejects(mut("\"transpose_to_cmajor7\":-2", "\"transpose_to_cmajor7\":-12"), "transpose -12", "transpose");
+    rejects(mut("\"role_guess\":\"main\"", "\"role_guess\":\"verse\""), "role_guess", "role_guess");
+    rejects(mut("\"id\":\"s1\"", "\"id\":\"\""), "empty section id", "id");
+    rejects(mut("\"id\":\"s2\"", "\"id\":\"s1\""), "duplicate section id", "duplicate section id");
+    rejects(mut("\"excluded\":false", "\"excluded\":0"), "bool as int", "boolean");
+    rejects(mut("\"method\":\"dsp\"", "\"method\":\"magic\""), "grid method", "method");
+    rejects(mut("\"rights_attestation\":\"owner\"", "\"rights_attestation\":\"stolen\""), "rights", "rights");
+    rejects(mut("\"s1\",\"start_bar\"", "\"s1\\u0000x\",\"start_bar\""), "NUL escape", "NUL");
+    rejects(mut("\"id\":\"s1\",\"start", "\"id\":\"s1\\q\",\"start"), "bad escape");
+    rejects(mut("\"flags\":[]", "\"flags\":[1]"), "wrong flags type", "string");
+    rejects(mut("{\"tick\":0,\"dur\":480,\"pitch\":60,\"vel\":90}", "{\"tick\":0,\"dur\":480,\"vel\":90}"), "missing pitch", "pitch");
+    rejects(mut("\"ppqn\":480}", "\"ppqn\":480,}"), "trailing comma");
+    rejects(mut("\"ppqn\":480}", "\"ppqn\":01}"), "leading zero");
+    rejects("[]", "array document");
+    rejects("{\"schema\":", "truncated");
+    rejects(mut("\"chord_label_meta\":[\"Dm7\"]", "\"chord_label_meta\":" + std::string(40, '[') + std::string(40, ']')), "deep nesting 40", "depth");
+    rejects(mut("\"chord_label_meta\":[\"Dm7\"]", "\"chord_label_meta\":" + std::string(10000, '[')), "deep nesting 10000", "depth");
+    {   // depth exactly at the limit is syntactically fine (rejected later as a wrong type, not by depth)
+        auto r = parseAimtTranscriptionV1(mut("\"chord_label_meta\":[\"Dm7\"]", "\"chord_label_meta\":" + std::string(28, '[') + std::string(28, ']')));
+        const auto* e = std::get_if<std::string>(&r);
+        CHECK(e && e->find("depth") == std::string::npos);
+    }
+    {   // oversized input
+        std::string big = kBase;
+        big.append(kMaxJsonBytes, ' ');
+        rejects(big, "oversized", "16 MiB");
+    }
+    {   // too many notes / tracks / sections
+        std::string notes;
+        for (size_t i = 0; i < kMaxNotesPerTrack + 1; ++i) notes += (i ? "," : "") + std::string("{\"tick\":0,\"dur\":1,\"pitch\":60,\"vel\":1}");
+        rejects(mut("\"notes\":[{\"tick\":0,\"dur\":60,\"pitch\":3,\"vel\":90}]", "\"notes\":[" + notes + "]"), "65537 notes", "too many notes");
+        std::string tracks;
+        for (size_t i = 0; i < kMaxTracks + 1; ++i) tracks += (i ? "," : "") + std::string("{\"role\":\"DRUM\",\"section_id\":\"s1\",\"reliability\":1,\"notes\":[]}");
+        rejects(mut("\"tracks\":[", "\"tracks\":[" + tracks + ","), "257 tracks", "too many tracks");
+        std::string secs;
+        for (size_t i = 0; i < kMaxSections + 1; ++i)
+            secs += (i ? "," : "") + std::string("{\"id\":\"x") + std::to_string(i) + "\",\"bars\":1,\"role_guess\":\"main\",\"transpose_to_cmajor7\":0}";
+        rejects(mut("\"sections\":[", "\"sections\":[" + secs + ","), "65 sections", "too many sections");
+        // Exactly at the cap is accepted.
+        std::string ok64;
+        for (size_t i = 0; i < kMaxNotesPerTrack; ++i) ok64 += (i ? "," : "") + std::string("{\"tick\":0,\"dur\":1,\"pitch\":60,\"vel\":1}");
+        CHECK(std::holds_alternative<AimtTranscription>(parseAimtTranscriptionV1(
+            mut("\"notes\":[{\"tick\":0,\"dur\":60,\"pitch\":3,\"vel\":90}]", "\"notes\":[" + ok64 + "]"))));
+    }
+    {   // byte-flip / truncation fuzz: never crashes (ASan/UBSan lanes), never throws
+        Rng r(99);
+        size_t accepted = 0;
+        for (int it = 0; it < 4000; ++it) {
+            std::string s = kBase;
+            if (it % 4 == 0) s.resize(r.below(uint32_t(s.size())));
+            else for (int k = 0, n = 1 + int(r.below(4)); k < n; ++k) s[r.below(uint32_t(s.size()))] = char(r.below(256));
+            const auto p = parseAimtTranscriptionV1(s);
+            if (auto* t = std::get_if<AimtTranscription>(&p)) { ++accepted; (void)ingest(*t, 0.5f); }
+        }
+        std::printf("fuzz: 4000 mutated inputs, %zu accepted\n", accepted);
+    }
+}
+
+// ── ingester ─────────────────────────────────────────────────────────────
+static AimtTranscription parsed(const std::string& j = kBase) {
+    auto r = parseAimtTranscriptionV1(j);
+    if (auto* t = std::get_if<AimtTranscription>(&r)) return *t;
+    std::printf("FAIL fixture parse: %s\n", std::get<std::string>(r).c_str());
+    ++g_fail;
+    return {};
+}
+
+static void checkStyleInvariants(const IngestResult& r, const AimtTranscription& tr) {
+    CHECK(r.ok && r.validate_errors.empty());
+    CHECK(korg::validate(r.korg_style).empty());
+    CHECK(!r.hardware_verified && r.l3_status == "NOT_TESTED");
+    CHECK(r.korg_style.ppqn == tr.ppqn);
+    for (const auto& e : r.korg_style.elements) {
+        std::map<int, std::vector<int>> open;   // (ch<<8|pitch) -> note-on ticks
+        for (const auto& ev : e.events) {
+            const uint8_t hi = ev.status & 0xF0, ch = ev.status & 0x0F;
+            CHECK(ev.tick < e.length);                                           // whole-bar boundary
+            CHECK(hi == 0x90 || hi == 0x80);                                      // notes only: no chord/CC/PC events
+            CHECK(ev.provenance_bucket == uint8_t(korg::NoteProvenance::Synthesized));
+            CHECK(ev.provenance_bucket != uint8_t(korg::NoteProvenance::SourcePreserved));
+            if (korg::isChordDriven(ch)) CHECK(ev.d1 > korg::kChordEventNoteMax);   // 0 notes in 0..11, any message
+            const int key = ch << 8 | ev.d1;
+            if (hi == 0x90) open[key].push_back(int(ev.tick));
+            else {
+                CHECK(!open[key].empty());
+                if (!open[key].empty()) { CHECK(ev.tick > uint32_t(open[key].front())); open[key].erase(open[key].begin()); }
+            }
+        }
+        for (auto& [k, v] : open) CHECK(v.empty());
+    }
+}
+
+static std::vector<korg::Event> eventsOn(const IngestResult& r, size_t el, uint8_t ch) {
+    std::vector<korg::Event> out;
+    for (const auto& e : r.korg_style.elements[el].events) if ((e.status & 0x0F) == ch) out.push_back(e);
+    return out;
+}
+
+static void ingestTests() {
+    const AimtTranscription tr = parsed();
+    const IngestResult r = ingest(tr, 0.5f);
+    checkStyleInvariants(r, tr);
+    CHECK(r.korg_style.elements.size() == 2 && r.korg_style.elements[0].marker == "v1cv1" && r.korg_style.elements[1].marker == "f1cv1");
+    CHECK(korg::isValidMarker(r.korg_style.elements[0].marker) && korg::isValidMarker(r.korg_style.elements[1].marker));
+    CHECK(r.korg_style.elements[0].length == 3840 && r.korg_style.elements[1].length == 1920);
+    CHECK(r.korg_style.mpqn == 500000);
+    CHECK(r.style.tempo_bpm == 120 && r.style.resolution == 480 && r.style.sections.size() == 2);
+    CHECK(r.style.sections[0].type == ai_arranger::uasf::SectionType::Main1 && r.style.sections[1].type == ai_arranger::uasf::SectionType::Fill1);
+    CHECK(r.style.sections[0].bars == 2 && r.style.sections[0].beats_per_bar == 4 && r.style.sections[0].beat_note == 4);
+
+    // Reliability gating: ACC1 (0.3 < 0.5) and ACC2 (excluded) are recorded, never silently dropped or invented.
+    CHECK(r.excluded_tracks.size() == 2 && r.included_tracks == 3);
+    CHECK(r.excluded_tracks[0].role == "ACC1" && r.excluded_tracks[0].reason.find("reliability") != std::string::npos);
+    CHECK(r.excluded_tracks[1].role == "ACC2" && r.excluded_tracks[1].reason == "bleed");
+    CHECK(eventsOn(r, 0, korg::kAcc1Ch).empty() && eventsOn(r, 1, korg::kAcc1Ch + 1).empty());
+
+    // Transpose -2 on BASS with octave folding to >= 12; DRUM/PERC untouched.
+    const auto bass = eventsOn(r, 0, korg::kBassCh);
+    std::vector<int> on;
+    for (const auto& e : bass) if ((e.status & 0xF0) == 0x90) on.push_back(e.d1);
+    CHECK((on == std::vector<int>{38, 19, 12, 12}));   // 40-2, 9-2=7->19, 14-2=12, 2-2=0->12
+    const auto drum = eventsOn(r, 0, korg::kDrumCh);
+    std::vector<int> don;
+    for (const auto& e : drum) if ((e.status & 0xF0) == 0x90) don.push_back(e.d1);
+    CHECK((don == std::vector<int>{36, 5, 38}));       // pitch 5 (< 12) kept; 42 at the last tick dropped
+    CHECK(r.dropped_notes == 1);
+    // Note-off clamp: 3700+140 == length -> off at length-1.
+    CHECK(drum.back().tick == 3839 && (drum.back().status & 0xF0) == 0x80);
+    const auto perc = eventsOn(r, 1, korg::kPercCh);
+    CHECK(perc.size() == 2 && perc[0].d1 == 3 && perc[0].tick == 0 && perc[1].tick == 60);   // 0..11 on PERC is fine
+    // Both models agree on note counts.
+    size_t un = 0, kn = 0;
+    for (const auto& s : r.style.sections) for (const auto& t : s.tracks) un += t.events.size();
+    for (const auto& e : r.korg_style.elements) kn += e.events.size();
+    CHECK(un == kn && un == 2 * r.emitted_notes);
+
+    // Writes and re-reads as SMF.
+    const auto w = korg::write(r.korg_style);
+    CHECK(w.ok);
+    const auto back = korg::parse(w.bytes);
+    CHECK(back.ok && back.style.elements.size() == 2);
+
+    // Independent runs are identical.
+    const IngestResult r2 = ingest(parsed(), 0.5f);
+    CHECK(korg::write(r2.korg_style).bytes == w.bytes);
+
+    // Threshold behaviour.
+    const IngestResult lo = ingest(tr, 0.0f);
+    CHECK(lo.ok && lo.excluded_tracks.size() == 1 && lo.included_tracks == 4);
+    checkStyleInvariants(lo, tr);
+    const IngestResult hi = ingest(tr, 0.85f);
+    CHECK(hi.ok && hi.excluded_tracks.size() == 4 && hi.included_tracks == 1);   // only DRUM (0.9) survives
+    const IngestResult none = ingest(tr, 1.0f);
+    CHECK(!none.ok && none.error.find("no usable notes") != std::string::npos);
+    for (float bad : {-0.1f, 1.1f, std::numeric_limits<float>::quiet_NaN()}) CHECK(!ingest(tr, bad).ok);
+
+    // A section kind beyond Korg's element count fails closed (5th main).
+    AimtTranscription many = tr;
+    many.tracks.clear();
+    many.sections.clear();
+    for (int i = 0; i < 5; ++i) many.sections.push_back({"m" + std::to_string(i), 0, 1, 0, "main"});
+    CHECK(!ingest(many, 0.5f).ok);
+
+    // Randomised property test: every constructed style validates, never a chord event, never a bar crossing.
+    Rng rg(2024);
+    const char* roles[] = {"DRUM", "PERC", "BASS", "ACC1", "ACC2", "ACC3", "ACC4", "ACC5"};
+    int made = 0;
+    for (int it = 0; it < 300; ++it) {
+        AimtTranscription t;
+        t.ppqn = 96 + rg.below(1825);
+        t.tempo_bpm = 20 + 280 * (rg.next() * 0.5 + 0.5);
+        const uint8_t dens[] = {2, 4, 8};
+        t.den = dens[rg.below(3)];
+        t.num = uint8_t(1 + rg.below(12));
+        if ((uint64_t{t.ppqn} * 4 * t.num) % t.den) continue;   // not a whole-tick bar: the parser's section math would reject nothing, validate would
+        const uint32_t nsec = 1 + rg.below(4);
+        const char* kinds[] = {"main", "intro", "fill", "ending"};
+        for (uint32_t s = 0; s < nsec; ++s)
+            t.sections.push_back({"s" + std::to_string(s), 0, 1 + rg.below(4), int8_t(int(rg.below(23)) - 11), kinds[s]});
+        for (uint32_t s = 0; s < nsec; ++s)
+            for (int ri = 0; ri < 8; ++ri) {
+                if (rg.below(3) == 0) continue;
+                AimtTrack tk;
+                tk.role = roles[ri];
+                tk.korg_channel = uint8_t(ri == 0 ? korg::kDrumCh : ri == 1 ? korg::kPercCh : ri == 2 ? korg::kBassCh : korg::kAcc1Ch + (ri - 3));
+                tk.section_id = t.sections[s].id;
+                tk.reliability = float(rg.next() * 0.5 + 0.5);
+                const uint64_t len = sectionLengthTicks(t.sections[s].bars, t.ppqn, t.num, t.den);
+                uint32_t tick = 0;
+                for (int n = 0; n < 40; ++n) {
+                    tick += rg.below(uint32_t(len / 20 + 1));
+                    if (tick >= len) break;
+                    const uint32_t dur = 1 + rg.below(uint32_t(len - tick));
+                    tk.notes.push_back({tick, dur, uint8_t(rg.below(128)), uint8_t(1 + rg.below(127)), 0.5f});
+                }
+                t.tracks.push_back(std::move(tk));
+            }
+        const IngestResult pr = ingest(t, 0.25f);
+        if (pr.ok) { ++made; checkStyleInvariants(pr, t); }
+        else CHECK(pr.error.find("no usable notes") != std::string::npos);
+    }
+    CHECK(made > 150);
+}
+
+// ── CLI ──────────────────────────────────────────────────────────────────
+static int sh(const std::string& cmd) {
+    const int rc = std::system(cmd.c_str());
+    return WIFEXITED(rc) ? WEXITSTATUS(rc) : -1;
+}
+static std::string slurp(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), {});
+}
+
+static void cliTests(const std::string& cli) {
+    const fs::path dir = fs::temp_directory_path() / ("aimt_m2_test_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    auto q = [](const fs::path& p) { return "'" + p.string() + "'"; };
+    const fs::path in = dir / "in.json", bad = dir / "bad.json", out = dir / "out.mid", out2 = dir / "out2.mid";
+    std::ofstream(in) << kBase;
+    std::ofstream(bad) << mut("\"vel\":100,\"conf\"", "\"vel\":0,\"conf\"");
+    const std::string c = q(cli);
+
+    CHECK(sh(c + " " + q(in) + " --out-mid " + q(out) + " > " + q(dir / "s1.json")) == 0);
+    CHECK(fs::exists(out) && fs::file_size(out) > 30);
+    const std::string mid1 = slurp(out);
+    CHECK(mid1.compare(0, 4, "MThd") == 0);
+    const std::string s1 = slurp(dir / "s1.json");
+    CHECK(s1.find("\"ok\":true") != std::string::npos && s1.find("\"validate_errors\":[]") != std::string::npos);
+    CHECK(s1.find("\"hardware_verified\":false") != std::string::npos && s1.find("\"l3_status\":\"NOT_TESTED\"") != std::string::npos);
+    CHECK(s1.find("\"excluded_tracks\":[{\"role\":\"ACC1\"") != std::string::npos);
+
+    // Independent run: byte-identical summary and MIDI.
+    CHECK(sh(c + " " + q(in) + " --out-mid " + q(out2) + " > " + q(dir / "s2.json")) == 0);
+    CHECK(slurp(dir / "s2.json") == s1 && slurp(out2) == mid1);
+
+    // No clobber: second publish to an existing file fails with exit 2 and leaves it untouched.
+    CHECK(sh(c + " " + q(in) + " --out-mid " + q(out) + " > /dev/null 2>&1") == 2);
+    CHECK(slurp(out) == mid1);
+    // Symlinked output (existing target, and dangling) is refused.
+    const fs::path link = dir / "link.mid", dangling = dir / "dangling.mid";
+    fs::create_symlink(out, link);
+    fs::create_symlink(dir / "does_not_exist.mid", dangling);
+    CHECK(sh(c + " " + q(in) + " --out-mid " + q(link) + " > /dev/null 2>&1") == 2);
+    CHECK(sh(c + " " + q(in) + " --out-mid " + q(dangling) + " > /dev/null 2>&1") == 2);
+    CHECK(!fs::exists(dir / "does_not_exist.mid") && slurp(out) == mid1);
+    // No stray temp files left behind.
+    for (const auto& e : fs::directory_iterator(dir)) CHECK(e.path().filename().string().rfind(".aimt_tmp_", 0) != 0);
+
+    // Rejections: exit 10, no output file.
+    const fs::path out3 = dir / "out3.mid";
+    CHECK(sh(c + " " + q(bad) + " --out-mid " + q(out3) + " > " + q(dir / "s3.json")) == 10);
+    CHECK(!fs::exists(out3) && slurp(dir / "s3.json").find("\"ok\":false") != std::string::npos);
+    CHECK(sh(c + " " + q(in) + " --min-reliability 1 --out-mid " + q(out3) + " > /dev/null") == 10 && !fs::exists(out3));
+    // Without --out-mid nothing is written.
+    CHECK(sh(c + " " + q(in) + " > /dev/null") == 0);
+    // --min-reliability is honoured.
+    CHECK(sh(c + " " + q(in) + " --min-reliability 0 > " + q(dir / "s4.json")) == 0);
+    CHECK(slurp(dir / "s4.json").find("\"included_tracks\":4") != std::string::npos);
+
+    // CLI / I-O errors: exit 2.
+    CHECK(sh(c + " > /dev/null 2>&1") == 2);
+    CHECK(sh(c + " " + q(dir / "missing.json") + " > /dev/null 2>&1") == 2);
+    CHECK(sh(c + " " + q(dir) + " > /dev/null 2>&1") == 2);   // directory, not a regular file
+    CHECK(sh(c + " " + q(in) + " --min-reliability 2 > /dev/null 2>&1") == 2);
+    CHECK(sh(c + " " + q(in) + " --min-reliability nan > /dev/null 2>&1") == 2);
+    CHECK(sh(c + " " + q(in) + " --bogus > /dev/null 2>&1") == 2);
+    // Unwritable stdout (closed fd): exit 2, and nothing published.
+    const fs::path out4 = dir / "out4.mid";
+    CHECK(sh(c + " " + q(in) + " --out-mid " + q(out4) + " >&- 2> /dev/null") == 2);
+    CHECK(!fs::exists(out4));
+    fs::remove_all(dir);
+}
+
+int main(int argc, char** argv) {
+    beatTests();
+    parserTests();
+    ingestTests();
+    if (argc > 1) cliTests(argv[1]);
+    else { std::printf("FAIL missing CLI path argument\n"); ++g_fail; }
+    std::printf(g_fail ? "FAILED: %d\n" : "ALL PASSED\n", g_fail);
+    return g_fail ? 1 : 0;
+}
