@@ -1231,7 +1231,7 @@ static void runQ5WireE2eTests() {
                                 "--xg-sysex-mix on --headroom-normalize on --style-edit-sheet \"" +
                                 sheetPath.string() + "\" --report \"" + reportPath.string() + "\"");
         const int rcNoMix = runCli("--input " + inMix + " --target pa5x --output \"" + noMixMid.string() +
-                                   "\" --break-policy cap --mix-normalize off --groove-normalize off");
+                                   "\" --break-policy cap --quality-mode quality --mix-normalize off --groove-normalize off");
         const int rcBadRawMix = runCli("--input " + inMix + " --target pa5x --output \"" + failMid.string() +
                                        "\" --raw --mix-normalize on");
         const int rcBadVal = runCli("--input " + inMix + " --target pa5x --output \"" + failMid.string() +

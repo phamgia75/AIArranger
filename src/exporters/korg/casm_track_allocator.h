@@ -124,6 +124,7 @@ struct StyleAllocationPlan {
 
 struct TrackAllocationOptions {
     bool reference_mode = false;          // Mode 0: prefer reallocating FX tracks over suppressing when free slot exists
+    bool fx_suppression_requires_fx_range = false; // Mode A: an "FX"-named track is suppressed only if its notes are FX-range triggers
     bool suppress_dedicated_fx = true;    // Mode A/B: suppress pure MegaVoice FX trigger tracks cleanly
     std::map<uint8_t, uint8_t> flat_route_fallback; // Fallback route when track lacks CASM dest_channel
 };
@@ -235,6 +236,15 @@ inline int channelPriorityScore(const uasf::TrackDefinition& tr,
     // More notes -> slightly higher priority on tie-break (capped for determinism).
     score += static_cast<int>(std::min<uint32_t>(note_count, 200u));
     return score;
+}
+
+// Phase 7.1: a track named "...FX" is a MegaVoice trigger track only if (nearly) all its notes are key-switch /
+// FX-range triggers (>= C6). Pitched accompaniment that merely carries an FX label keeps its Acc slot.
+inline bool mostlyFxRange(const std::vector<NoteSpan>& spans) noexcept {
+    if (spans.empty()) return true;
+    size_t fx = 0;
+    for (const auto& n : spans) if (n.pitch >= 84) ++fx;
+    return fx * 10 >= spans.size() * 9;
 }
 
 } // namespace allocator_detail
@@ -572,7 +582,8 @@ inline StyleAllocationPlan planStyleTrackAllocation(
             const auto& c = active[i];
 
             // Dedicated MegaVoice FX trigger track in Mode A/B: suppress cleanly, never consume Acc slot!
-            if (c.is_dedicated_fx && opt.suppress_dedicated_fx && !opt.reference_mode) {
+            if (c.is_dedicated_fx && opt.suppress_dedicated_fx && !opt.reference_mode &&
+                (!opt.fx_suppression_requires_fx_range || allocator_detail::mostlyFxRange(c.spans))) {
                 recordAssignment(c, allocator_detail::kUnassignedKorgCh, AllocationOutcome::SuppressedFxTrigger, false,
                                  "dedicated MegaVoice FX trigger track suppressed cleanly (not merged onto Acc)");
                 continue;

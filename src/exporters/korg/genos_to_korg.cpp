@@ -544,6 +544,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
         quality::TrackAllocationOptions allocOpt{};
         allocOpt.reference_mode = opt.reference_mode;
         allocOpt.suppress_dedicated_fx = !opt.reference_mode;
+        allocOpt.fx_suppression_requires_fx_range = opt.gate_fx_suppression_on_content;
         allocOpt.flat_route_fallback = opt.route;
         allocPlan = quality::planStyleTrackAllocation(style, preProfiles, allocOpt);
 
@@ -1329,6 +1330,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 mvOpt.mode = (opt.megavoice_mode == quality::MegaVoiceMode::Preserve)
                                  ? quality::MegaVoiceConversionMode::Mode0_Reference
                                  : quality::MegaVoiceConversionMode::ModeA_Faithful;
+                mvOpt.preserve_authored_performance = opt.faithful_semantics;
                 mvOpt.ppqn = dst;
                 mvOpt.tempo_mpqn = r.style.mpqn ? r.style.mpqn : 500000u;
 
@@ -1529,10 +1531,15 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                         ((pt.casm.ntr == 1 && nttLow == 0) ||
                          (pt.casm.ntr != 2 && !pt.casm.ntt_bass && (nttLow == 1 || nttLow == 3 || nttLow == 4)));
                     const bool exemptMelodicClamping = isMelodicIntroOrEnding(sec.type) || isMelodyOrBypass;
+                    const bool exemptAllRewrite = opt.exempt_intro_ending_rewrite && isMelodicIntroOrEnding(sec.type);
 
                     // Normalized ONCE per (source_track, target_cv_chord) — never double-transposed!
+                    quality::NormalizeOptions nOpt{};
+                    nOpt.snap_quality = opt.enable_quality_snapping;
+                    nOpt.clamp_register = opt.enable_register_clamp;
+                    nOpt.exempt_all_rewrite = exemptAllRewrite;
                     normRes = quality::normalizeTrackToPa5xReference(
-                        pt.notes, pt.kch, pt.track->role, pt.casm, bucket.reference_chord, exemptMelodicClamping);
+                        pt.notes, pt.kch, pt.track->role, pt.casm, bucket.reference_chord, exemptMelodicClamping, nOpt);
                     emitNotes = &normRes.notes;
                     if (normRes.normalized_from_non_c || normRes.notes_transposed > 0 || normRes.quality_remapped > 0) {
                         ++rep.tracks_source_chord_normalized;
@@ -1695,7 +1702,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             }
             // P7.1-M2: MODE_0_REFERENCE has no groove pass; close staggered same-pitch retriggers deterministically
             // (NoteOff moves to the retrigger tick; both NoteOns kept). Equal-tick duplicates are diagnosed, never "fixed".
-            if (opt.reference_mode && !grooveEnabled) {
+            if ((opt.reference_mode || opt.faithful_semantics) && !grooveEnabled) {
                 for (auto& [kch, kchNotes] : bucketNotesByKch) {
                     (void)kch;
                     const auto cs = quality::closeSamePitchRetriggers(kchNotes);
@@ -1851,7 +1858,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             }
 
             // ── Phase 7 Structural CC Hygiene (Mode 0 Reference + Mode A Faithful; skipped in raw()) ──
-            if (opt.reference_mode || mixEnabled) {
+            if (opt.reference_mode || opt.faithful_semantics || mixEnabled) {
                 applyStructuralCcHygiene(el, crossSectionLastCc11, rep, bucketIdx == 0);
             }
 
@@ -2262,7 +2269,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
     if (r.style.elements.empty()) { r.error = "no section maps to a Korg style element"; return r; }
     // Phase 7 (P7-M6): section-aware controller state for sequential AND random-access playback (all modes).
     // Skipped when the caller explicitly disabled loop/mix normalization (e.g. --mix-normalize off) unless MODE_0_REFERENCE.
-    if (opt.enable_mix_normalization || opt.reference_mode) {
+    if (opt.enable_mix_normalization || opt.reference_mode || opt.faithful_semantics) {
         const auto cs = quality::normalizeSectionControllerState(r.style, &controllerOwnerHints);
         if (cs.owner_conflicts) addUniqueDiag(rep.quality_diagnostics, "STYLE_QUAL_CONTROLLER_OWNER_CONFLICT");
         if (cs.owner_levels_applied) addUniqueDiag(rep.quality_diagnostics, "STYLE_QUAL_CONTROLLER_OWNER_LEVELS");

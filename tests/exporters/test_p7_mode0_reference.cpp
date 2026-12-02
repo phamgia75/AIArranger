@@ -338,6 +338,8 @@ int main() {
             ui::studio::StyleConvertRequest refReq{};
             refReq.source_path = fixture;
             refReq.output_dir = ctrlBundle;
+            refReq.diagnostic_export = true;              // the fidelity ledger is a diagnostic artifact (P7.1 Standard Export)
+            refReq.diagnostic_dir = tmpRoot / "ctrl_diag";
             refReq.mode = intelligence::ArrangementMode::Mode0_Reference;
             std::string err;
             const bool started = ctrl.start(refReq, {}, &err);
@@ -346,8 +348,9 @@ int main() {
             TEST("StyleConverterController Mode 0 Reference runs async cleanly & emits fidelity_ledger.json",
                  started && snap.finished && snap.ok &&
                  snap.effective_mode_label == "Mode0_Reference" &&
-                 fs::is_regular_file(ctrlBundle / "converted.mid") &&
-                 fs::is_regular_file(ctrlBundle / "fidelity_ledger.json"));
+                 fs::is_regular_file(ui::studio::conv_detail::deriveOutputMidPath(fixture, ctrlBundle)) &&
+                 !fs::exists(ctrlBundle / "converted.mid") &&
+                 fs::is_regular_file(refReq.diagnostic_dir / "fidelity_ledger.json"));
 
             fs::remove_all(tmpRoot, ec);
         }
@@ -563,10 +566,12 @@ int main() {
         const std::string incidentJson((std::istreambuf_iterator<char>(incidentLedgerIn)), {});
         TEST("P0-1: incident Mode B provenance agrees with emitted NoteOns",
              // P7-M5 (RC-06) legitimate delta: before the genre gate the UnknownAbstain incident cloned CVs
-             // (4245 NoteOns, 2722 synthesized); it now stays at the 1523 adapted source notes, 0 synthesized.
-             incidentRc == 0 && incidentParsed.ok && countKorgStyleNoteOns(incidentParsed.style) == 1523 &&
-             incidentJson.find("\"output_note_count\": 1523") != std::string::npos &&
-             incidentJson.find("\"notes_adapted\": 1523") != std::string::npos &&
+             // (4245 NoteOns, 2722 synthesized); it now stays at the adapted source notes, 0 synthesized.
+             // P7.1 legitimate delta (1523 -> 1531): the Mode A baseline no longer suppresses FX-named tracks whose
+             // notes are pitched accompaniment (4 -> 0 suppressed; the legacy --quality-mode quality path still gives 1523).
+             incidentRc == 0 && incidentParsed.ok && countKorgStyleNoteOns(incidentParsed.style) == 1531 &&
+             incidentJson.find("\"output_note_count\": 1531") != std::string::npos &&
+             incidentJson.find("\"notes_adapted\": 1531") != std::string::npos &&
              incidentJson.find("\"notes_synthesized\": 0") != std::string::npos &&
              incidentJson.find("\"output_note_delta\": 0") != std::string::npos &&
              incidentJson.find("\"conservation_ok\": true") != std::string::npos);

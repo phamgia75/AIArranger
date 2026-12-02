@@ -124,6 +124,9 @@ struct MegaVoiceTranslateOptions {
     bool                    allow_percussion_fx_retention = false; // Mode B opt-in only
     bool                    record_per_event_ledger = true;
     bool                    apply_sff2_guitar_translator = true;   // Enabled in Mode A/B when NTR=2
+    // Phase 7.1 Mode A: keep the authored velocity contour and guitar voicings. Mandatory work stays: the 0..11
+    // chord-band strip, low key-switch strip and genuine FX-range key triggers (>= C6 guitar / >= C5 bass) are removed.
+    bool                    preserve_authored_performance = false;
 };
 
 struct MegaVoiceTranslateResult {
@@ -592,6 +595,16 @@ inline MegaVoiceTranslateResult translateMegaVoiceTrack(
                     continue;
                 }
 
+                if (opt.preserve_authored_performance) {
+                    NoteSpan keep = orig;
+                    keep.megavoice_translated = true;
+                    ++res.playable_preserved;
+                    pushLedger(orig, keep, ArticulationLayerClass::PlayableOpenMedium,
+                               ArticulationOutcome::PreservedUnchanged, "megavoice_velocity_contour_preserved");
+                    tracked.push_back({keep, orig.vel});
+                    continue;
+                }
+
                 // 5c. Playable Pitch Range Velocity-Layer Translation (ZERO playable notes deleted!)
                 //     Crucially: vel 1..20 (Open Soft) is PRESERVED and normalized to [52..70]!
                 NoteSpan dst = orig;
@@ -680,7 +693,8 @@ inline MegaVoiceTranslateResult translateMegaVoiceTrack(
         }
 
         // SFF2 Guitar (NTR == 2) translator in Mode A/B (disabled in Mode 0 Reference!)
-        if (is_guitar_ntr && !is_mode0 && opt.apply_sff2_guitar_translator && !is_dedicated_fx) {
+        if (is_guitar_ntr && !is_mode0 && opt.apply_sff2_guitar_translator && !is_dedicated_fx &&
+            !opt.preserve_authored_performance) {
             SanitizeOptions gopt{};
             gopt.ppqn = safe_ppqn;
             gopt.tempo_mpqn = opt.tempo_mpqn ? opt.tempo_mpqn : 500000u;
