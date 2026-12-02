@@ -4,6 +4,10 @@
 #include "importers/sff1/sff1_reader.h"
 #include "importers/sff1/sff1_mapper.h"
 #include "engine/arranger/chord_input.h"
+#include "style_edit/style_editor.h"
+
+#include <fstream>
+#include <iterator>
 
 namespace ai_arranger::app {
 
@@ -168,33 +172,55 @@ void LiveHostComponent::refreshDevices() {
     outputBox_.setSelectedId(selOut < 0 ? 1 : selOut + 2, juce::dontSendNotification);
 }
 
-void LiveHostComponent::loadStyleDialog() {
-    chooser_ = std::make_unique<juce::FileChooser>(
-        "Select an SFF1 .sty style", juce::File{}, "*.sty");
-    const auto flags = juce::FileBrowserComponent::openMode |
-                       juce::FileBrowserComponent::canSelectFiles;
-    chooser_->launchAsync(flags, [this](const juce::FileChooser& fc) {
-        const juce::File f = fc.getResult();
-        if (f == juce::File{}) return;   // cancelled
-
+bool LiveHostComponent::loadStyleFile(const juce::File& f) {
+    uasf::StyleDefinition style;
+    if (f.hasFileExtension("mid")) {
+        // A converted Korg Style SMF (<OriginalStem>.mid): element markers become Intro/Variation/Fill/Break/Ending sections.
+        if (!f.existsAsFile() || f.getSize() > (8 << 20)) {
+            styleLabel(styleLabel_, "Load failed: not a regular .mid of at most 8 MiB");
+            return false;
+        }
+        std::ifstream in(f.getFullPathName().toStdString(), std::ios::binary);
+        const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        auto km = style_edit::importKorgSmf(bytes, f.getFileNameWithoutExtension().toStdString(), style_edit::SoundLoss::KeepFirst);
+        if (!km.ok || km.style.sections.empty()) {
+            styleLabel(styleLabel_, "Load failed: " + juce::String(km.ok ? "no Style elements with events" : km.error));
+            return false;
+        }
+        style = std::move(km.style);
+    } else {
         importers::sff1::Sff1Reader reader;
         auto pr = reader.parseFile(f.getFullPathName().toStdString());
         if (!pr.success) {
             styleLabel(styleLabel_, "Load failed: " + juce::String(pr.error));
-            return;
+            return false;
         }
         importers::sff1::Sff1ToUasfMapper mapper;
         auto mr = mapper.map(pr);
         if (!mr.success) {
             styleLabel(styleLabel_, "Map failed: " + juce::String(mr.error));
-            return;
+            return false;
         }
-        // Parse + map succeeded, so the old style is only replaced by a valid one.
-        // reloadStyle() quiesces the engine tick thread (stopTimer blocks until the
-        // in-flight callback returns) before swapping, so the load never races
-        // tick(). Transport is left stopped — press Start to play the new style.
-        driver_.reloadStyle(mr.style);
-        styleLabel(styleLabel_, "Style: " + juce::String(f.getFileNameWithoutExtension()));
+        style = std::move(mr.style);
+    }
+    // Parse + map succeeded, so the old style is only replaced by a valid one.
+    // reloadStyle() quiesces the engine tick thread (stopTimer blocks until the
+    // in-flight callback returns) before swapping, so the load never races
+    // tick(). Transport is left stopped — press Start to play the new style.
+    driver_.reloadStyle(style);
+    styleLabel(styleLabel_, "Style: " + f.getFileNameWithoutExtension());
+    return true;
+}
+
+void LiveHostComponent::loadStyleDialog() {
+    chooser_ = std::make_unique<juce::FileChooser>(
+        "Select a Yamaha .sty style or a converted Korg Style .mid", juce::File{}, "*.sty;*.STY;*.mid;*.MID");
+    const auto flags = juce::FileBrowserComponent::openMode |
+                       juce::FileBrowserComponent::canSelectFiles;
+    chooser_->launchAsync(flags, [this](const juce::FileChooser& fc) {
+        const juce::File f = fc.getResult();
+        if (f == juce::File{}) return;   // cancelled
+        loadStyleFile(f);
     });
 }
 

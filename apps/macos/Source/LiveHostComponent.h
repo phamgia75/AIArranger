@@ -33,6 +33,10 @@ public:
     StudioComponent* showStudio();             // opens (creating once) the AI Music Studio window
     ResourcesComponent* resources() const;     // the standalone Sounds & Resources window's page, if it was opened
     StudioComponent* studio() const;
+    // Loads a Yamaha .sty OR a converted Korg Style .mid (markers i1cv1..e3cv1) on the calling (non-realtime) thread; the
+    // old style is replaced only by a valid one. false: the label says why. The Load Style... dialog uses this.
+    bool loadStyleFile(const juce::File& f);
+    juce::String styleLabelText() const { return styleLabel_.getText(); }
 
 private:
     void timerCallback() override;     // message thread: poll snapshot -> labels

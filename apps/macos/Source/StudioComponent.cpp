@@ -366,15 +366,15 @@ StudioComponent::StudioComponent(std::function<void()> showLiveHost) : showLiveH
     convReport_.setTitle("Style conversion report");
     convReport_.setText(
         "L2 OFFLINE PASS — Hardware Validation HOLD / NOT_TESTED | Native .STY/.KST Export: HOLD\n\n"
-        "Select a Yamaha Genos/Tyros .sty file (or a folder for safe offline batch conversion) and an output folder.\n"
-        "Default mode is Mode A: Faithful — preserve original arrangement. Sources are never modified.",
+        "1. Choose a Yamaha style (.sty/.prs/.sst/.bcs) or a folder.  2. Target: Korg Pa5X.  3. Choose the destination folder.\n"
+        "4. Convert (Faithful — your arrangement is kept; sources are never modified).  5. You get ONE file: <original name>.mid.",
         false);
     convBanner_.setText("L2 OFFLINE PASS — Hardware Validation HOLD / NOT_TESTED | Native .STY/.KST Export: HOLD",
                         juce::dontSendNotification);
     convBanner_.setColour(juce::Label::textColourId, kPending);
     convSourceInfo_.setText("Source: none chosen (auto-detects Yamaha Genos/Tyros SFF1/SFF2)", juce::dontSendNotification);
     convSourceInfo_.setColour(juce::Label::textColourId, kText2);
-    convOutputInfo_.setText("Output folder: none chosen (refuses overwrite by default)", juce::dontSendNotification);
+    convOutputInfo_.setText("Destination: none chosen (you are asked before an existing .mid is replaced)", juce::dontSendNotification);
     convOutputInfo_.setColour(juce::Label::textColourId, kText2);
     convStatus_.setText("Status: Ready (background worker idle)", juce::dontSendNotification);
     convStatus_.setColour(juce::Label::textColourId, kAccent);
@@ -388,7 +388,7 @@ StudioComponent::StudioComponent(std::function<void()> showLiveHost) : showLiveH
                      [this](juce::File f) { setConverterSource(f); });
     });
     auto& pickOutDir = button("Choose Output Folder...", [this] {
-        chooseFolder("Output folder for converted bundle(s) (never overwrites source)",
+        chooseFolder("Destination folder for the converted <name>.mid file(s) (never overwrites source)",
                      [this](juce::File f) { setConverterOutputDir(f); });
     });
 
@@ -423,19 +423,44 @@ StudioComponent::StudioComponent(std::function<void()> showLiveHost) : showLiveH
     convReportTab_.setSelectedId(1, juce::dontSendNotification);
     convReportTab_.onChange = [this] { refreshConverterUi(); };
 
+    // Phase 7.1: five plain steps; Mode, locks, overwrite and diagnostics live in a collapsed Advanced section.
+    convResult_.setText("Result: —", juce::dontSendNotification);
+    convResult_.setColour(juce::Label::textColourId, kText2);
+    convDiagInfo_.setText("Diagnostics: off (nothing but the .mid is written)", juce::dontSendNotification);
+    convDiagInfo_.setColour(juce::Label::textColourId, kText2);
+    convDiagnostic_.setToggleState(false, juce::dontSendNotification);
+    convDiagnostic_.onClick = [this] { refreshAvailability(); };
+    auto& pickDiagDir = button("Choose Diagnostics Folder...", [this] {
+        chooseFolder("Separate folder for the optional diagnostic bundle (not the destination folder)",
+                     [this](juce::File f) { setConverterDiagnostic(convDiagnostic_.getToggleState(), f); });
+    });
+    convAdvanced_.setToggleState(false, juce::dontSendNotification);
+    convAdvanced_.onClick = [this] { setConverterAdvancedVisible(convAdvanced_.getToggleState()); };
+    auto& advModeLbl = label("Mode", kText2);
+    auto& advLockLbl = label("Lock", kText2);
+    auto& advDiagLbl = label("Diagnostics", kText2);
+    auto& advRepLbl = label("Report", kText2);
     converterPage_.rows = {
         {{&convBanner_, 0}},
-        {{&pickSrcFile, 160}, {&pickSrcDir, 170}, {&convSourceInfo_, 0}},
-        {{&label("Target", kText2), 54}, {&convTarget_, 420}, {&label("Mode", kText2), 44}, {&convMode_, 0}},
-        {{&label("Lock", kText2), 54}, {&convLockTracks_, 240}, {&convAllowOverwrite_, 0}},
-        {{&pickOutDir, 170}, {convOpenOutBtn_, 150}, {&reasonFor(*convOpenOutBtn_), 150}, {&convOutputInfo_, 0}},
-        {{convSingleBtn_, 160}, {&reasonFor(*convSingleBtn_), 220}, {convBatchBtn_, 160}, {&reasonFor(*convBatchBtn_), 0}},
-        {{convCancelBtn_, 150}, {&reasonFor(*convCancelBtn_), 200}, {&label("Report", kText2), 54}, {&convReportTab_, 0}},
+        {{&label("1  Source style", kText2), 130}, {&pickSrcFile, 160}, {&pickSrcDir, 170}, {&convSourceInfo_, 0}},
+        {{&label("2  Target", kText2), 130}, {&convTarget_, 0}},
+        {{&label("3  Destination", kText2), 130}, {&pickOutDir, 170}, {convOpenOutBtn_, 150}, {&reasonFor(*convOpenOutBtn_), 150}, {&convOutputInfo_, 0}},
+        {{&label("4  Convert", kText2), 130}, {convSingleBtn_, 160}, {&reasonFor(*convSingleBtn_), 220}, {convBatchBtn_, 160}, {&reasonFor(*convBatchBtn_), 0}},
+        {{&label("5  Result", kText2), 130}, {&convResult_, 0}},
         {{&convStatus_, 0}},
+        {{&convAdvanced_, 0}},
+        {{&advModeLbl, 80}, {&convMode_, 420}, {&convAllowOverwrite_, 0}},
+        {{&advLockLbl, 80}, {&convLockTracks_, 240}},
+        {{&advDiagLbl, 80}, {&convDiagnostic_, 260}, {&pickDiagDir, 200}, {&convDiagInfo_, 0}},
+        {{convCancelBtn_, 150}, {&reasonFor(*convCancelBtn_), 200}, {&advRepLbl, 54}, {&convReportTab_, 0}},
     };
+    convAdvancedComps_ = {&advModeLbl, &convMode_, &convAllowOverwrite_, &advLockLbl, &convLockTracks_,
+                          &advDiagLbl, &convDiagnostic_, &pickDiagDir, &convDiagInfo_};
+    converterPage_.collapse = {&advModeLbl, &advLockLbl, &advDiagLbl};
     converterPage_.fill = &convReport_;
     for (auto& row : converterPage_.rows) for (auto& [c, w] : row) converterPage_.addAndMakeVisible(c);
     converterPage_.addAndMakeVisible(convReport_);
+    for (auto* c : convAdvancedComps_) c->setVisible(false);
 
     // ── Validation & Reports ──
     styleText(jobsLog_);
@@ -1521,13 +1546,15 @@ void StudioComponent::refreshAvailability() {
                                   : convSourcePath_ == juce::File() ? "Needs: a source Yamaha style file"
                                   : convSourceIsDir_ ? "Needs: a single style file (folder selected — use Convert Batch Folder)"
                                   : !convSourceSupported_ ? "Needs: a supported Yamaha .sty/.prs/.sst/.bcs/.pcs/.fps file"
-                                  : !hasOutDir ? "Needs: an output folder" : "");
+                                  : !hasOutDir ? "Needs: a destination folder"
+                                  : (convDiagnostic_.getToggleState() && convDiagDir_ == juce::File()) ? "Needs: a diagnostics folder (Advanced)" : "");
     setUnavailable(*convBatchBtn_, convBusy ? "Needs: current conversion to finish or cancel"
                                  : convDetecting ? "Needs: source folder scan to finish"
                                  : convSourcePath_ == juce::File() ? "Needs: a source batch folder"
                                  : !convSourceIsDir_ ? "Needs: a folder of style files (single file selected — use Convert Single Style)"
                                  : !convSourceSupported_ ? "Needs: at least one Yamaha style file in the chosen folder"
-                                 : !hasOutDir ? "Needs: an output folder" : "");
+                                 : !hasOutDir ? "Needs: a destination folder"
+                                 : (convDiagnostic_.getToggleState() && convDiagDir_ == juce::File()) ? "Needs: a diagnostics folder (Advanced)" : "");
     setUnavailable(*convCancelBtn_, convBusy ? "" : "No conversion running");
     setUnavailable(*convOpenOutBtn_, convOutputDir_.isDirectory() ? "" : "Needs: an existing output folder");
     for (auto& [v, b] : validatorButtons_) setUnavailable(*b, validatorUnavailable(v));
@@ -1686,6 +1713,20 @@ void StudioComponent::setConverterAllowOverwrite(bool allow) {
     convAllowOverwrite_.setToggleState(allow, juce::dontSendNotification);
 }
 
+void StudioComponent::setConverterDiagnostic(bool on, const juce::File& dir) {
+    convDiagnostic_.setToggleState(on, juce::dontSendNotification);
+    if (dir != juce::File()) convDiagDir_ = dir;
+    convDiagInfo_.setText(on ? "Diagnostics: " + (convDiagDir_ == juce::File() ? juce::String("choose a folder") : convDiagDir_.getFullPathName())
+                             : juce::String("Diagnostics: off (nothing but the .mid is written)"), juce::dontSendNotification);
+    refreshAvailability();
+}
+
+void StudioComponent::setConverterAdvancedVisible(bool on) {
+    convAdvanced_.setToggleState(on, juce::dontSendNotification);
+    for (auto* c : convAdvancedComps_) c->setVisible(on);
+    converterPage_.resized();
+}
+
 void StudioComponent::setConverterReportTab(int tabIndex) {
     convReportTab_.setSelectedId(std::clamp(tabIndex + 1, 1, 4), juce::dontSendNotification);
     refreshConverterUi();
@@ -1697,6 +1738,33 @@ bool StudioComponent::startStyleConversion(bool batchMode) {
     req.output_dir  = convOutputDir_.getFullPathName().toStdString();
     req.batch_mode  = batchMode;
     req.allow_overwrite = convAllowOverwrite_.getToggleState();
+    req.diagnostic_export = convDiagnostic_.getToggleState();
+    req.diagnostic_dir = convDiagDir_.getFullPathName().toStdString();
+    // Single file: if <stem>.mid already exists, ask before replacing it (the pre-check in the controller still refuses).
+    if (!batchMode && !req.allow_overwrite) {
+        const auto mid = st::conv_detail::deriveOutputMidPath(req.source_path, req.output_dir);
+        std::error_code mec;
+        if (std::filesystem::exists(mid, mec)) {
+            const juce::String name = juce::String::fromUTF8(mid.filename().string().c_str());
+            auto proceed = [this, alive = std::weak_ptr<bool>(alive_)](bool yes) {
+                if (alive.expired() || !yes) return;
+                convAllowOverwrite_.setToggleState(true, juce::dontSendNotification);
+                startStyleConversion(false);
+                convAllowOverwrite_.setToggleState(false, juce::dontSendNotification);
+            };
+            convStatus_.setText("Status: " + name + " already exists — replace it?", juce::dontSendNotification);
+            if (confirmOverwrite) confirmOverwrite(name, proceed);
+            else {
+                juce::AlertWindow::showAsync(juce::MessageBoxOptions()
+                                                 .withIconType(juce::MessageBoxIconType::QuestionIcon)
+                                                 .withTitle("Replace existing file?")
+                                                 .withMessage(name + " already exists in the destination folder. Replace it?")
+                                                 .withButton("Replace").withButton("Cancel"),
+                                             [proceed](int r) { proceed(r == 1); });
+            }
+            return false;
+        }
+    }
 
     const int modeId = convMode_.getSelectedId();
     req.mode = (modeId == 2) ? intelligence::ArrangementMode::ModeB_IntelligentAdaptation
@@ -1749,6 +1817,13 @@ void StudioComponent::refreshConverterUi() {
         status += " — " + juce::String::fromUTF8(s.error.c_str());
     }
     convStatus_.setText(status, juce::dontSendNotification);
+    if (s.finished && s.status != st::ExportStatus::None) {
+        const juce::String name = s.output_mid_path.empty() ? juce::String("(nothing written)")
+                                                            : juce::String::fromUTF8(s.output_mid_path.filename().string().c_str());
+        convResult_.setText(juce::String(st::exportStatusLabel(s.status)) + " — " + (s.batch_mode ? juce::String("batch") : name),
+                            juce::dontSendNotification);
+        convResult_.setColour(juce::Label::textColourId, s.status == st::ExportStatus::Rejected ? kPending : kAccent);
+    }
 
     const int tab = convReportTab_.getSelectedId();
     std::string body;
@@ -1756,6 +1831,12 @@ void StudioComponent::refreshConverterUi() {
     else if (tab == 3) body = s.style_edit_sheet_text.empty() ? s.summary_report_text : s.style_edit_sheet_text;
     else if (tab == 4) body = s.batch_summary_text.empty() ? s.summary_report_text : s.batch_summary_text;
     else body = s.mode_comparison_text.empty() ? s.summary_report_text : s.mode_comparison_text;
+    if (tab != 2 && tab != 3 && s.finished && s.status != st::ExportStatus::None) {
+        std::string head = std::string("RESULT: ") + st::exportStatusLabel(s.status) + "\n";
+        for (const auto& w : s.warnings) head += "  - " + w + "\n";
+        if (s.diagnostic_requested && !s.diagnostic_ok) head += "  - DIAGNOSTIC BUNDLE FAILED: " + s.diagnostic_error + "\n";
+        body = head + "\n" + body;
+    }
 
     if (!body.empty()) {
         const juce::String nextText = juce::String::fromUTF8(body.c_str());
