@@ -1,10 +1,13 @@
 // AIMT-M2 tests. All audio is SYNTHETIC_AUDIO generated in memory (nothing committed). Results say nothing about
 // real audio: PUBLIC_LICENSED_AUDIO / OWNER_REAL_AUDIO = NOT_MEASURED.
+#include <fcntl.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -16,7 +19,9 @@
 #include <map>
 #include <set>
 #include <sstream>
+#include <functional>
 #include <string>
+#include <thread>
 #include <variant>
 #include <vector>
 
@@ -653,6 +658,31 @@ static std::string slurp(const fs::path& p) {
     return std::string(std::istreambuf_iterator<char>(f), {});
 }
 
+// Runs the CLI with an explicit stdout descriptor and default SIGPIPE (an ignored signal would be inherited
+// through exec and hide a death-by-SIGPIPE). Returns the exit code, or 1000+signal if it was killed.
+static int runCliFd(const std::string& cli, const std::vector<std::string>& args, int out_fd,
+                    const std::function<void()>& during = {}) {
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        ::signal(SIGPIPE, SIG_DFL);
+        if (out_fd >= 0) ::dup2(out_fd, 1); else ::close(1);
+        const int nul = ::open("/dev/null", O_WRONLY);
+        if (nul >= 0) ::dup2(nul, 2);
+        std::vector<char*> av;
+        std::string c = cli;
+        av.push_back(c.data());
+        std::vector<std::string> a = args;
+        for (auto& x : a) av.push_back(x.data());
+        av.push_back(nullptr);
+        ::execv(cli.c_str(), av.data());
+        ::_exit(127);
+    }
+    if (during) during();
+    int st = 0;
+    ::waitpid(pid, &st, 0);
+    return WIFEXITED(st) ? WEXITSTATUS(st) : WIFSIGNALED(st) ? 1000 + WTERMSIG(st) : -1;
+}
+
 static void cliTests(const std::string& cli) {
     const fs::path dir = fs::temp_directory_path() / ("aimt_m2_test_" + std::to_string(::getpid()));
     fs::create_directories(dir);
@@ -737,6 +767,45 @@ static void cliTests(const std::string& cli) {
     const fs::path huge = dir / "huge.json";
     { std::ofstream h(huge, std::ios::binary); std::string blk(1 << 20, ' '); for (int i = 0; i < 17; ++i) h << blk; }
     CHECK(sh(c + " " + q(huge) + " > /dev/null 2>&1") == 2);
+    // Round 4: stdout health is checked BEFORE publishing; a dead stdout never leaves a file and never kills us.
+    {
+        const fs::path o1 = dir / "pipe_closed.mid", o2 = dir / "ro_stdout.mid", o3 = dir / "repl.mid";
+        int pp[2];
+        CHECK(::pipe(pp) == 0);
+        ::close(pp[0]);   // reader already gone
+        CHECK(runCliFd(cli, {in.string(), "--out-mid", o1.string()}, pp[1]) == 2);   // exit 2, not SIGPIPE (1013)
+        ::close(pp[1]);
+        CHECK(!fs::exists(o1));
+        const int ro = ::open("/dev/null", O_RDONLY);
+        CHECK(runCliFd(cli, {in.string(), "--out-mid", o2.string()}, ro) == 2);
+        ::close(ro);
+        CHECK(!fs::exists(o2));
+        for (const auto& e : fs::directory_iterator(dir)) CHECK(e.path().filename().string().rfind(".aimt_tmp_", 0) != 0);
+
+        // Codex scenario: stdout pipe is full, so the summary flush blocks after publication. The output name is then
+        // renamed aside and replaced by someone else; when the reader goes away the CLI must exit 2 and must NOT
+        // delete the replacement.
+        int fp[2];
+        CHECK(::pipe(fp) == 0);
+        ::fcntl(fp[0], F_SETFD, FD_CLOEXEC);   // the child must not keep its own copy of the read end alive
+        ::fcntl(fp[1], F_SETFD, FD_CLOEXEC);
+        ::fcntl(fp[1], F_SETFL, ::fcntl(fp[1], F_GETFL) | O_NONBLOCK);
+        const std::string junk(4096, 'x');
+        while (::write(fp[1], junk.data(), junk.size()) > 0) {}
+        ::fcntl(fp[1], F_SETFL, ::fcntl(fp[1], F_GETFL) & ~O_NONBLOCK);
+        const fs::path aside = dir / "repl.aside";
+        bool appeared = false;
+        const int rc = runCliFd(cli, {in.string(), "--out-mid", o3.string()}, fp[1], [&] {
+            ::close(fp[1]);
+            for (int i = 0; i < 1000 && !(appeared = fs::exists(o3)); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            fs::rename(o3, aside);
+            std::ofstream(o3) << "REPLACEMENT";
+            ::close(fp[0]);   // reader closes: the blocked flush fails with EPIPE
+        });
+        CHECK(appeared && rc == 2);
+        CHECK(fs::exists(o3) && slurp(o3) == "REPLACEMENT");
+        CHECK(fs::exists(aside) && slurp(aside).compare(0, 4, "MThd") == 0);
+    }
     fs::remove_all(dir);
 }
 

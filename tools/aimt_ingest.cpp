@@ -1,10 +1,12 @@
 // aimt-ingest <input.json> [--min-reliability <0..1>] [--out-mid <output.mid>]
 // Exit: 0 ok, 10 parse/ingest/validation rejected, 2 I/O or CLI error.
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <csignal>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +43,7 @@ static std::string summary(bool ok, const std::string& err, const ingest::Ingest
 }
 
 int main(int argc, char** argv) {
+    std::signal(SIGPIPE, SIG_IGN);   // a dead stdout must surface as EPIPE -> exit 2, not kill the process
     std::string in, out;
     double minRel = 0.5;
     for (int i = 1; i < argc; ++i) {
@@ -102,15 +105,40 @@ int main(int argc, char** argv) {
             else mid.assign(w.bytes.begin(), w.bytes.end());
         }
     }
-    // Publish first: "ok":true must never be printed for a file that was not written.
+    // Publication order: stage temp -> check stdout is usable -> link(2) (no clobber) -> print summary.
+    // The published name is never unlinked afterwards: nothing proves it is still the file we linked.
+    std::string tmp;
     if (code == 0 && !out.empty()) {
-        std::string err;
-        if (!dsp::writeFileNoClobber(out, mid, err)) { std::fprintf(stderr, "aimt-ingest: %s\n", err.c_str()); return 2; }
+        const std::size_t slash = out.find_last_of('/');
+        tmp = (slash == std::string::npos ? std::string() : out.substr(0, slash + 1)) + ".aimt_tmp_" + std::to_string(::getpid());
+        const int tfd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        bool wrote = tfd >= 0;
+        for (std::size_t off = 0; wrote && off < mid.size();) {
+            const ssize_t n = ::write(tfd, mid.data() + off, mid.size() - off);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) wrote = false; else off += std::size_t(n);
+        }
+        if (tfd >= 0 && (::close(tfd) != 0 || !wrote)) wrote = false;
+        if (!wrote) { if (tfd >= 0) ::unlink(tmp.c_str()); std::fprintf(stderr, "aimt-ingest: cannot stage output file\n"); return 2; }
+        const int fl = ::fcntl(STDOUT_FILENO, F_GETFL);
+        struct pollfd pfd{STDOUT_FILENO, POLLOUT, 0};
+        const int pr = fl == -1 ? -1 : ::poll(&pfd, 1, 0);
+        if (fl == -1 || (fl & O_ACCMODE) == O_RDONLY || (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)))) {
+            ::unlink(tmp.c_str());
+            std::fprintf(stderr, "aimt-ingest: stdout is closed, read-only or broken; nothing published\n");
+            return 2;
+        }
+        const int rc = ::link(tmp.c_str(), out.c_str());
+        const int saved = errno;
+        ::unlink(tmp.c_str());
+        if (rc != 0) {
+            std::fprintf(stderr, "aimt-ingest: %s\n", saved == EEXIST ? "output exists; refusing to overwrite" : "cannot publish output file");
+            return 2;
+        }
     }
     if (std::fputs(json.c_str(), stdout) == EOF || std::fflush(stdout) != 0 || std::ferror(stdout)) {
-        // writeFileNoClobber published with link(2), so this path is ours alone: roll it back.
-        if (code == 0 && !out.empty()) ::unlink(out.c_str());
-        std::fprintf(stderr, "aimt-ingest: cannot write to stdout\n");
+        std::fprintf(stderr, "aimt-ingest: cannot write summary to stdout%s\n",
+                     tmp.empty() ? "" : " (output file was already published and is left in place)");
         return 2;
     }
     return code;
