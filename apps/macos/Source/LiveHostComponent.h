@@ -43,11 +43,13 @@ public:
     // (newest request wins; stale or post-destruction results are dropped). Used by the Load Style... dialog.
     void loadStyleFileAsync(const juce::File& f);
     bool loadPending() const { return loadPending_; }
+    size_t loaderThreadCount() const { return loadWorkers_.size(); }
     juce::String styleLabelText() const { return styleLabel_.getText(); }
 
 private:
     void timerCallback() override;     // message thread: poll snapshot -> labels
     void refreshDevices();
+    void reapLoadWorkers();
     void loadStyleDialog();
     void applyLoadedStyle(const uasf::StyleDefinition& style, const juce::File& f);
 
@@ -69,7 +71,8 @@ private:
     juce::ToggleButton autoFillBtn_{"Auto Fill"};   // spec §5.3
 
     std::unique_ptr<juce::FileChooser> chooser_;
-    std::vector<std::thread> loadWorkers_; // joined in the destructor
+    struct LoadWorker { std::thread thread; std::shared_ptr<std::atomic<bool>> done; };
+    std::vector<LoadWorker> loadWorkers_;
     std::atomic<unsigned> loadGen_{0};    // bumped per request and on destruction
     bool loadPending_ = false;            // message thread only
     std::unique_ptr<juce::DocumentWindow> resourcesWindow_, studioWindow_;

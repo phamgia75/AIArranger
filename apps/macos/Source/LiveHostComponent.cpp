@@ -153,7 +153,7 @@ LiveHostComponent::LiveHostComponent() {
 
 LiveHostComponent::~LiveHostComponent() {
     ++loadGen_;                                  // pending callAsync results become no-ops
-    for (auto& worker : loadWorkers_) if (worker.joinable()) worker.join();
+    for (auto& worker : loadWorkers_) if (worker.thread.joinable()) worker.thread.join();
     stopTimer();
     driver_.stop();
 }
@@ -221,21 +221,33 @@ bool LiveHostComponent::loadStyleFile(const juce::File& f) {
     return true;
 }
 
+void LiveHostComponent::reapLoadWorkers() {
+    for (auto it = loadWorkers_.begin(); it != loadWorkers_.end();) {
+        if (it->done->load()) { it->thread.join(); it = loadWorkers_.erase(it); }
+        else ++it;
+    }
+}
+
 // Parse off the message thread (up to 8 MiB); only the newest request may publish its result.
 void LiveHostComponent::loadStyleFileAsync(const juce::File& f) {
+    reapLoadWorkers();
     const auto gen = ++loadGen_;
     juce::Component::SafePointer<LiveHostComponent> self(this);
-    loadWorkers_.emplace_back([self, f, gen] {
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    loadWorkers_.push_back({std::thread([self, f, gen, done] {
         auto style = std::make_shared<uasf::StyleDefinition>();
         juce::String err;
         const bool ok = parseStyleFile(f, *style, err);
         juce::MessageManager::callAsync([self, f, gen, ok, style, err] {
-            if (self == nullptr || self->loadGen_.load() != gen) return;
+            if (self == nullptr) return;
+            self->reapLoadWorkers();
+            if (self->loadGen_.load() != gen) return;
             if (ok) self->applyLoadedStyle(*style, f);
             else styleLabel(self->styleLabel_, err);
             self->loadPending_ = false;
         });
-    });
+        done->store(true);
+    }), done});
     loadPending_ = true;
 }
 
@@ -252,6 +264,7 @@ void LiveHostComponent::loadStyleDialog() {
 }
 
 void LiveHostComponent::timerCallback() {
+    reapLoadWorkers();
     const auto s = driver_.facade().snapshot();
 
     chordLabel_.setText(formatChord(s), juce::dontSendNotification);

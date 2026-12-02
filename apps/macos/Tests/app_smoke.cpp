@@ -2572,6 +2572,12 @@ int main() {
                     pump(200);
                     TEST("P7.1 live host: synchronous load supersedes pending asynchronous load",
                          syncBad && !live->loadPending() && live->styleLabelText().startsWith("Load failed"));
+                    for (int i = 0; i < 10; ++i) {
+                        live->loadStyleFileAsync(juce::File(junk.string()));
+                        for (int j = 0; j < 100 && live->loadPending(); ++j) pump(10);
+                    }
+                    pump(100);
+                    TEST("P7.1 live host: completed loader threads are reaped", live->loaderThreadCount() == 0);
                     live->loadStyleFileAsync(juce::File((convOut / "SYNTH_WALTZ_68.mid").string()));
                     live.reset();
                     pump(200);
