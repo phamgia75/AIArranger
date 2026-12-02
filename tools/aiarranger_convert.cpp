@@ -1482,6 +1482,10 @@ int main(int argc, char** argv) {
                 return 1;
             }
             if (batchDir.empty() && input.empty()) return usage();
+            if (!target.empty() && target != "pa5x") {
+                std::cerr << "unsupported --target '" << target << "': Standard Export writes Korg Pa5X style SMF\n";
+                return 1;
+            }
             return runStandardExport(input, batchDir, standardBatch ? batchDest : dest, p5Config.mode, p5Config.target,
                                      p5Config.locked_channels, opt.ppqn, explicitBreakPolicy ? opt.break_policy : BreakPolicy::Yamaha1BarCap, flatBatch, overwriteFlag,
                                      diagnosticExport, diagnosticDirArg);

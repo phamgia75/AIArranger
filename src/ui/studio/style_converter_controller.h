@@ -33,6 +33,10 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cerrno>
+#ifdef __APPLE__
+#include <stdio.h>   // renamex_np, RENAME_EXCL
+#endif
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -124,8 +128,13 @@ inline bool publishFileAtomic(const std::filesystem::path& dest, const std::vect
         if (ec) { std::error_code rc; fs::remove(tmp, rc); err = "Cannot publish output file: " + ec.message(); return false; }
         return true;
     }
-    fs::create_hard_link(tmp, dest, ec);   // fails with EEXIST if dest exists: never clobbers
     std::error_code rc;
+#ifdef __APPLE__
+    // Atomic no-replace rename (also on FAT/exFAT sticks that lack hard links). EEXIST: someone created dest first.
+    if (::renamex_np(tmp.c_str(), dest.c_str(), RENAME_EXCL) == 0) return true;
+    if (errno == EEXIST) { fs::remove(tmp, rc); err = "Refused to overwrite existing " + dest.filename().string(); return false; }
+#endif
+    fs::create_hard_link(tmp, dest, ec);   // fails with EEXIST if dest exists: never clobbers
     if (ec && ec != std::errc::file_exists) {
         // Volume without hard links (FAT/exFAT USB stick, some network shares): check-then-rename instead.
         // shortcut: small check/rename race window on such volumes; the caller already checked existence.
@@ -495,6 +504,7 @@ public:
             } else if (req.diagnostic_export &&
                        (req.diagnostic_dir.empty() ||
                         conv_detail::pathEqualsOrInside(req.diagnostic_dir, req.output_dir) ||
+                        conv_detail::pathEqualsOrInside(req.output_dir, req.diagnostic_dir) ||
                         conv_detail::pathEqualsOrInside(req.diagnostic_dir, req.source_path))) {
                 preErr = "Diagnostic export needs its own folder, separate from the output folder and the source.";
             } else if (!req.batch_mode) {
@@ -1141,6 +1151,7 @@ private:
         }
 
         BatchManifest batch{};
+        std::string batchItemDiagErr;
         batch.options = optRec;
         batch.total_files = static_cast<uint32_t>(discovered.size());
         batch.skipped_unsupported_count = static_cast<uint32_t>(unsupported.size());
@@ -1214,6 +1225,8 @@ private:
             item.input_sha256 = res.manifest.input_sha256;
             item.ok = res.ok;
             item.error = res.error;
+            if (req.diagnostic_export && !res.diagnostic_ok && batchItemDiagErr.empty())
+                batchItemDiagErr = "Diagnostic files for " + relStr + " could not be written: " + res.diagnostic_error;
             item.elements_exported = res.manifest.elements_exported;
             item.warning_count = static_cast<uint32_t>(
                 res.manifest.warnings.size() + res.manifest.reader_warnings.size());
@@ -1273,8 +1286,8 @@ private:
             snap_.running = false;
             snap_.finished = true;
             snap_.cancelled = wasCancelled;
-            snap_.ok = (!wasCancelled && batchWriteErr.empty() && batch.failed == 0u && batch.succeeded > 0u);
-            snap_.error = batchWriteErr;
+            snap_.ok = (!wasCancelled && batchWriteErr.empty() && batchItemDiagErr.empty() && batch.failed == 0u && batch.succeeded > 0u);
+            snap_.error = batchWriteErr.empty() ? batchItemDiagErr : batchWriteErr;
             snap_.progress_0_1 = (wasCancelled || !batchWriteErr.empty()) ? snap_.progress_0_1 : 1.0;
             snap_.stage_text = !batchWriteErr.empty()
                                    ? "Failed (batch summary write error)"
@@ -1291,8 +1304,8 @@ private:
             snap_.status = (batch.failed > 0u || wasCancelled) ? ExportStatus::ReviewRequired
                            : (batch.succeeded > 0u ? ExportStatus::Success : ExportStatus::Rejected);
             snap_.diagnostic_requested = req.diagnostic_export;
-            snap_.diagnostic_ok = req.diagnostic_export && batchWriteErr.empty();
-            snap_.diagnostic_error = batchWriteErr;
+            snap_.diagnostic_ok = req.diagnostic_export && batchWriteErr.empty() && batchItemDiagErr.empty();
+            snap_.diagnostic_error = batchWriteErr.empty() ? batchItemDiagErr : batchWriteErr;
             snap_.batch_summary_json_path = sumJsonPath;
             snap_.batch_summary_md_path = sumMdPath;
             snap_.batch_summary_text = batchMd;

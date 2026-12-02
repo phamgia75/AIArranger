@@ -297,6 +297,16 @@ int main() {
              rc == 0 && countEntries(out) == 1 && fs::is_regular_file(out / "SYNTH_WALTZ_68.mid") && fs::exists(diag) && countEntries(diag) > 0);
         fs::remove_all(out); fs::remove_all(diag);
     }
+    {   // diagnostic folder overlapping the output folder in either direction is refused; invalid --target is refused
+        const fs::path base = freshDir("ovl"); const fs::path out = base / "out"; fs::create_directories(out);
+        const int rcAnc = runCli(q(fixture("SYNTH_WALTZ_68.sty")) + " --dest " + q(out) + " --diagnostic-export --diagnostic-dir " + q(base));
+        const int rcIn = runCli(q(fixture("SYNTH_WALTZ_68.sty")) + " --dest " + q(out) + " --diagnostic-export --diagnostic-dir " + q(out / "d"));
+        TEST("diagnostic folder that contains OR sits inside the output folder is refused, nothing published",
+             rcAnc != 0 && rcIn != 0 && countEntries(out) == 0);
+        TEST("Standard Export refuses an unsupported --target instead of ignoring it",
+             runCli(q(fixture("SYNTH_WALTZ_68.sty")) + " --dest " + q(out) + " --target genos") != 0 && countEntries(out) == 0);
+        fs::remove_all(base);
+    }
     {   // REJECTED is never published (an unreadable style cannot produce a candidate)
         const fs::path in = freshDir("bad_in"), out = freshDir("bad_out");
         { std::ofstream(in / "Broken.sty", std::ios::binary) << "this is not a style"; }

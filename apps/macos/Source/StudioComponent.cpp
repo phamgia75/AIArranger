@@ -1746,8 +1746,11 @@ bool StudioComponent::startStyleConversion(bool batchMode) {
         std::error_code mec;
         if (std::filesystem::exists(mid, mec)) {
             const juce::String name = juce::String::fromUTF8(mid.filename().string().c_str());
-            auto proceed = [this, alive = std::weak_ptr<bool>(alive_)](bool yes) {
+            auto proceed = [this, alive = std::weak_ptr<bool>(alive_), mid](bool yes) {
                 if (alive.expired() || !yes) return;
+                // The answer applies to exactly the file that was asked about; a changed source/destination asks again.
+                if (st::conv_detail::deriveOutputMidPath(convSourcePath_.getFullPathName().toStdString(),
+                                                         convOutputDir_.getFullPathName().toStdString()) != mid) return;
                 convAllowOverwrite_.setToggleState(true, juce::dontSendNotification);
                 startStyleConversion(false);
                 convAllowOverwrite_.setToggleState(false, juce::dontSendNotification);
