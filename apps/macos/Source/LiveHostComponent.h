@@ -9,6 +9,9 @@
 // This is a reference/integration host, NOT the shippable product (iPad SwiftUI
 // is Gate 5).
 
+#include <atomic>
+#include <thread>
+#include <vector>
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "LiveHostDriver.h"
 #include "ui/tempo_control_model.h"
@@ -33,11 +36,22 @@ public:
     StudioComponent* showStudio();             // opens (creating once) the AI Music Studio window
     ResourcesComponent* resources() const;     // the standalone Sounds & Resources window's page, if it was opened
     StudioComponent* studio() const;
+    // Loads a Yamaha .sty OR a converted Korg Style .mid (markers i1cv1..e3cv1) on the calling (non-realtime) thread; the
+    // old style is replaced only by a valid one. false: the label says why. The Load Style... dialog uses this.
+    bool loadStyleFile(const juce::File& f);
+    // Same load, but the file read + parse runs on a worker thread; the result is published on the message thread
+    // (newest request wins; stale or post-destruction results are dropped). Used by the Load Style... dialog.
+    void loadStyleFileAsync(const juce::File& f);
+    bool loadPending() const { return loadPending_; }
+    size_t loaderThreadCount() const { return loadWorkers_.size(); }
+    juce::String styleLabelText() const { return styleLabel_.getText(); }
 
 private:
     void timerCallback() override;     // message thread: poll snapshot -> labels
     void refreshDevices();
+    void reapLoadWorkers();
     void loadStyleDialog();
+    void applyLoadedStyle(const uasf::StyleDefinition& style, const juce::File& f);
 
     LiveHostDriver driver_;
 
@@ -57,6 +71,10 @@ private:
     juce::ToggleButton autoFillBtn_{"Auto Fill"};   // spec §5.3
 
     std::unique_ptr<juce::FileChooser> chooser_;
+    struct LoadWorker { std::thread thread; std::shared_ptr<std::atomic<bool>> done; };
+    std::vector<LoadWorker> loadWorkers_;
+    std::atomic<unsigned> loadGen_{0};    // bumped per request and on destruction
+    bool loadPending_ = false;            // message thread only
     std::unique_ptr<juce::DocumentWindow> resourcesWindow_, studioWindow_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(LiveHostComponent)

@@ -14,6 +14,7 @@
 #include "exporters/korg/section_fingerprint.h"
 
 #include <algorithm>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -45,13 +46,25 @@ struct GateDimension {
     std::string detail;
 };
 
+// P7.1-M1: per source/output section pair, the same-weight components for the raw (unconditioned) source, the
+// CV-condition-matched source and the converted output, so the metric shift is visible rather than hidden.
+struct SectionPairDiagnostic {
+    std::string a, b;
+    FingerprintComponents raw_a_b, matched_a_b, output_a_b;   // pairwise similarity components
+    bool collapsed_matched = false;                           // verdict-driving
+    bool collapsed_unconditioned = false;                     // diagnostic only
+};
+
 struct GateReport {
     std::vector<GateDimension> dimensions;
     std::string verdict = "REJECT";  // ACCEPT | ACCEPT_WITH_WARNINGS | REVIEW | REJECT
     std::vector<std::string> reject_reasons;
     // Non-circular identity: parsed source vs written output (mean fingerprint similarity of shared sections).
     double source_identity = 0.0;
-    std::string source_identity_reference = "PARSED_SOURCE_UASF";
+    std::string source_identity_reference = "PARSED_SOURCE_UASF_CV1_MATCHED";
+    double source_identity_unconditioned = 0.0;        // diagnostic: all-track source vs CV1-only output (pre-P7.1 metric)
+    uint32_t matched_fallback_sections = 0;            // sections where no source track was active under CV1 (raw used, explicit)
+    std::vector<SectionPairDiagnostic> section_pairs;
     std::string mode_label;          // which pipeline stage the output corresponds to
 };
 
@@ -79,21 +92,38 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
         return R;
     }
     const Report& rep = *in.report;
-    const auto srcFp = fingerprintSource(*in.source);
+    const auto srcFpRaw = fingerprintSource(*in.source);
     const auto outFp = fingerprintKorgStyle(*in.final_style);
+    // P7.1-M1: the output fingerprint is the emitted CV1 element, so the verdict-driving source baseline is the source
+    // conditioned on CV1; the unconditioned fingerprint stays as an explicit diagnostic and is never hidden.
+    auto srcFp = fingerprintSourceConditioned(*in.source, 1);
+    for (size_t i = 0; i < srcFp.size() && i < srcFpRaw.size(); ++i)
+        if (srcFp[i].note_count == 0 && srcFpRaw[i].note_count > 0) {
+            const auto m = srcFp[i];
+            srcFp[i] = srcFpRaw[i];
+            srcFp[i].cv_index = 0;
+            srcFp[i].tracks_total = m.tracks_total; srcFp[i].tracks_excluded_by_mask = m.tracks_excluded_by_mask;
+            ++R.matched_fallback_sections;
+        }
 
     // 1 source_event_conservation (+ non-circular identity)
     {
         const auto rt = validateSourceRoundTrip(rep.fidelity_ledger);
         const uint64_t emitted = countKorgStyleNoteOns(*in.final_style);
-        double sum = 0; int n = 0;
+        double sum = 0, sumRaw = 0; int n = 0;
         for (const auto& s : srcFp) for (const auto& o : outFp)
-            if (s.base == o.base && s.note_count > 0) { sum += fingerprintSimilarity(s, o); ++n; break; }
+            if (s.base == o.base && s.note_count > 0) {
+                sum += fingerprintSimilarity(s, o);
+                for (const auto& rw : srcFpRaw) if (rw.base == s.base) { sumRaw += fingerprintSimilarity(rw, o); break; }
+                ++n; break;
+            }
         R.source_identity = n ? sum / n : 0.0;
+        R.source_identity_unconditioned = n ? sumRaw / n : 0.0;
         std::ostringstream m;
         m << "ledger roundtrip " << (rt.conservation_ok ? "PASS" : "FAIL") << ", unaccounted_silent_drops=" << rt.unaccounted_silent_drops
           << ", emitted_notes=" << emitted << " vs ledger_output_notes=" << rep.fidelity_ledger.output_note_count
-          << ", source identity vs parsed source=" << R.source_identity;
+          << ", source identity vs parsed source (CV1-matched)=" << R.source_identity
+          << ", unconditioned diagnostic=" << R.source_identity_unconditioned;
         if (!rt.conservation_ok || rt.unaccounted_silent_drops != 0 || emitted != rep.fidelity_ledger.output_note_count) setv(D[0], "FAIL", m.str());
         else if (R.source_identity < 0.55) setv(D[0], "WARN", m.str());
         else setv(D[0], "PASS", m.str());
@@ -139,6 +169,23 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
     // 6 section presence
     {
         const auto col = compareSectionDistinction(srcFp, outFp);
+        const auto colRaw = compareSectionDistinction(srcFpRaw, outFp);
+        {
+            std::map<std::string, const SectionFingerprint*> S, Sr, O;
+            for (const auto& f : srcFp) if (!S.count(f.base)) S[f.base] = &f;
+            for (const auto& f : srcFpRaw) if (!Sr.count(f.base)) Sr[f.base] = &f;
+            for (const auto& f : outFp) if (!O.count(f.base)) O[f.base] = &f;
+            for (const auto& p : col.pairs) {
+                SectionPairDiagnostic d;
+                d.a = p.a; d.b = p.b;
+                d.matched_a_b = fingerprintComponents(*S[p.a], *S[p.b]);
+                d.raw_a_b = fingerprintComponents(*Sr[p.a], *Sr[p.b]);
+                d.output_a_b = fingerprintComponents(*O[p.a], *O[p.b]);
+                d.collapsed_matched = p.collapsed;
+                for (const auto& q : colRaw.pairs) if (q.a == p.a && q.b == p.b) d.collapsed_unconditioned = q.collapsed;
+                R.section_pairs.push_back(d);
+            }
+        }
         std::vector<std::string> bad;
         bool breakOnly = true;
         for (const auto& b : col.missing_in_output) { bad.push_back(b); if (b != "br") breakOnly = false; }
@@ -152,6 +199,8 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
         std::ostringstream m7;
         m7 << "compared pairs=" << col.compared_pairs << ", collapsed=" << col.collapsed_pairs << ", max similarity increase=" << col.max_delta;
         for (const auto& p : col.pairs) if (p.collapsed) m7 << "; " << p.a << "/" << p.b << " " << p.source_similarity << "->" << p.output_similarity;
+        m7 << " [source baseline = CV1-matched; unconditioned diagnostic: collapsed=" << colRaw.collapsed_pairs
+           << ", max similarity increase=" << colRaw.max_delta << ", sections using raw fallback=" << R.matched_fallback_sections << "]";
         setv(D[6], col.collapsed_pairs ? "FAIL" : "PASS", m7.str());
     }
     // 8 chord_variation_fidelity
@@ -216,10 +265,25 @@ inline std::string formatGateJson(const GateReport& r) {
     o << "{\n  \"schema\": \"aiarranger-independent-acceptance/1\",\n  \"hardwareVerified\": false,\n  \"l3Status\": \"NOT_TESTED\",\n"
       << "  \"offlineSoftwareEvidenceOnly\": true,\n  \"compositeScore\": null,\n"
       << "  \"verdict\": \"" << r.verdict << "\",\n  \"modeLabel\": \"" << esc(r.mode_label) << "\",\n"
-      << "  \"sourceIdentity\": {\"value\": " << r.source_identity << ", \"reference\": \"" << r.source_identity_reference << "\"},\n"
+      << "  \"sourceIdentity\": {\"value\": " << r.source_identity << ", \"reference\": \"" << r.source_identity_reference
+      << "\", \"unconditionedDiagnostic\": " << r.source_identity_unconditioned << ", \"matchedFallbackSections\": " << r.matched_fallback_sections << "},\n"
       << "  \"rejectReasons\": [";
     for (size_t i = 0; i < r.reject_reasons.size(); ++i) o << (i ? ", " : "") << "\"" << esc(r.reject_reasons[i]) << "\"";
-    o << "],\n  \"dimensions\": [\n";
+    o << "],\n  \"sectionPairs\": [";
+    auto comp = [](const FingerprintComponents& c) {
+        std::ostringstream x;
+        x << "{\"onset\": " << c.onset << ", \"low_onset\": " << c.low_onset << ", \"pitch_class\": " << c.pitch_class
+          << ", \"density\": " << c.density << ", \"channel_count\": " << c.channel_count << ", \"total\": " << c.total << "}";
+        return x.str();
+    };
+    for (size_t i = 0; i < r.section_pairs.size(); ++i) {
+        const auto& p = r.section_pairs[i];
+        o << (i ? ",\n    " : "\n    ") << "{\"a\": \"" << p.a << "\", \"b\": \"" << p.b << "\", \"collapsedMatched\": "
+          << (p.collapsed_matched ? "true" : "false") << ", \"collapsedUnconditioned\": " << (p.collapsed_unconditioned ? "true" : "false")
+          << ", \"sourceUnconditioned\": " << comp(p.raw_a_b) << ", \"sourceMatched\": " << comp(p.matched_a_b)
+          << ", \"output\": " << comp(p.output_a_b) << "}";
+    }
+    o << (r.section_pairs.empty() ? "" : "\n  ") << "],\n  \"dimensions\": [\n";
     for (size_t i = 0; i < r.dimensions.size(); ++i) {
         const auto& d = r.dimensions[i];
         o << "    {\"index\": " << d.index << ", \"id\": \"" << d.id << "\", \"verdict\": \"" << d.verdict << "\", \"critical\": "

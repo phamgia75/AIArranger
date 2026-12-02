@@ -124,6 +124,7 @@ struct StyleAllocationPlan {
 
 struct TrackAllocationOptions {
     bool reference_mode = false;          // Mode 0: prefer reallocating FX tracks over suppressing when free slot exists
+    bool fx_suppression_requires_fx_range = false; // Mode A: an "FX"-named track is suppressed only if its notes are FX-range triggers
     bool suppress_dedicated_fx = true;    // Mode A/B: suppress pure MegaVoice FX trigger tracks cleanly
     std::map<uint8_t, uint8_t> flat_route_fallback; // Fallback route when track lacks CASM dest_channel
 };
@@ -167,6 +168,8 @@ inline bool areNtrNttCompatible(const CasmTrackView& a, const CasmTrackView& b) 
     if (a_bypass != b_bypass) return false;
     // Bass-inversion tracks are incompatible with non-bass tracks.
     if (a.ntt_bass != b.ntt_bass) return false;
+    // P7.1-M5: different NTT tables transpose the same chord differently; one Korg track holds one table.
+    if ((a.ntt & 0x7Fu) != (b.ntt & 0x7Fu)) return false;
     return true;
 }
 
@@ -233,6 +236,15 @@ inline int channelPriorityScore(const uasf::TrackDefinition& tr,
     // More notes -> slightly higher priority on tie-break (capped for determinism).
     score += static_cast<int>(std::min<uint32_t>(note_count, 200u));
     return score;
+}
+
+// Phase 7.1: a track named "...FX" is a MegaVoice trigger track only if (nearly) all its notes are key-switch /
+// FX-range triggers (>= C6). Pitched accompaniment that merely carries an FX label keeps its Acc slot.
+inline bool mostlyFxRange(const std::vector<NoteSpan>& spans) noexcept {
+    if (spans.empty()) return true;
+    size_t fx = 0;
+    for (const auto& n : spans) if (n.pitch >= 84) ++fx;
+    return fx * 10 >= spans.size() * 9;
 }
 
 } // namespace allocator_detail
@@ -570,7 +582,8 @@ inline StyleAllocationPlan planStyleTrackAllocation(
             const auto& c = active[i];
 
             // Dedicated MegaVoice FX trigger track in Mode A/B: suppress cleanly, never consume Acc slot!
-            if (c.is_dedicated_fx && opt.suppress_dedicated_fx && !opt.reference_mode) {
+            if (c.is_dedicated_fx && opt.suppress_dedicated_fx && !opt.reference_mode &&
+                (!opt.fx_suppression_requires_fx_range || allocator_detail::mostlyFxRange(c.spans))) {
                 recordAssignment(c, allocator_detail::kUnassignedKorgCh, AllocationOutcome::SuppressedFxTrigger, false,
                                  "dedicated MegaVoice FX trigger track suppressed cleanly (not merged onto Acc)");
                 continue;
@@ -588,6 +601,9 @@ inline StyleAllocationPlan planStyleTrackAllocation(
                 comp.dropped_notes = c.note_count;
                 comp.track_name = sec.tracks[c.track_idx].name;
                 comp.reason = "explicit unassigned/muted route";
+                comp.blocking_reason = "explicit_unassigned_route";
+                comp.manual_style_edit_note = "Source ch " + std::to_string(c.src_ch + 1) +
+                                              " is routed to a muted destination in the source style; it was not exported.";
                 plan.compromises.push_back(std::move(comp));
                 continue;
             }
@@ -744,6 +760,52 @@ inline StyleAllocationPlan planStyleTrackAllocation(
             comp.track_name = sec.tracks[c.track_idx].name;
             comp.code = "STYLE_QUAL_TRACK_ALLOCATION_COMPROMISE";
             comp.reason = comp_reason;
+
+            // P7.1-M5: record the strongest rejected candidate (lowest verdict severity; ties prefer a family-compatible
+            // occupant, the genuine near-miss) so the report can say WHY, and what to do by hand.
+            {
+                int bestKey = 1 << 30;
+                MergeCompatibilityReport bestRep{};
+                const ActiveCand* bestOcc = nullptr;
+                uint8_t bestSlot = allocator_detail::kUnassignedKorgCh;
+                for (uint8_t slot : std::array<uint8_t, 5>{11, 12, 13, 14, 15}) {
+                    const auto& occ = section_slot_occupants[slot];
+                    if (occ.empty() || c.is_dedicated_fx) continue;
+                    const auto mrep = evaluateAgainstAllOccupants(occ, c, slot);
+                    const ActiveCand* o = nullptr;
+                    for (size_t oi : occ) if (active[oi].src_ch == mrep.src_ch_a) { o = &active[oi]; break; }
+                    if (!o) o = &active[occ.front()];
+                    const bool famOk = evaluateFamilyCompatibility(c.family, o->family) != FamilyCompatibility::ForbiddenCrossFamily &&
+                                       c.family != TimbreFamily::Unknown && o->family != TimbreFamily::Unknown;
+                    const int key = verdictSeverity(mrep.verdict) * 4 + (famOk ? 0 : 2) + (mrep.ntr_ntt_compatible ? 1 : 0);
+                    if (key < bestKey) { bestKey = key; bestRep = mrep; bestOcc = o; bestSlot = slot; }
+                }
+                std::string why = "no_compatible_partner";
+                if (c.is_dedicated_fx) {
+                    why = "fx_trigger_vs_playable";
+                } else if (bestOcc) {
+                    const auto& oc = bestOcc->casm;
+                    const auto& cc = c.casm;
+                    if (c.family == TimbreFamily::Unknown || bestOcc->family == TimbreFamily::Unknown) why = "unknown_family";
+                    else if (!bestRep.ntr_ntt_compatible) why = "ntt_incompatible";
+                    else if (bestRep.verdict == MergeVerdict::RiskyCloseFamily) why = "close_family_review_required";
+                    else why = "cross_family_incompatible";
+                    auto tup = [](const CasmTrackView& v) {
+                        return "(ntr=" + std::to_string(v.ntr) + ",ntt=" + std::to_string(v.ntt & 0x7Fu) + ",bass=" +
+                               std::to_string(v.ntt_bass ? 1 : 0) + ",note_low=" + std::to_string(v.note_low) +
+                               ",note_high=" + std::to_string(v.note_high) + ",rtr=" + std::to_string(v.rtr) + ")";
+                    };
+                    comp.blocking_src_ch = bestOcc->src_ch;
+                    comp.blocking_korg_ch = bestSlot;
+                    comp.blocking_detail = "dropped ch " + std::to_string(c.src_ch + 1) + " " + tup(cc) + " vs occupant ch " +
+                                           std::to_string(bestOcc->src_ch + 1) + " " + tup(oc) + ": " + bestRep.reason;
+                }
+                comp.blocking_reason = "korg_5_acc_capacity_exhausted_plus_" + why;
+                comp.manual_style_edit_note =
+                    "Source ch " + std::to_string(c.src_ch + 1) + " (" + comp.track_name + ", " + std::to_string(c.note_count) +
+                    " notes) was not exported in this element. To keep it, add it by hand to an Acc track in Pa5X Style Edit "
+                    "and set NTR/NTT to the behaviour you prefer; nothing was merged automatically.";
+            }
             plan.compromises.push_back(std::move(comp));
         }
     }

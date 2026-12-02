@@ -207,7 +207,7 @@ int main(int argc, char** argv) {
         writeBytes(batchIn / "03_corrupt.sty", {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0}); // truncated MThd
         std::ofstream(batchIn / "README.txt") << "non-style ignored\n";
 
-        const int brc = run("--batch-dir " + q(batchIn) + " --out-dir " + q(batchOut) + " --ppqn 384 --break-policy cap");
+        const int brc = run("--diagnostic-export --batch-dir " + q(batchIn) + " --out-dir " + q(batchOut) + " --ppqn 384 --break-policy cap");
         TEST("batch with 1 corrupt + 2 valid styles isolates failure and exits 2", brc == 2);
         const std::string bm = readTextFile(batchOut / "batch_manifest.json");
         const std::string bs = readTextFile(batchOut / "BATCH_SUMMARY.md");
@@ -227,7 +227,7 @@ int main(int argc, char** argv) {
         fs::remove(batchIn / "03_corrupt.sty");
         const fs::path batchCleanOut = dir / "batch_clean_out";
         TEST("clean batch exits 0",
-             run("--batch-dir " + q(batchIn) + " --out-dir " + q(batchCleanOut) + " --ppqn 384 --break-policy cap") == 0);
+             run("--diagnostic-export --batch-dir " + q(batchIn) + " --out-dir " + q(batchCleanOut) + " --ppqn 384 --break-policy cap") == 0);
     }
 
     // ── Unresolved private-bank (EXP15-style) fail-closed + manual override resolution loop ──
@@ -582,7 +582,7 @@ int main(int argc, char** argv) {
             unsup << "not a style\n";
         }
         TEST("GAP-P6-05 --batch-dir + --p5-mode adapt exits 0, writes batch_summary.json & records unsupported file",
-             run("--batch-dir " + q(p5BatchIn) + " --out-dir " + q(p5BatchOut) +
+             run("--diagnostic-export --batch-dir " + q(p5BatchIn) + " --out-dir " + q(p5BatchOut) +
                  " --ppqn 384 --break-policy cap --p5-mode adapt --p5-target genos2") == 0 &&
              fs::exists(p5BatchOut / "batch_summary.json") &&
              fs::exists(p5BatchOut / "BATCH_SUMMARY.md") &&
@@ -590,12 +590,12 @@ int main(int argc, char** argv) {
              readTextFile(p5BatchOut / "batch_summary.json").find("\"skippedUnsupported\": 1") != std::string::npos &&
              readTextFile(p5BatchOut / "batch_summary.json").find("TARGET_CAPABILITY_PLAN_ONLY") != std::string::npos);
         TEST("Safe batch refuses to overwrite existing output directory unless --allow-overwrite is passed",
-             run("--batch-dir " + q(p5BatchIn) + " --out-dir " + q(p5BatchOut) +
+             run("--diagnostic-export --batch-dir " + q(p5BatchIn) + " --out-dir " + q(p5BatchOut) +
                  " --ppqn 384 --p5-mode faithful") == 1 &&
-             run("--batch-dir " + q(p5BatchIn) + " --out-dir " + q(p5BatchOut) +
+             run("--diagnostic-export --batch-dir " + q(p5BatchIn) + " --out-dir " + q(p5BatchOut) +
                  " --ppqn 384 --p5-mode faithful --allow-overwrite") == 0);
         TEST("P2-2 Safe batch CLI refuses --out-dir inside --batch-dir even when subdir starts with '..' ('..foo')",
-             run("--batch-dir " + q(p5BatchIn) + " --out-dir " + q(p5BatchIn / "..foo") +
+             run("--diagnostic-export --batch-dir " + q(p5BatchIn) + " --out-dir " + q(p5BatchIn / "..foo") +
                  " --ppqn 384 --p5-mode faithful") == 1);
 
         const fs::path p5AdaptDir = dir / "p5_adapt_reports";

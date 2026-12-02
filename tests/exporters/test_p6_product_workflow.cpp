@@ -140,9 +140,10 @@ int main() {
 
         TEST("Async single conversion dispatches non-blocking (< 50 ms << 500 ms gate) and completes cleanly",
              started && err.empty() && dispatchMs < 50 && snap.finished && snap.ok && !snap.cancelled &&
-             cbCount.load() >= 2 && fs::exists(outA / "converted.mid") &&
-             fs::exists(outA / "manifest.json") && fs::exists(outA / "style_edit_sheet.md") &&
-             fs::exists(outA / "p5_intelligence" / "quality_intelligence.json"));
+             cbCount.load() >= 2 && fs::exists(conv_detail::deriveOutputMidPath(synthFull, outA)) &&
+             std::distance(fs::directory_iterator(outA), fs::directory_iterator{}) == 1 &&   // P7.1: Standard Export = ONE file
+             !fs::exists(outA / "converted.mid") && !fs::exists(outA / "manifest.json") &&
+             snap.status != ExportStatus::None && snap.status != ExportStatus::Rejected);
 
         TEST("Source file SHA-256 is 100% immutable after conversion",
              !srcShaBefore.empty() && srcShaBefore == srcShaAfter && srcSizeBefore == srcSizeAfter);
@@ -175,10 +176,12 @@ int main() {
         reqG.output_dir = outGenos;
         reqG.mode = ArrangementMode::ModeB_IntelligentAdaptation;
         reqG.target = TargetPlatformId::YamahaGenos2;
+        reqG.diagnostic_export = true;   // the manifest is a diagnostic artifact now
+        reqG.diagnostic_dir = tmpRoot / "single_genos2_diag";
         TEST("Non-Pa5X target stamps TARGET_CAPABILITY_PLAN_ONLY in manifest & snapshot",
              ctrl.start(reqG) && (ctrl.waitForCompletion(), ctrl.snapshot().ok) &&
              ctrl.snapshot().target_export_notice.find("TARGET_CAPABILITY_PLAN_ONLY") != std::string::npos &&
-             readFileStr(outGenos / "manifest.json").find("TARGET_CAPABILITY_PLAN_ONLY") != std::string::npos);
+             readFileStr(reqG.diagnostic_dir / "manifest.json").find("TARGET_CAPABILITY_PLAN_ONLY") != std::string::npos);
     }
 
     // ── 3. Safe Batch Conversion with Corrupt .sty & Unsupported .txt Mid-Batch ──
@@ -219,17 +222,21 @@ int main() {
         // forces writeTextFile() to fail -> controller MUST report snap.ok == false with non-empty error!
         {
             const fs::path writeFailOut = tmpRoot / "write_fail_out";
-            fs::create_directories(writeFailOut / "soundmap.txt", ec);
+            const fs::path writeFailDiag = tmpRoot / "write_fail_diag";
+            fs::create_directories(writeFailDiag / "soundmap.txt", ec);
             StyleConvertRequest wfReq{};
             wfReq.source_path = synthFull;
             wfReq.output_dir = writeFailOut;
             wfReq.allow_overwrite = true;
+            wfReq.diagnostic_export = true;
+            wfReq.diagnostic_dir = writeFailDiag;
             StyleConverterController wfCtrl;
             const bool wfStarted = wfCtrl.start(wfReq);
             wfCtrl.waitForCompletion();
             const auto wfSnap = wfCtrl.snapshot();
             TEST("P2-2 StyleConverterController propagates writeTextFile I/O failure as snap.ok==false",
-                 wfStarted && wfSnap.finished && !wfSnap.ok && !wfSnap.error.empty());
+                 wfStarted && wfSnap.finished && !wfSnap.ok && !wfSnap.error.empty() &&
+                 !wfSnap.diagnostic_ok && wfSnap.stage_text.find("diagnostic bundle FAILED") != std::string::npos);
         }
 
         // Run real mixed batch in Mode B
@@ -241,27 +248,25 @@ int main() {
         const bool started = ctrl.start(batchReq);
         ctrl.waitForCompletion();
         const auto snap = ctrl.snapshot();
-        const std::string sumJson = readFileStr(batchOut / "batch_summary.json");
-        const std::string sumMd   = readFileStr(batchOut / "BATCH_SUMMARY.md");
+        const std::string sumMd   = snap.batch_summary_text;   // in memory only; nothing is written beside the .mid files
 
         TEST("Safe batch continues past mid-batch corrupt .sty & reports 2 ok, 1 failed, 1 skipped unsupported",
              started && snap.finished && !snap.cancelled &&
              snap.batch_succeeded == 2u && snap.batch_failed == 1u &&
              snap.batch_skipped_unsupported == 1u &&
-             fs::exists(batchOut / "batch_summary.json") &&
-             fs::exists(batchOut / "BATCH_SUMMARY.md") &&
-             fs::exists(batchOut / "01_valid_full" / "converted.mid") &&
-             fs::exists(batchOut / "03_valid_pop" / "converted.mid") &&
-             sumJson.find("\"succeeded\": 2") != std::string::npos &&
-             sumJson.find("\"failed\": 1") != std::string::npos &&
-             sumJson.find("\"skippedUnsupported\": 1") != std::string::npos &&
+             !fs::exists(batchOut / "batch_summary.json") && !fs::exists(batchOut / "BATCH_SUMMARY.md") &&
+             fs::exists(batchOut / "01_valid_full.mid") && fs::exists(batchOut / "03_valid_pop.mid") &&
+             std::distance(fs::directory_iterator(batchOut), fs::directory_iterator{}) == 2 &&
              sumMd.find("02_corrupt_mid.sty") != std::string::npos &&
              sumMd.find("04_notes.txt") != std::string::npos);
 
         // Safe overwrite prevention on batch output
         std::string bOwErr;
-        TEST("Safe batch refuses overwriting existing batch output directory when allow_overwrite=false",
-             !ctrl.start(batchReq, {}, &bOwErr) && bOwErr.find("overwrite") != std::string::npos);
+        const bool rerunStarted = ctrl.start(batchReq, {}, &bOwErr);
+        ctrl.waitForCompletion();
+        TEST("Safe batch refuses to replace existing <stem>.mid files when allow_overwrite=false",
+             rerunStarted && ctrl.snapshot().batch_succeeded == 0u && ctrl.snapshot().batch_failed == 3u &&
+             ctrl.snapshot().batch_summary_text.find("Refused to overwrite") != std::string::npos);
     }
 
     // ── 4. Cooperative Cancellation & Clean Destructor Join + TSan Concurrency Stress ──

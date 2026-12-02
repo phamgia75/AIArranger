@@ -150,6 +150,15 @@ public:
     void setConverterTarget(intelligence::TargetPlatformId target);
     void setConverterLockedTracks(const juce::String& csv);
     void setConverterAllowOverwrite(bool allow);
+    // Phase 7.1: the Standard Export writes ONE `<OriginalStem>.mid`. Diagnostics are an advanced, OFF-by-default extra
+    // that goes only to its own folder; a failed diagnostic write is reported, never counted as a complete bundle.
+    void setConverterDiagnostic(bool on, const juce::File& dir = {});
+    bool converterDiagnosticEnabled() const { return convDiagnostic_.getToggleState(); }
+    void setConverterAdvancedVisible(bool on);
+    bool converterAdvancedVisible() const { return convAdvanced_.getToggleState(); }
+    juce::String converterResultText() const { return convResult_.getText(); }   // "SUCCESS | REVIEW_REQUIRED | REJECTED - <stem>.mid"
+    // Asks before replacing an existing <stem>.mid; tests (non-interactive) install a hook, the app shows a dialog.
+    std::function<void(const juce::String& fileName, std::function<void(bool)> answer)> confirmOverwrite;
     bool startStyleConversion(bool batchMode);
     void cancelStyleConversion();
     void setConverterReportTab(int tabIndex);
@@ -312,7 +321,12 @@ private:
     juce::Label convBanner_, convSourceInfo_, convOutputInfo_, convStatus_;
     juce::ComboBox convTarget_, convMode_, convReportTab_;
     juce::TextEditor convLockTracks_;
-    juce::ToggleButton convAllowOverwrite_{"Allow overwrite existing output folder (default OFF — safe)"};
+    juce::ToggleButton convAllowOverwrite_{"Replace an existing .mid without asking (default OFF — you are asked first)"};
+    juce::ToggleButton convAdvanced_{"Advanced options"};
+    juce::ToggleButton convDiagnostic_{"Export diagnostic bundle (advanced)"};
+    juce::Label convResult_, convDiagInfo_;
+    std::vector<juce::Component*> convAdvancedComps_;
+    juce::File convDiagDir_;
     juce::TextButton *convSingleBtn_ = nullptr, *convBatchBtn_ = nullptr, *convCancelBtn_ = nullptr, *convOpenOutBtn_ = nullptr;
     TextView convReport_;
     juce::File convSourcePath_, convOutputDir_;

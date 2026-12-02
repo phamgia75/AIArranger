@@ -70,9 +70,34 @@ struct MapOptions {
     bool reference_mode = false;                                    // MODE_0_REFERENCE: minimum verified structural adaptation only
     bool enable_casm_track_allocator = true;                        // P7-M4: section-aware 8-track allocator & merge-compatibility validator
 
+    // ── Phase 7.1 arranger-style semantics (all true in legacy MapOptions{}; faithful() turns them off) ──
+    // The Korg reference chord is fixed (C Maj7: C,E,G,B). Source material is never re-voiced onto chord tones.
+    bool enable_quality_snapping = true;      // pitch-class quality snap (e.g. Maj7 B -> C/G); off = only uniform root shift
+    bool enable_register_clamp = true;        // per-note octave clamp / LIL mud lift
+    bool exempt_intro_ending_rewrite = false; // authored Intro 1..3 / Ending 1..3: no root/quality rewrite and no clamp
+    bool faithful_semantics = false;          // keep authored mix/velocity; keep only lifecycle + structural CC hygiene
+    bool gate_fx_suppression_on_content = false; // suppress "FX"-named tracks only when their notes are genuine FX-range triggers
+
     // Default quality pipeline (Stages 1–6 enabled, Mode A Faithful).
     static MapOptions quality() noexcept {
         return MapOptions{};
+    }
+
+    // Mode A "Faithful" (default product mode): the authored arrangement survives. Only target-format adaptation
+    // (CV split, allocation, drum/Rhythm mapping, sound matching, section controller hygiene, lifecycle closure) runs.
+    // No quality snapping, no register clamping, no CC7 blasting, no velocity flattening, no groove edits.
+    static MapOptions faithful() noexcept {
+        MapOptions o;
+        o.enable_quality_snapping = false;
+        o.enable_register_clamp = false;
+        o.exempt_intro_ending_rewrite = true;
+        o.faithful_semantics = true;
+        o.gate_fx_suppression_on_content = true;
+        o.enable_groove_normalization = false;
+        o.enable_mix_normalization = false;
+        o.enable_xg_sysex_mix_injection = false;
+        o.enable_headroom_normalization = false;
+        return o;
     }
 
     // MODE_0_REFERENCE ("Reference / Strict Faithful"):
@@ -84,7 +109,7 @@ struct MapOptions {
         MapOptions o;
         o.reference_mode = true;
         o.enable_casm_track_allocator = true;
-        o.enable_cv_split = false;
+        o.enable_cv_split = true;   // P7.1-M2: mandatory chord-mask CV split (no creative adaptation); else disjoint parts stack
         o.enable_drum_remap = false;
         o.megavoice_mode = quality::MegaVoiceMode::Preserve;
         o.enable_source_chord_normalization = false;

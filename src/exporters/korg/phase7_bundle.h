@@ -153,6 +153,24 @@ inline Phase7BundleOutputs buildPhase7Bundle(const Phase7BundleInputs& in) {
     return o;
 }
 
+// Replaces the PENDING Tier 1/2 rows of a style_edit_sheet with the real validator / acceptance-gate outcome.
+// Tier 1 = KSV validator verdict is not FAIL; Tier 2 = Tier 1 and the gate verdict is ACCEPT*. No SMF => stays NOT_EVALUATED.
+inline std::string stampTierStatus(std::string sheet, const Phase7BundleOutputs& o, bool smf_evaluated) {
+    if (!smf_evaluated) return sheet;
+    const bool t1 = o.smf.verdict != "FAIL";
+    const bool t2 = t1 && (o.gate.verdict == "ACCEPT" || o.gate.verdict == "ACCEPT_WITH_WARNINGS");
+    auto sub = [&](const std::string& label, const std::string& pending, const std::string& now) {
+        const std::string from = "`" + label + "` — " + pending;
+        const auto at = sheet.find(from);
+        if (at != std::string::npos) sheet.replace(at, from.size(), "`" + label + "` — " + now);
+    };
+    sub("Tier 1: Valid MIDI", "NOT_EVALUATED (PENDING: validator has not run)",
+        t1 ? "ACHIEVED offline (KSV verdict " + o.smf.verdict + ")" : "FAIL / NOT_ACHIEVED (KSV verdict FAIL, " + std::to_string(o.smf.summary.fail_count) + " failed checks)");
+    sub("Tier 2: Offline-Validated Korg SMF", "NOT_EVALUATED (PENDING: validator + acceptance gate have not run)",
+        t2 ? "ACHIEVED offline only (gate " + o.gate.verdict + ")" : "FAIL / NOT_ACHIEVED (KSV " + o.smf.verdict + ", gate " + o.gate.verdict + ")");
+    return sheet;
+}
+
 // Authoritative KSV-020: re-validates the SMF bytes against the sidecar TEXT THAT WAS WRITTEN (read back from disk).
 // Returns an empty string when KSV-020 passes, otherwise a one-line failure description.
 inline std::string validateWrittenSidecars(const std::vector<uint8_t>& smf, const std::string& sheetText,

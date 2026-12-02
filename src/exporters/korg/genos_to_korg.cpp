@@ -5,6 +5,7 @@
 #include "exporters/korg/megavoice_translator.h"
 #include "exporters/korg/mix_normalizer.h"
 #include "exporters/korg/pa5x_sound_matcher.h"
+#include "exporters/korg/same_pitch_lifecycle.h"
 #include "exporters/korg/section_controller_state.h"
 #include "exporters/korg/timbre_profiler.h"
 
@@ -427,6 +428,44 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             }
         }
         rep.fidelity_ledger.setSourceTotals(totalSrcNotes + totalSrcOther, totalSrcNotes);
+
+        // P7.1-M2: raw-source diagnostics from the parsed source, before any target adaptation.
+        auto& led0 = rep.fidelity_ledger;
+        led0.raw_source_note_count = totalSrcNotes;
+        led0.raw_source_section_count = style.sections.size();
+        for (const auto& sec : style.sections) {
+            for (const auto& tr : sec.tracks) {
+                ++led0.raw_source_track_count;
+                if (tr.articulation.has_casm_meta) ++led0.raw_source_casm_track_count;
+                {   // NoteOns followed (in source order) by a same-tick CC7/CC11 on this channel: target orders controllers first
+                    std::map<uint32_t, uint32_t> onsAtTick;
+                    std::map<uint32_t, uint32_t> counted;   // per tick: NoteOns already attributed to an earlier CC
+                    for (const auto& e : tr.events) {
+                        if (e.type == MidiEventType::NoteOn && e.data2 > 0) ++onsAtTick[e.tick];
+                        else if (e.type == MidiEventType::ControlChange && (e.data1 == 7 || e.data1 == 11) && onsAtTick.count(e.tick)) {
+                            // every NoteOn preceding this CC at the same tick, counted once across all such CCs
+                            led0.raw_source_same_tick_cc_after_noteon_notes += onsAtTick[e.tick] - counted[e.tick];
+                            counted[e.tick] = onsAtTick[e.tick];
+                        }
+                    }
+                }
+                std::vector<const uasf::MidiEvent*> ev;
+                for (const auto& e : tr.events)
+                    if (e.type == MidiEventType::NoteOn || e.type == MidiEventType::NoteOff) ev.push_back(&e);
+                std::stable_sort(ev.begin(), ev.end(), [](const uasf::MidiEvent* a, const uasf::MidiEvent* b) {
+                    const bool offA = a->type == MidiEventType::NoteOff || a->data2 == 0;
+                    const bool offB = b->type == MidiEventType::NoteOff || b->data2 == 0;
+                    return a->tick != b->tick ? a->tick < b->tick : (offA && !offB);
+                });
+                std::map<uint8_t, int> active;
+                for (const auto* e : ev) {
+                    const bool off = e->type == MidiEventType::NoteOff || e->data2 == 0;
+                    int& n = active[e->data1];
+                    if (off) { if (n > 0) --n; }
+                    else { if (n > 0) ++led0.raw_source_same_pitch_overlaps; ++n; }
+                }
+            }
+        }
     }
 
     // Pre-scan initial Yamaha Bank/PC per source channel (with XG SysEx part fallback)
@@ -505,6 +544,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
         quality::TrackAllocationOptions allocOpt{};
         allocOpt.reference_mode = opt.reference_mode;
         allocOpt.suppress_dedicated_fx = !opt.reference_mode;
+        allocOpt.fx_suppression_requires_fx_range = opt.gate_fx_suppression_on_content;
         allocOpt.flat_route_fallback = opt.route;
         allocPlan = quality::planStyleTrackAllocation(style, preProfiles, allocOpt);
 
@@ -600,6 +640,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             uint64_t total_bars = 0;
             uint32_t ppqn = 480;
             uint64_t bar_ticks = 1920;
+            bool has_explicit_name = false;   // P7.1-M3: any section names this channel non-generically
         };
 
         const uint32_t tempoMpqn = r.style.mpqn ? r.style.mpqn : 500000u;
@@ -633,6 +674,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 auto [it, fresh] = bySrc.try_emplace(srcCh);
                 ProfileAccum& acc = it->second;
                 const auto spans = quality::extractNoteSpansFromEvents(tr.events, static_cast<uint32_t>(secEnd64));
+                if (!quality::isGenericYamahaTrackName(tr.name)) acc.has_explicit_name = true;
                 if (fresh) {
                     acc.src_ch = srcCh;
                     acc.korg_ch = kch;
@@ -643,8 +685,12 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 } else {
                     if (acc.korg_ch == 0xFF && kch != 0xFF) acc.korg_ch = kch;
                     // Prefer Main-section track name over an Intro-only alias if Main has notes (P2-2).
+                    // P7.1-M3: a synthesized generic latch ("Channel 5") never locks out an explicit CASM name from a
+                    // note-bearing section (mirrors timbre_profiler.h profileStyleTracks).
                     if ((acc.name.empty() && !tr.name.empty()) ||
-                        (isMainSection && acc.main_note_count == 0 && !spans.empty() && !tr.name.empty())) {
+                        (isMainSection && acc.main_note_count == 0 && !spans.empty() && !tr.name.empty() &&
+                         !quality::isGenericYamahaTrackName(tr.name)) ||
+                        (!spans.empty() && quality::isGenericYamahaTrackName(acc.name) && !quality::isGenericYamahaTrackName(tr.name))) {
                         acc.name = tr.name;
                     }
                 }
@@ -704,8 +750,10 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
         }
 
         std::vector<quality::TrackTimbreProfile> profiles;
+        std::map<uint8_t, bool> explicitNameBySrc;
         profiles.reserve(bySrc.size());
         for (const auto& [srcCh, acc] : bySrc) {
+            explicitNameBySrc[srcCh] = acc.has_explicit_name;
             int bestMsb = acc.dominant_msb;
             int bestLsb = acc.dominant_lsb;
             int bestPc = acc.dominant_pc;
@@ -725,6 +773,10 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 bestMsb, bestLsb, bestPc, acc.name, acc.role, acc.notes,
                 acc.element_voices, srcCh, acc.korg_ch, topt));
         }
+
+        for (const auto& d : quality::propagateSameTupleIdentity(profiles, explicitNameBySrc))
+            addUniqueDiag(rep.quality_diagnostics, d.code == "same_tuple_propagated" ? "STYLE_QUAL_SAME_TUPLE_PROPAGATED"
+                                                                                      : "STYLE_QUAL_TUPLE_LABEL_CONFLICT");
 
         quality::TargetSoundCatalogView localTargetCatalog;
         const quality::TargetSoundCatalogView* targetCatalogPtr = opt.target_sound_catalog;
@@ -871,6 +923,24 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
     std::map<uint8_t, TrackRow> rows;
     std::set<std::pair<uint8_t, uint8_t>> mergeWarned;
     std::map<uint8_t, std::string> mergedWarningByKch;
+    // P7.1-M4: per-source-owner section-start CC7/CC11 (mode of the owner's own non-zero tick-0 values), keyed by
+    // source channel; the per-element owner levels derived from it feed the section-entry controller pass.
+    std::map<uint8_t, std::map<int, std::map<int, uint32_t>>> ownerTick0Hist;   // src ch -> cc -> value -> count
+    quality::ControllerOwnerHints controllerOwnerHints;
+    for (const auto& sec0 : style.sections)
+        for (const auto& tr0 : sec0.tracks)
+            for (const auto& e : tr0.events)
+                if (e.type == MidiEventType::ControlChange && e.tick == 0 && (e.data1 == 7 || e.data1 == 11) && e.data2 > 0)
+                    ++ownerTick0Hist[tr0.midi_channel][e.data1][e.data2];
+    auto ownerMode = [&](uint8_t srcCh, int cc) {
+        const auto a = ownerTick0Hist.find(srcCh);
+        if (a == ownerTick0Hist.end()) return -1;
+        const auto b = a->second.find(cc);
+        if (b == a->second.end()) return -1;
+        int best = -1; uint32_t bestN = 0;
+        for (const auto& [v, n] : b->second) if (n > bestN || (n == bestN && v > best)) { best = v; bestN = n; }
+        return best;
+    };
     std::map<uint8_t, std::string> zoneAdvisoryByKch;
     std::set<SectionType> exportedSectionTypes;
     std::map<uint8_t, quality::Pa5xTrackEditAdvice> adviceByKch;
@@ -1260,6 +1330,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 mvOpt.mode = (opt.megavoice_mode == quality::MegaVoiceMode::Preserve)
                                  ? quality::MegaVoiceConversionMode::Mode0_Reference
                                  : quality::MegaVoiceConversionMode::ModeA_Faithful;
+                mvOpt.preserve_authored_performance = opt.faithful_semantics;
                 mvOpt.ppqn = dst;
                 mvOpt.tempo_mpqn = r.style.mpqn ? r.style.mpqn : 500000u;
 
@@ -1460,10 +1531,15 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                         ((pt.casm.ntr == 1 && nttLow == 0) ||
                          (pt.casm.ntr != 2 && !pt.casm.ntt_bass && (nttLow == 1 || nttLow == 3 || nttLow == 4)));
                     const bool exemptMelodicClamping = isMelodicIntroOrEnding(sec.type) || isMelodyOrBypass;
+                    const bool exemptAllRewrite = opt.exempt_intro_ending_rewrite && isMelodicIntroOrEnding(sec.type);
 
                     // Normalized ONCE per (source_track, target_cv_chord) — never double-transposed!
+                    quality::NormalizeOptions nOpt{};
+                    nOpt.snap_quality = opt.enable_quality_snapping;
+                    nOpt.clamp_register = opt.enable_register_clamp;
+                    nOpt.exempt_all_rewrite = exemptAllRewrite;
                     normRes = quality::normalizeTrackToPa5xReference(
-                        pt.notes, pt.kch, pt.track->role, pt.casm, bucket.reference_chord, exemptMelodicClamping);
+                        pt.notes, pt.kch, pt.track->role, pt.casm, bucket.reference_chord, exemptMelodicClamping, nOpt);
                     emitNotes = &normRes.notes;
                     if (normRes.normalized_from_non_c || normRes.notes_transposed > 0 || normRes.quality_remapped > 0) {
                         ++rep.tracks_source_chord_normalized;
@@ -1555,6 +1631,24 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 }
             }
 
+            {
+                std::map<uint8_t, std::vector<uint8_t>> ownersByKch;   // target channel -> distinct source owners (bucket order)
+                for (const auto* inp : bucket.tracks) {
+                    const auto idxIt = inputToPreparedIdx.find(inp);
+                    if (idxIt == inputToPreparedIdx.end()) continue;
+                    auto& v = ownersByKch[prepared[idxIt->second].kch];
+                    if (std::find(v.begin(), v.end(), prepared[idxIt->second].srcCh) == v.end()) v.push_back(prepared[idxIt->second].srcCh);
+                }
+                for (const auto& [kch, srcs] : ownersByKch) {
+                    quality::OwnerLevel lv;
+                    lv.cc7 = ownerMode(srcs.front(), 7);
+                    lv.cc11 = ownerMode(srcs.front(), 11);
+                    for (size_t k = 1; k < srcs.size(); ++k)
+                        if (ownerMode(srcs[k], 7) != lv.cc7 || ownerMode(srcs[k], 11) != lv.cc11) lv.conflict = true;
+                    controllerOwnerHints[{bucket.marker, kch}] = lv;
+                }
+            }
+
             // ── Stage 6a (Q5-Wire groove_normalizer.h) — ONCE per (CV bucket, Korg track) before NoteOn/NoteOff ──
             const uint32_t barTicks = static_cast<uint32_t>(barNum / den);
             quality::GrooveNormalizeOptions gopt{};
@@ -1604,6 +1698,30 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 el.length = activeLen;
                 for (auto& ev : el.events) {
                     if (ev.tick >= activeLen) ev.tick = activeLen - 1u;
+                }
+            }
+            // P7.1-M2: MODE_0_REFERENCE has no groove pass; close staggered same-pitch retriggers deterministically
+            // (NoteOff moves to the retrigger tick; both NoteOns kept). Equal-tick duplicates are diagnosed, never "fixed".
+            if ((opt.reference_mode || opt.faithful_semantics) && !grooveEnabled) {
+                for (auto& [kch, kchNotes] : bucketNotesByKch) {
+                    (void)kch;
+                    const auto cs = quality::closeSamePitchRetriggers(kchNotes);
+                    rep.fidelity_ledger.same_pitch_retrigger_closures += cs.closed;
+                    rep.fidelity_ledger.unrepresentable_same_tick_overlaps += cs.unrepresentable_same_tick;
+                    if (cs.closed) {
+                        rep.fidelity_ledger.adaptation_reasons["same_pitch_lifecycle_retrigger_close"] += cs.closed;
+                        addUniqueDiag(rep.quality_diagnostics, "STYLE_QUAL_SAME_PITCH_LIFECYCLE_RETRIGGER_CLOSE");
+                    }
+                    if (cs.unrepresentable_same_tick) {
+                        addUniqueDiag(rep.quality_diagnostics, "STYLE_QUAL_UNREPRESENTABLE_SAME_TICK_OVERLAP");
+                        rep.warnings.push_back("unrepresentable_same_tick_overlap (" + sec.name + ", Korg ch " +
+                                               std::to_string(int(kch) + 1) + "): " +
+                                               std::to_string(cs.unrepresentable_same_tick) +
+                                               " equal-tick same-pitch duplicate(s) left as-is (KSV-010/018 unchanged)");
+                    }
+                    const uint64_t mv = std::min<uint64_t>(cs.closed_preserved_to_adapted, secFidelity.notes_preserved);
+                    secFidelity.notes_preserved -= mv;
+                    secFidelity.notes_adapted += mv;
                 }
             }
             uint64_t emittedBucketNotes = 0;
@@ -1740,7 +1858,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             }
 
             // ── Phase 7 Structural CC Hygiene (Mode 0 Reference + Mode A Faithful; skipped in raw()) ──
-            if (opt.reference_mode || mixEnabled) {
+            if (opt.reference_mode || opt.faithful_semantics || mixEnabled) {
                 applyStructuralCcHygiene(el, crossSectionLastCc11, rep, bucketIdx == 0);
             }
 
@@ -2135,16 +2253,30 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
         }
         const std::string sheetName = opt.soundmap_style_name.empty() ? style.name : opt.soundmap_style_name;
         const uint32_t bpm = r.style.mpqn ? ((60'000'000u + r.style.mpqn / 2) / r.style.mpqn) : 0u;
+        quality::StyleEditSheetExtras sheetExtras;
+        for (const auto& sv : sheetSounds)
+            if (sv.selected_name.empty() || sv.msb < 0)
+                sheetExtras.unresolved_voice_lines.push_back("Korg ch " + std::to_string(int(sv.korg_ch) + 1) + " " + sv.track_name);
+        for (const auto& c : rep.allocation_compromises)
+            sheetExtras.compromise_lines.push_back(
+                "src ch " + std::to_string(c.src_ch + 1) + " " + c.track_name + " (" + std::to_string(c.dropped_notes) + " notes), " +
+                (c.blocking_reason.empty() ? c.reason : c.blocking_reason) + ". " + c.manual_style_edit_note);
         rep.style_edit_sheet_md = quality::formatPa5xStyleEditSheetMd(
             sheetTracks, toXgSysExSummary(style.xg_sysex), sheetSounds, sheetName,
-            sheetCvs, sheetElOverrides, r.style.ppqn, bpm);
+            sheetCvs, sheetElOverrides, r.style.ppqn, bpm, &sheetExtras);
     }
 
     if (r.style.elements.empty()) { r.error = "no section maps to a Korg style element"; return r; }
     // Phase 7 (P7-M6): section-aware controller state for sequential AND random-access playback (all modes).
     // Skipped when the caller explicitly disabled loop/mix normalization (e.g. --mix-normalize off) unless MODE_0_REFERENCE.
-    if (opt.enable_mix_normalization || opt.reference_mode) {
-        const auto cs = quality::normalizeSectionControllerState(r.style);
+    if (opt.enable_mix_normalization || opt.reference_mode || opt.faithful_semantics) {
+        const auto cs = quality::normalizeSectionControllerState(r.style, &controllerOwnerHints);
+        if (cs.owner_conflicts) addUniqueDiag(rep.quality_diagnostics, "STYLE_QUAL_CONTROLLER_OWNER_CONFLICT");
+        if (cs.owner_levels_applied) addUniqueDiag(rep.quality_diagnostics, "STYLE_QUAL_CONTROLLER_OWNER_LEVELS");
+        if (rep.fidelity_ledger.raw_source_same_tick_cc_after_noteon_notes) {
+            // Informational (ledger.raw_source_diagnostics): not an event-conserving adaptation count.
+            addUniqueDiag(rep.quality_diagnostics, "STYLE_QUAL_SAME_TICK_CONTROLLER_BEFORE_NOTEON");
+        }
         rep.section_entry_cc_inits = cs.synthesizedEvents();
         rep.same_tick_cc_conflicts_resolved += cs.same_tick_events_removed;
         auto& led = rep.fidelity_ledger;
@@ -2298,6 +2430,14 @@ std::string formatReport(const Report& r, const Style& s) {
          ", cc11_boundary_inits=" + std::to_string(r.section_boundary_cc11_inits) +
          ", section_entry_cc_inits=" + std::to_string(r.section_entry_cc_inits) +
          ", ledger_roundtrip=" + (quality::validateSourceRoundTrip(r.fidelity_ledger).conservation_ok ? "PASS" : "FAIL"));
+    for (const auto& c : r.allocation_compromises) {
+        // P7.1-M5: every compromise names why no partner was accepted and what to do by hand (decision required).
+        line("  Allocation compromise: src ch " + std::to_string(c.src_ch + 1) + " (" + c.track_name + "), notes not exported=" +
+             std::to_string(c.dropped_notes) + ", blocking_reason=" + (c.blocking_reason.empty() ? "n/a" : c.blocking_reason) +
+             ", review_decision_required=" + (c.review_decision_required ? "true" : "false"));
+        if (!c.blocking_detail.empty()) line("    " + c.blocking_detail);
+        if (!c.manual_style_edit_note.empty()) line("    Manual Pa5X Style Edit: " + c.manual_style_edit_note);
+    }
     if (!r.track_edit_advice.empty()) {
         line("Pa5X Style Edit advice (per Korg track):");
         for (const auto& a : r.track_edit_advice) {

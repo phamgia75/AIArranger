@@ -1142,6 +1142,81 @@ inline TrackTimbreProfile profileTrackTimbre(
     return prof;
 }
 
+// P7.1-M3 (second line, guarded): Same-Tuple Voice Identity Propagation. A melodic channel that carries NO explicit
+// name anywhere in the style (generic in every section) and whose own evidence is unverified (< 40) may adopt the
+// identity of a verified donor channel with the EXACT same dominant-and-only (msb, lsb, pc) tuple in the same style.
+// Abstains (and reports tuple_label_conflict) when donors disagree; never overrides an explicit label; never touches
+// FX/trigger, drum/percussion, bass-vs-non-bass or key-switch-register recipients. The result is tagged
+// SemanticCorroborated with confidence strictly below the donor and <= 78 (never ExactCatalog).
+struct TupleIdentityDiag {
+    std::string code;                       // "same_tuple_propagated" | "tuple_label_conflict"
+    std::tuple<int, int, int> tuple{-1, -1, -1};
+    uint8_t recipient_src_ch = 255;
+    std::vector<uint8_t> donor_src_chs;
+};
+
+inline std::vector<TupleIdentityDiag> propagateSameTupleIdentity(
+    std::vector<TrackTimbreProfile>& profiles,
+    const std::map<uint8_t, bool>& has_explicit_name) {
+    std::vector<TupleIdentityDiag> diags;
+    auto validTuple = [](const TrackTimbreProfile& p) {
+        return p.yamaha_msb >= 0 && p.yamaha_msb <= 127 && p.yamaha_lsb >= 0 && p.yamaha_lsb <= 127 &&
+               p.yamaha_pc >= 0 && p.yamaha_pc <= 127;
+    };
+    // Dominant AND only tuple: every recorded element voice equals the profile tuple (no mid-stream change).
+    auto onlyTuple = [&](const TrackTimbreProfile& p) {
+        const auto t = std::make_tuple(p.yamaha_msb, p.yamaha_lsb, p.yamaha_pc);
+        for (const auto& [sec, v] : p.element_yamaha_voices) { (void)sec; if (v != t) return false; }
+        return true;
+    };
+    auto bassLike = [](const TrackTimbreProfile& p) { return p.max_polyphony <= 1 && p.pitch_median <= 48; };
+    auto isDonor = [&](const TrackTimbreProfile& d) {
+        return validTuple(d) && onlyTuple(d) && d.evidence.verification == VerificationStatus::SemanticCorroborated &&
+               d.evidence.catalog_family == TimbreFamily::Unknown && d.confidence >= 72 && !d.evidence.signal_conflict &&
+               !d.evidence.is_fx_only_track && d.inferred.family != TimbreFamily::Unknown &&
+               d.korg_ch != kDrumCh && d.korg_ch != kPercCh;
+    };
+    // Donors are snapshotted first so propagation never chains (a propagated profile is never a donor).
+    const std::vector<TrackTimbreProfile> snapshot = profiles;
+    for (auto& r : profiles) {
+        const auto ne = has_explicit_name.find(r.src_ch);
+        if (ne == has_explicit_name.end() || ne->second) continue;                       // explicit label: never override
+        if (r.confidence >= 40 || r.evidence.signal_conflict || r.evidence.is_fx_only_track) continue;
+        if (r.rationale.find("unverified") == std::string::npos) continue;
+        if (!validTuple(r) || !onlyTuple(r) || r.note_count == 0) continue;
+        if (r.korg_ch == kDrumCh || r.korg_ch == kPercCh) continue;
+        if (r.pitch_median > 100 && r.max_polyphony <= 1 && r.mean_duration_beats < 0.5) continue;  // key-switch/FX register
+        std::vector<const TrackTimbreProfile*> donors;
+        for (const auto& d : snapshot) {
+            if (d.src_ch == r.src_ch) continue;
+            if (d.yamaha_msb == r.yamaha_msb && d.yamaha_lsb == r.yamaha_lsb && d.yamaha_pc == r.yamaha_pc && isDonor(d))
+                donors.push_back(&d);
+        }
+        if (donors.empty()) continue;
+        TupleIdentityDiag diag;
+        diag.tuple = {r.yamaha_msb, r.yamaha_lsb, r.yamaha_pc};
+        diag.recipient_src_ch = r.src_ch;
+        for (const auto* d : donors) diag.donor_src_chs.push_back(d->src_ch);
+        bool conflict = false;
+        for (const auto* d : donors) if (d->inferred.family != donors.front()->inferred.family) conflict = true;
+        if (conflict) { diag.code = "tuple_label_conflict"; diags.push_back(std::move(diag)); continue; }
+        const TrackTimbreProfile* bestp = donors.front();   // highest confidence, then lowest src_ch: order independent
+        for (const auto* d : donors)
+            if (d->confidence > bestp->confidence || (d->confidence == bestp->confidence && d->src_ch < bestp->src_ch)) bestp = d;
+        const TrackTimbreProfile& best = *bestp;
+        if (bassLike(r) != bassLike(best)) continue;
+        r.inferred = best.inferred;
+        r.evidence.verification = VerificationStatus::SemanticCorroborated;
+        r.evidence.signal_family = best.evidence.signal_family;
+        r.evidence.propagated_from_src = best.src_ch;
+        r.confidence = static_cast<uint8_t>(std::min<int>(78, int{best.confidence} - 6));
+        r.rationale = "same-tuple-propagated:src" + std::to_string(best.src_ch);
+        diag.code = "same_tuple_propagated";
+        diags.push_back(std::move(diag));
+    }
+    return diags;
+}
+
 // Profiles every exported/present source channel across a full UASF StyleDefinition,
 // aggregating note spans across sections and preserving per-section voice changes
 // inside TrackTimbreProfile::element_yamaha_voices.
@@ -1162,6 +1237,7 @@ inline std::vector<TrackTimbreProfile> profileStyleTracks(
         uint64_t total_bars = 0;
         uint32_t ppqn = 480;
         uint64_t bar_ticks = 1920;
+        bool has_explicit_name = false;
     };
 
     const uint32_t tempo_mpqn = style.tempo_bpm
@@ -1190,8 +1266,10 @@ inline std::vector<TrackTimbreProfile> profileStyleTracks(
                                               : src_ch);
             const uint8_t kch = korgChannelFor(routed);
 
+            const auto spans = extractNoteSpansFromEvents(tr.events, static_cast<uint32_t>(sec_end64));
             auto [it, fresh] = by_src.try_emplace(src_ch);
             Accum& acc = it->second;
+            if (!isGenericYamahaTrackName(tr.name)) acc.has_explicit_name = true;
             if (fresh) {
                 acc.src_ch = src_ch;
                 acc.korg_ch = kch;
@@ -1199,7 +1277,10 @@ inline std::vector<TrackTimbreProfile> profileStyleTracks(
                 acc.role = tr.role;
                 acc.ppqn = ppqn;
                 acc.bar_ticks = bar_ticks64;
-            } else if (acc.name.empty() && !tr.name.empty()) {
+            } else if ((acc.name.empty() && !tr.name.empty()) ||
+                       // P7.1-M3: a synthesized generic latch ("Channel 5") never locks out an explicit CASM name
+                       // ("Str") carried by a note-bearing section of the same channel.
+                       (!spans.empty() && isGenericYamahaTrackName(acc.name) && !isGenericYamahaTrackName(tr.name))) {
                 acc.name = tr.name;
             }
 
@@ -1226,7 +1307,6 @@ inline std::vector<TrackTimbreProfile> profileStyleTracks(
                 }
             }
 
-            const auto spans = extractNoteSpansFromEvents(tr.events, static_cast<uint32_t>(sec_end64));
             const uint64_t offset64 = (acc.bar_ticks > 0 && acc.total_bars > UINT64_MAX / acc.bar_ticks)
                                           ? UINT64_MAX
                                           : (acc.total_bars * acc.bar_ticks);
@@ -1250,8 +1330,10 @@ inline std::vector<TrackTimbreProfile> profileStyleTracks(
     }
 
     std::vector<TrackTimbreProfile> result;
+    std::map<uint8_t, bool> explicit_name;
     result.reserve(by_src.size());
     for (const auto& [src_ch, acc] : by_src) {
+        explicit_name[src_ch] = acc.has_explicit_name;
         // Choose most frequent voice across sections (Main1..4 preferred on tie via section order).
         int best_msb = acc.dominant_msb;
         int best_lsb = acc.dominant_lsb;
@@ -1275,6 +1357,7 @@ inline std::vector<TrackTimbreProfile> profileStyleTracks(
             acc.element_voices,
             src_ch, acc.korg_ch, topt));
     }
+    propagateSameTupleIdentity(result, explicit_name);
     return result;
 }
 

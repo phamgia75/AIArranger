@@ -369,6 +369,14 @@ inline uint32_t auditRegisterSafetyAcross12Roots(const std::vector<NoteSpan>& no
     return norm_detail::countRegisterViolations(notes, 0, wrap_around, key_range_low, key_range_high);
 }
 
+// Phase 7.1: the legacy defaults keep the old destructive behaviour (callers/tests rely on it); Mode A passes
+// snap_quality=false / clamp_register=false so only a uniform, verified root shift remains.
+struct NormalizeOptions {
+    bool snap_quality       = true;   // pitch-class quality snapping (step 4)
+    bool clamp_register     = true;   // octave clamp + LIL mud lift (steps 5-7)
+    bool exempt_all_rewrite = false;  // authored Intro/Ending: no root shift, no snap, no clamp
+};
+
 // Normalizes a chord-driven track from its Yamaha Ctb2[18..19] source chord into
 // Pa5X's target CV recording chord (default: C Major for cv1, C Minor for cv2).
 // Skips Bypass (NTR=1 & NTT=0) and Drum/Perc tracks untouched.
@@ -382,7 +390,8 @@ inline NormalizeResult normalizeTrackToPa5xReference(
     uasf::TrackRole role,
     const CasmTrackView& casm,
     arranger::ChordType target_cv_chord = arranger::ChordType::Major,
-    bool exempt_melodic_clamping = false) noexcept {
+    bool exempt_melodic_clamping = false,
+    NormalizeOptions nopt = {}) noexcept {
     NormalizeResult res{};
     res.notes.reserve(notes.size());
     for (const auto& s : notes) {
@@ -416,7 +425,7 @@ inline NormalizeResult normalizeTrackToPa5xReference(
             : decodeYamahaSourceChord(0, 0x00);
 
     // 3. Root Normalization: minimal signed shift into C (0).
-    if (src.root >= 1 && src.root <= 11) {
+    if (!nopt.exempt_all_rewrite && src.root >= 1 && src.root <= 11) {
         const int delta = (src.root <= 6) ? -static_cast<int>(src.root)
                                           : static_cast<int>(12 - src.root);
         res.normalized_from_non_c = true;
@@ -442,7 +451,7 @@ inline NormalizeResult normalizeTrackToPa5xReference(
             : (korg_ch == kBassCh || role == uasf::TrackRole::Bass ||
                role == uasf::TrackRole::Chord || role == uasf::TrackRole::Pad);
 
-    if (!src.is_cancel) {
+    if (!src.is_cancel && nopt.snap_quality && !nopt.exempt_all_rewrite) {
         for (size_t i = 0; i < res.notes.size(); ++i) {
             auto& n = res.notes[i];
             const int pc = static_cast<int>(n.pitch % 12);
@@ -618,7 +627,7 @@ inline NormalizeResult normalizeTrackToPa5xReference(
     }
     adv.octave_shift_applied = 0;
 
-    if (!res.notes.empty() && !exempt_melodic_clamping) {
+    if (!res.notes.empty() && !exempt_melodic_clamping && nopt.clamp_register && !nopt.exempt_all_rewrite) {
         // Check if initial (oct_shift = 0, initialWrap) is already 100% 12-root register-safe.
         uint32_t bestViol = norm_detail::countRegisterViolations(res.notes, 0, adv.wrap_around, targetLo, targetHi);
         int bestOctShift = 0;

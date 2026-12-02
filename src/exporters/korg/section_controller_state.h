@@ -25,13 +25,28 @@
 #include <cstdint>
 #include <map>
 #include <set>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
 
 namespace ai_arranger::exporters::korg::quality {
 
+// P7.1-M4: per (element marker, target channel) source-owner levels. Lets the entry pass initialise a note-bearing
+// element from the ACTIVE source owner's own CC7/CC11 instead of the style-wide mode of every owner that ever shared
+// the target channel. -1 = the owner never sets the controller (CC11 then defaults to 127 per MIDI; CC7 to the
+// existing default). `conflict` = several simultaneously active owners disagree (first owner is used, diagnosed).
+struct OwnerLevel {
+    int cc7 = -1;
+    int cc11 = -1;
+    bool conflict = false;
+};
+using ControllerOwnerHints = std::map<std::pair<std::string, int>, OwnerLevel>;
+
 struct SectionControllerStats {
+    uint32_t owner_levels_applied = 0;          // synthesized CC7/CC11 taken from the source owner (not style-wide mode)
+    uint32_t owner_conflicts = 0;               // elements/channels with incompatible simultaneous owner levels
+    uint32_t same_tick_note_order_adapted = 0;  // groups where a controller was moved before a same-tick NoteOn
     uint32_t same_tick_events_removed = 0;      // total removed (source + synthesized)
     uint32_t removed_source_events = 0;         // removed events that carried source provenance
     uint32_t removed_synthesized_events = 0;
@@ -70,7 +85,7 @@ inline bool isControllerLike(const Event& e) noexcept {
 
 }  // namespace section_ctl_detail
 
-inline SectionControllerStats normalizeSectionControllerState(Style& style) {
+inline SectionControllerStats normalizeSectionControllerState(Style& style, const ControllerOwnerHints* owners = nullptr) {
     using namespace section_ctl_detail;
     SectionControllerStats st;
     constexpr int kDefault7 = 100, kDefault10 = 64, kDefault11 = 127;
@@ -139,6 +154,7 @@ inline SectionControllerStats normalizeSectionControllerState(Style& style) {
             }
             if (!bad.empty()) {
                 st.order_fixed_groups += static_cast<uint32_t>(bad.size());
+                st.same_tick_note_order_adapted += static_cast<uint32_t>(bad.size());
                 // Reorder only inside each bad (tick,channel) group, reusing that group's own slots.
                 std::map<std::pair<uint32_t, int>, std::vector<size_t>> slots;
                 for (size_t i = 0; i < el.events.size(); ++i) {
@@ -181,7 +197,17 @@ inline SectionControllerStats normalizeSectionControllerState(Style& style) {
         for (int ch = 8; ch < 16; ++ch) {
             const uint8_t sb = static_cast<uint8_t>(0xB0u | ch);
             if (hasNote[ch]) {
-                const int h7 = homeValue(ch, 7, kDefault7), h10 = homeValue(ch, 10, kDefault10), h11 = homeValue(ch, 11, kDefault11);
+                int h7 = homeValue(ch, 7, kDefault7);
+                const int h10 = homeValue(ch, 10, kDefault10);
+                int h11 = homeValue(ch, 11, kDefault11);
+                if (owners) {
+                    if (const auto oit = owners->find({el.marker, ch}); oit != owners->end()) {
+                        h7 = oit->second.cc7 >= 0 ? oit->second.cc7 : kDefault7;
+                        h11 = oit->second.cc11 >= 0 ? oit->second.cc11 : kDefault11;
+                        if (oit->second.conflict) ++st.owner_conflicts;
+                        if (!tick0Cc[ch].count(7) || !tick0Cc[ch].count(11)) ++st.owner_levels_applied;
+                    }
+                }
                 // random access (Pa5X jumps straight into any element) must never depend on the previous element in file
                 // order: every note-bearing track gets explicit audible tick-0 CC7/CC11 unless the source already has them
                 if (!tick0Cc[ch].count(7)) { tick0Adds.push_back(synth(sb, 7, static_cast<uint8_t>(h7), 0)); ++st.tick0_cc7_added; }

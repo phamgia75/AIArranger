@@ -2505,30 +2505,85 @@ int main() {
                 waitIdle(10000);
                 pump(50);
                 const auto snap = st.converterSnapshot();
-                TEST("P6-M4 studio: async Style Converter dispatches << 500 ms and produces validated bundle + P5 reports",
+                TEST("P7.1 studio: converter is a 5-step page; Advanced and Diagnostics start collapsed/OFF",
+                     !st.converterAdvancedVisible() && !st.converterDiagnosticEnabled());
+                const auto countEntries = [](const fs::path& d) { size_t n = 0; for (auto& e : fs::directory_iterator(d)) { (void)e; ++n; } return n; };
+                TEST("P7.1 studio: Standard Export publishes exactly ONE <OriginalStem>.mid (directory count == 1), no sidecars",
                      convStarted && convDispatchMs < 50 && snap.finished && snap.ok &&
-                     fs::is_regular_file(convOut / "converted.mid") &&
-                     fs::is_regular_file(convOut / "manifest.json") &&
-                     fs::is_regular_file(convOut / "fidelity_ledger.json") &&
-                     fs::is_regular_file(convOut / "p5_intelligence" / "quality_intelligence.json") &&
-                     st.converterReportText().contains("L2 OFFLINE PASS") &&
-                     st.converterReportText().contains("HOLD"));
-                // Phase 7 P7-M2: verify Mode 0 Reference in macOS GUI converter selector
+                     fs::is_regular_file(convOut / "SYNTH_WALTZ_68.mid") && countEntries(convOut) == 1 &&
+                     !fs::exists(convOut / "converted.mid") && !fs::exists(convOut / "manifest.json") &&
+                     !fs::exists(convOut / "fidelity_ledger.json") &&
+                     !snap.diagnostic_requested &&
+                     st.converterResultText().contains("SYNTH_WALTZ_68.mid") &&
+                     st.converterReportText().contains("RESULT:"));
+                // Overwrite is confirmed by the user, never silent: the hook answers "no" first, then "yes".
+                int asked = 0; bool answer = false;
+                st.confirmOverwrite = [&](const juce::String&, std::function<void(bool)> cb) { ++asked; cb(answer); };
+                const auto stamp0 = fs::last_write_time(convOut / "SYNTH_WALTZ_68.mid");
+                const bool declined = st.startStyleConversion(false);
+                waitIdle(2000);
+                TEST("P7.1 studio: existing <stem>.mid -> asks first; declining starts nothing and keeps the file",
+                     !declined && asked == 1 && fs::last_write_time(convOut / "SYNTH_WALTZ_68.mid") == stamp0 && countEntries(convOut) == 1);
+                answer = true;
+                st.startStyleConversion(false);   // returns false: the confirmed run is started from the answer callback
+                waitIdle(10000);
+                pump(50);
+                TEST("P7.1 studio: confirmed overwrite replaces it atomically, still one file",
+                     asked == 2 && st.converterSnapshot().finished && st.converterSnapshot().ok && countEntries(convOut) == 1 &&
+                     fs::last_write_time(convOut / "SYNTH_WALTZ_68.mid") != stamp0);
+                // Mode 0 reference + opt-in diagnostics into an isolated folder
                 const fs::path convOutRef = root / "p7_gui_conv_ref_out";
+                const fs::path convDiag = root / "p7_gui_conv_ref_diag";
                 st.setConverterOutputDir(juce::File(convOutRef.string()));
                 st.setConverterMode(intelligence::ArrangementMode::Mode0_Reference);
+                st.setConverterDiagnostic(true, juce::File(convDiag.string()));
                 const bool refStarted = st.startStyleConversion(false);
                 waitIdle(10000);
                 pump(50);
                 const auto refSnap = st.converterSnapshot();
-                TEST("P7-M2 studio: MODE_0_REFERENCE produces validated bundle + fidelity_ledger.json",
-                     refStarted && refSnap.finished && refSnap.ok &&
-                     fs::is_regular_file(convOutRef / "converted.mid") &&
-                     fs::is_regular_file(convOutRef / "fidelity_ledger.json") &&
+                TEST("P7.1 studio: MODE_0_REFERENCE + Diagnostics ON -> one .mid in the output, evidence only in the diagnostic folder",
+                     refStarted && refSnap.finished && refSnap.ok && refSnap.diagnostic_ok &&
+                     fs::is_regular_file(convOutRef / "SYNTH_WALTZ_68.mid") && countEntries(convOutRef) == 1 &&
+                     fs::is_regular_file(convDiag / "fidelity_ledger.json") &&
                      refSnap.effective_mode_label.find("Reference") != std::string::npos);
+                st.setConverterDiagnostic(false);
                 st.showDomain(D::StyleStudio, 0);
                 TEST("P6-M4 studio: switching back to Style Editor hides Style Converter page cleanly",
                      !convPg->isVisible() && st.currentPage() != nullptr && st.currentPage()->isVisible());
+                {   // P7.1: the Live host loads the converted Korg Style .mid as well as .sty; a non-style file keeps the old style
+                    auto live = std::make_unique<app::LiveHostComponent>();
+                    const bool midOk = live->loadStyleFile(juce::File((convOut / "SYNTH_WALTZ_68.mid").string()));
+                    const auto okLabel = live->styleLabelText();
+                    const fs::path junk = root / "junk.mid";
+                    { std::ofstream(junk, std::ios::binary) << "not a midi file"; }
+                    const bool junkOk = live->loadStyleFile(juce::File(junk.string()));
+                    TEST("P7.1 live host: a converted <stem>.mid loads as a Style; garbage is refused and says why",
+                         midOk && okLabel.contains("SYNTH_WALTZ_68") && !junkOk && live->styleLabelText().startsWith("Load failed"));
+                    // async: parse on a worker, publish on the message thread; garbage reports why; destroying with a load
+                    // in flight joins cleanly and drops the stale result (no use-after-free)
+                    live->loadStyleFileAsync(juce::File((convOut / "SYNTH_WALTZ_68.mid").string()));
+                    for (int i = 0; i < 100 && live->loadPending(); ++i) pump(50);
+                    const bool asyncOk = !live->loadPending() && live->styleLabelText().contains("SYNTH_WALTZ_68");
+                    live->loadStyleFileAsync(juce::File(junk.string()));
+                    for (int i = 0; i < 100 && live->loadPending(); ++i) pump(50);
+                    const bool asyncBad = live->styleLabelText().startsWith("Load failed");
+                    live->loadStyleFileAsync(juce::File((convOut / "SYNTH_WALTZ_68.mid").string()));
+                    const bool syncBad = !live->loadStyleFile(juce::File(junk.string()));
+                    pump(200);
+                    TEST("P7.1 live host: synchronous load supersedes pending asynchronous load",
+                         syncBad && !live->loadPending() && live->styleLabelText().startsWith("Load failed"));
+                    for (int i = 0; i < 10; ++i) {
+                        live->loadStyleFileAsync(juce::File(junk.string()));
+                        for (int j = 0; j < 100 && live->loadPending(); ++j) pump(10);
+                    }
+                    pump(100);
+                    TEST("P7.1 live host: completed loader threads are reaped", live->loaderThreadCount() == 0);
+                    live->loadStyleFileAsync(juce::File((convOut / "SYNTH_WALTZ_68.mid").string()));
+                    live.reset();
+                    pump(200);
+                    TEST("P7.1 live host: async Load Style publishes on the message thread; destruction mid-load is safe",
+                         asyncOk && asyncBad);
+                }
             }
 
             // Codex C2: opening another Style while edits are unwritten asks Save / Discard / Cancel; Cancel keeps it all

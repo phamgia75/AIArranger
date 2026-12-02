@@ -17,6 +17,23 @@ using namespace ai_arranger;
 using namespace ai_arranger::jobs;
 namespace rp = ai_arranger::jobs::report;
 
+// P7.1-M6: ThreadSanitizer detection (GCC: __SANITIZE_THREAD__, Clang: __has_feature).
+#if defined(__SANITIZE_THREAD__)
+#  define AIA_TSAN 1
+#elif defined(__has_feature)
+#  if __has_feature(thread_sanitizer)
+#    define AIA_TSAN 1
+#  endif
+#endif
+#ifndef AIA_TSAN
+#  define AIA_TSAN 0
+#endif
+// TSan keeps shadow memory and vector clocks for every touched word: measured +951 MiB for this parse on macOS arm64
+// (3.06x the +311 MiB of a Release build) with 0 data races and 0 leaks. 1200 MiB is TSan-only and still far below the
+// ~2 GiB a parser that expands rows would use; Release, Debug and ASan keep the strict 400 MiB ceiling.
+constexpr long kMaxGrowMiB = AIA_TSAN ? 1200 : 400;
+static_assert(AIA_TSAN || kMaxGrowMiB == 400, "non-TSan builds must keep the strict 400 MiB ceiling");
+
 static int failures = 0, passes = 0;
 #define TEST(name, expr) do { \
     if (!(expr)) { std::fprintf(stderr, "  FAIL: %s\n", name); failures++; } \
@@ -72,7 +89,9 @@ int main() {
         std::printf("  info: r2#1 scalar-steps plan: %s after %lld ms, peak memory +%ld MiB\n", *done == 2 ? "refused" : *done == 1 ? "accepted" : "still running",
                     (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count(), grew);
         TEST("r2#1: a 4 MB plan of 1,999,997 scalar steps is refused within 10 s", *done == 2);
-        TEST("r2#1: ... using less than 400 MiB more memory (the parse itself; no rows built)", *done != 0 && grew < 400);
+        TEST(AIA_TSAN ? "r2#1: ... using less than 1200 MiB more memory (TSan build: shadow memory; the parse itself; no rows built)"
+                      : "r2#1: ... using less than 400 MiB more memory (the parse itself; no rows built)",
+             *done != 0 && grew < kMaxGrowMiB);
         hung = !*done;
     }
 

@@ -32,10 +32,16 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
+#include <cerrno>
+#ifdef __APPLE__
+#include <stdio.h>   // renamex_np, RENAME_EXCL
+#endif
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <functional>
 #include <iomanip>
 #include <mutex>
@@ -79,6 +85,66 @@ inline bool writeBytesFile(const std::filesystem::path& p, const std::vector<uin
     }
     f.close();
     return static_cast<bool>(f);
+}
+
+// Phase 7.1 Standard Export: `<destDir>/<source filename minus ONLY its last extension>.mid`.
+// Native path arithmetic keeps internal dots, spaces, Unicode and digits verbatim.
+inline std::filesystem::path deriveOutputMidPath(const std::filesystem::path& source,
+                                                 const std::filesystem::path& destDir) {
+    std::filesystem::path name = source.filename().stem();
+    name += ".mid";
+    return destDir / name;
+}
+
+inline bool samePath(const std::filesystem::path& a, const std::filesystem::path& b) {
+    std::error_code ec;
+    if (std::filesystem::exists(a, ec) && std::filesystem::exists(b, ec)) {
+        std::error_code eq;
+        if (std::filesystem::equivalent(a, b, eq) && !eq) return true;
+    }
+    std::error_code e1, e2;
+    const auto ca = std::filesystem::weakly_canonical(a, e1);
+    const auto cb = std::filesystem::weakly_canonical(b, e2);
+    return !e1 && !e2 && ca.lexically_normal() == cb.lexically_normal();
+}
+
+// Same-directory staging + atomic publication. With allow_overwrite=false the final step is a no-clobber
+// hard link, so a file created by someone else after our pre-check is never replaced.
+inline bool publishFileAtomic(const std::filesystem::path& dest, const std::vector<uint8_t>& bytes,
+                              bool allowOverwrite, std::string& err) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path tmp = dest.parent_path() / ("." + dest.filename().string() + ".tmp" +
+                                         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) { err = "Cannot create staging file next to the destination"; return false; }
+        if (!bytes.empty()) f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        f.flush();
+        if (!f) { fs::remove(tmp, ec); err = "Failed while writing the output file"; return false; }
+    }
+    if (allowOverwrite) {
+        fs::rename(tmp, dest, ec);   // atomic replace on POSIX
+        if (ec) { std::error_code rc; fs::remove(tmp, rc); err = "Cannot publish output file: " + ec.message(); return false; }
+        return true;
+    }
+    std::error_code rc;
+#ifdef __APPLE__
+    // Atomic no-replace rename (also on FAT/exFAT sticks that lack hard links). EEXIST: someone created dest first.
+    if (::renamex_np(tmp.c_str(), dest.c_str(), RENAME_EXCL) == 0) return true;
+    if (errno == EEXIST) { fs::remove(tmp, rc); err = "Refused to overwrite existing " + dest.filename().string(); return false; }
+#endif
+    fs::create_hard_link(tmp, dest, ec);   // fails with EEXIST if dest exists: never clobbers
+    if (ec && ec != std::errc::file_exists) {
+        // No atomic no-replace primitive on this volume (e.g. FAT/exFAT): fail closed, never fall back to rename().
+        fs::remove(tmp, rc);
+        err = "Cannot publish without overwriting: atomic no-replace is unavailable on this volume (" + ec.message() +
+              "); choose another folder or confirm overwrite";
+        return false;
+    }
+    fs::remove(tmp, rc);
+    if (ec) { err = "Refused to overwrite existing " + dest.filename().string() + " (" + ec.message() + ")"; return false; }
+    return true;
 }
 
 inline std::string fmtSigned2(double v) {
@@ -304,7 +370,22 @@ struct StyleConvertRequest {
     std::set<uint8_t>             locked_channels;
     uint16_t                      ppqn = 384;
     exporters::korg::BreakPolicy  break_policy = exporters::korg::BreakPolicy::Yamaha1BarCap;
+    // Phase 7.1: Standard Export writes exactly `<OriginalStem>.mid` into output_dir. Engineering artifacts are
+    // written ONLY when diagnostic_export is true, and only into diagnostic_dir (never into output_dir).
+    bool                          diagnostic_export = false;
+    std::filesystem::path         diagnostic_dir;
 };
+
+enum class ExportStatus : uint8_t { None = 0, Success, ReviewRequired, Rejected };
+inline const char* exportStatusLabel(ExportStatus s) noexcept {
+    switch (s) {
+        case ExportStatus::Success: return "SUCCESS";
+        case ExportStatus::ReviewRequired: return "REVIEW_REQUIRED";
+        case ExportStatus::Rejected: return "REJECTED";
+        case ExportStatus::None: break;
+    }
+    return "NONE";
+}
 
 struct StyleConvertSnapshot {
     bool        running = false;
@@ -336,6 +417,14 @@ struct StyleConvertSnapshot {
     std::string mode_comparison_text;
     std::string style_edit_sheet_text;
     std::string batch_summary_text;
+
+    // Phase 7.1 unified result
+    ExportStatus             status = ExportStatus::None;
+    std::vector<std::string> warnings;           // concise human warnings (also shown in-app)
+    bool                     diagnostic_requested = false;
+    bool                     diagnostic_ok = false;
+    std::string              diagnostic_error;
+    std::filesystem::path    diagnostic_dir;
 
     // Output paths
     std::filesystem::path output_dir;
@@ -411,16 +500,19 @@ public:
                 preErr = "Refused: output folder must not equal or be inside the source folder (source protection).";
             } else if (!req.batch_mode && conv_detail::pathEqualsOrInside(req.output_dir, req.source_path)) {
                 preErr = "Refused: output path must not overwrite the source file.";
-            } else if (!req.allow_overwrite && std::filesystem::exists(req.output_dir, ec)) {
-                if (req.batch_mode &&
-                    (std::filesystem::exists(req.output_dir / "batch_summary.json", ec) ||
-                     std::filesystem::exists(req.output_dir / "batch_manifest.json", ec) ||
-                     std::filesystem::exists(req.output_dir / "BATCH_SUMMARY.md", ec))) {
-                    preErr = "Refused to overwrite existing batch output folder; choose a new folder or enable overwrite.";
-                } else if (!req.batch_mode &&
-                           (std::filesystem::exists(req.output_dir / "converted.mid", ec) ||
-                            std::filesystem::exists(req.output_dir / "manifest.json", ec))) {
-                    preErr = "Refused to overwrite existing converted output; choose a new folder or enable overwrite.";
+            } else if (req.diagnostic_export &&
+                       (req.diagnostic_dir.empty() ||
+                        conv_detail::pathEqualsOrInside(req.diagnostic_dir, req.output_dir) ||
+                        conv_detail::pathEqualsOrInside(req.output_dir, req.diagnostic_dir) ||
+                        conv_detail::pathEqualsOrInside(req.diagnostic_dir, req.source_path))) {
+                preErr = "Diagnostic export needs its own folder, separate from the output folder and the source.";
+            } else if (!req.batch_mode) {
+                const auto mid = conv_detail::deriveOutputMidPath(req.source_path, req.output_dir);
+                if (conv_detail::samePath(mid, req.source_path)) {
+                    preErr = "Refused: output file would overwrite the source file.";
+                } else if (!req.allow_overwrite && std::filesystem::exists(mid, ec)) {
+                    preErr = "OVERWRITE_CONFIRMATION_REQUIRED: " + mid.filename().string() +
+                             " already exists in the output folder; confirm overwrite or choose another folder.";
                 }
             }
         }
@@ -477,6 +569,10 @@ private:
         std::filesystem::path mid_path;
         std::string effective_mode_label;
         std::string gate_decision_label;
+        ExportStatus status = ExportStatus::None;
+        std::vector<std::string> warnings;
+        bool diagnostic_ok = true;
+        std::string diagnostic_error;
     };
 
     void joinWorker() {
@@ -494,7 +590,8 @@ private:
     }
 
     SingleExecResult executeOne(const std::filesystem::path& inputPath,
-                                const std::filesystem::path& bundleDir,
+                                const std::filesystem::path& destDir,
+                                const std::filesystem::path& diagDir,
                                 const StyleConvertRequest& req,
                                 bool updateDetailedStage,
                                 const ProgressCallback& cb) {
@@ -557,7 +654,7 @@ private:
         const bool isReferenceMode = (req.mode == intelligence::ArrangementMode::Mode0_Reference);
         setStage(isReferenceMode ? "Converting (Mode 0 Reference — strict faithful)..."
                                  : "Converting Stages 1-6b (Mode A Faithful)...", 0.38);
-        MapOptions mapOpt = isReferenceMode ? MapOptions::reference() : MapOptions{};
+        MapOptions mapOpt = isReferenceMode ? MapOptions::reference() : MapOptions::faithful();
         mapOpt.ppqn = req.ppqn;
         mapOpt.break_policy = req.break_policy;
         mapOpt.route = routeFromCasm(parsed);
@@ -642,30 +739,18 @@ private:
             return out;
         }
 
-        // Guard overwrite before creating/writing bundle files
+        const bool diag = req.diagnostic_export && !diagDir.empty();
+        std::string diagErr;
         std::error_code ec;
-        if (!req.allow_overwrite && std::filesystem::exists(bundleDir / "converted.mid", ec)) {
-            out.error = "Refused to overwrite existing converted.mid in " + bundleDir.string();
-            out.manifest.ok = false;
-            out.manifest.error = out.error;
-            return out;
+        std::filesystem::path p5Dir = diagDir / "p5_intelligence";
+        if (diag) {
+            std::filesystem::create_directories(p5Dir, ec);
+            if (ec) diagErr = "Cannot create diagnostic folder: " + ec.message();
         }
-        std::filesystem::create_directories(bundleDir, ec);
-        if (ec) {
-            out.error = "Cannot create output directory: " + ec.message();
-            out.manifest.ok = false;
-            out.manifest.error = out.error;
-            return out;
-        }
-
-        const std::filesystem::path p5Dir = bundleDir / "p5_intelligence";
-        std::filesystem::create_directories(p5Dir, ec);
-        if (ec) {
-            out.error = "Cannot create p5_intelligence directory: " + ec.message();
-            out.manifest.ok = false;
-            out.manifest.error = out.error;
-            return out;
-        }
+        auto dtext = [&](const std::filesystem::path& p, const std::string& t) {
+            if (!diag || !diagErr.empty()) return;
+            if (!conv_detail::writeTextFile(p, t)) diagErr = "Failed to write diagnostic file: " + p.filename().string();
+        };
 
         std::vector<ArtifactEntry> artifacts;
         auto addMemArt = [&](const std::string& role, const std::string& rel, const std::vector<uint8_t>& b) {
@@ -674,27 +759,13 @@ private:
         auto addTextArt = [&](const std::string& role, const std::string& rel, const std::string& t) {
             artifacts.push_back({role, rel, static_cast<uint64_t>(t.size()), manifest_detail::sha256Hex(t)});
         };
-
-        out.mid_path = bundleDir / "converted.mid";
-        if (!conv_detail::writeBytesFile(out.mid_path, written.bytes)) {
-            out.error = "Failed to write converted.mid";
-            return out;
-        }
         addMemArt("smf", "converted.mid", written.bytes);
-
-        auto failWrite = [&](const std::filesystem::path& p) -> SingleExecResult {
-            out.ok = false;
-            out.error = "Failed to write output file: " + p.string();
-            out.manifest.ok = false;
-            out.manifest.error = out.error;
-            return out;
-        };
 
         uasf::UasfSerializer uasfSer;
         const auto serRes = uasfSer.serialize(canon.style);
         if (serRes.success) {
-            const auto uasfPath = bundleDir / "style.uasf";
-            if (!conv_detail::writeBytesFile(uasfPath, serRes.data)) return failWrite(uasfPath);
+            if (diag && diagErr.empty() && !conv_detail::writeBytesFile(diagDir / "style.uasf", serRes.data))
+                diagErr = "Failed to write diagnostic file: style.uasf";
             addMemArt("uasf", "style.uasf", serRes.data);
         }
 
@@ -730,21 +801,45 @@ private:
         bIn.style_name = baseName;
         const auto p7 = exporters::korg::quality::buildPhase7Bundle(bIn);
 
+        // Unified fail-closed status: a REJECTED candidate is never published as a validated .mid.
+        ExportStatus status = ExportStatus::Success;
+        if (p7.smf.verdict == "FAIL" || p7.gate.verdict == "REJECT") {
+            status = ExportStatus::Rejected;
+            out.error = std::string("Rejected (never published): validator ") + p7.smf.verdict + ", gate " + p7.gate.verdict;
+            for (const auto& rr : p7.gate.reject_reasons) out.error += "; " + rr;
+        } else if (p7.smf.verdict != "PASS" || p7.gate.verdict != "ACCEPT") {
+            status = ExportStatus::ReviewRequired;
+        }
+        for (const auto& d : p7.gate.dimensions)
+            if (d.verdict != "PASS") out.warnings.push_back(d.verdict + ": " + d.id + " - " + d.detail);
+        for (const auto& c : p7.smf.checks)
+            if (c.applicable && c.status != "PASS")
+                out.warnings.push_back(c.status + ": " + c.id + " " + c.name);
+        {
+            size_t unresolved = 0;
+            for (const auto& t : mapped.report.tracks)
+                if (t.korg_ch != 0xFF && (t.match_status == "UNRESOLVED_LOW_CONFIDENCE" || t.target == "UNRESOLVED")) ++unresolved;
+            if (unresolved) out.warnings.push_back(std::to_string(unresolved) + " track(s) need a sound chosen by hand on the instrument");
+            if (!mapped.report.allocation_compromises.empty())
+                out.warnings.push_back(std::to_string(mapped.report.allocation_compromises.size()) +
+                                       " part(s) could not fit the 8 Korg style tracks");
+        }
+        out.status = status;
+
         const std::string soundmapText = mapped.report.soundmap_dump.empty()
                                              ? soundMapTemplate(mapped.report, baseName)
                                              : mapped.report.soundmap_dump;
         const std::string soundmapOut = soundmapText + p7.soundmap_addendum;
-        if (!conv_detail::writeTextFile(bundleDir / "soundmap.txt", soundmapOut)) return failWrite(bundleDir / "soundmap.txt");
+        dtext(diagDir / "soundmap.txt", soundmapOut);
         addTextArt("soundmap", "soundmap.txt", soundmapOut);
 
-        const std::string editSheetFinal = mapped.report.style_edit_sheet_md + p7.edit_sheet_addendum;
-        if (!conv_detail::writeTextFile(bundleDir / "style_edit_sheet.md", editSheetFinal)) {
-            return failWrite(bundleDir / "style_edit_sheet.md");
-        }
+        const std::string editSheetFinal = exporters::korg::quality::stampTierStatus(
+            mapped.report.style_edit_sheet_md + p7.edit_sheet_addendum, p7, true);
+        dtext(diagDir / "style_edit_sheet.md", editSheetFinal);
         addTextArt("style_edit_sheet", "style_edit_sheet.md", editSheetFinal);
-        if (!conv_detail::writeTextFile(bundleDir / "pa5x_smf_validation.json", p7.smf_json)) return failWrite(bundleDir / "pa5x_smf_validation.json");
+        dtext(diagDir / "pa5x_smf_validation.json", p7.smf_json);
         addTextArt("pa5x_smf_validation", "pa5x_smf_validation.json", p7.smf_json);
-        if (!conv_detail::writeTextFile(bundleDir / "acceptance_report.json", p7.gate_json)) return failWrite(bundleDir / "acceptance_report.json");
+        dtext(diagDir / "acceptance_report.json", p7.gate_json);
         addTextArt("independent_acceptance", "acceptance_report.json", p7.gate_json);
 
         std::string reportMd = "Input: " + baseName + "\nTarget: " + std::string(targetPlatformUiLabel(req.target)) + "\n";
@@ -755,22 +850,18 @@ private:
         reportMd += formatReport(mapped.report, *styleToWrite);
         reportMd += "\nValidator: PASS (" + std::to_string(reparsed.style.elements.size()) + " elements)\n";
         reportMd += "\n" + p7.gate_md + "\n" + p7.smf_md;
-        if (!conv_detail::writeTextFile(bundleDir / "report.md", reportMd)) return failWrite(bundleDir / "report.md");
+        dtext(diagDir / "report.md", reportMd);
         addTextArt("report", "report.md", reportMd);
 
         const auto prelim = buildConversionManifest(
             baseName, inputSize, inputSha, optRecord, mapped.report, *styleToWrite,
             parsed.warnings, parsed.xg_sysex.malformed_count, {});
         const std::string unresMd = formatUnresolvedSoundsMd(prelim);
-        if (!conv_detail::writeTextFile(bundleDir / "unresolved_sounds.md", unresMd)) {
-            return failWrite(bundleDir / "unresolved_sounds.md");
-        }
+        dtext(diagDir / "unresolved_sounds.md", unresMd);
         addTextArt("unresolved_sounds", "unresolved_sounds.md", unresMd);
 
         const std::string ledgerJson = exporters::korg::quality::formatFidelityLedgerJson(ledgerToWrite);
-        if (!conv_detail::writeTextFile(bundleDir / "fidelity_ledger.json", ledgerJson)) {
-            return failWrite(bundleDir / "fidelity_ledger.json");
-        }
+        dtext(diagDir / "fidelity_ledger.json", ledgerJson);
         addTextArt("fidelity_ledger", "fidelity_ledger.json", ledgerJson);
 
         // Phase 5 reports
@@ -781,13 +872,13 @@ private:
         const std::string roJson  = intelligence::formatReorchestrationAuditJson(reorch);
         const std::string qiJson  = intelligence::formatQualityIntelligenceJson(qiReport);
         const std::string qiMd    = intelligence::formatQualityIntelligenceMd(qiReport);
-        if (!conv_detail::writeTextFile(p5Dir / "semantic_analysis.json", semJson)) return failWrite(p5Dir / "semantic_analysis.json");
-        if (!conv_detail::writeTextFile(p5Dir / "semantic_analysis.md", semMd)) return failWrite(p5Dir / "semantic_analysis.md");
-        if (!conv_detail::writeTextFile(p5Dir / "context_sound_match.json", csmJson)) return failWrite(p5Dir / "context_sound_match.json");
-        if (!conv_detail::writeTextFile(p5Dir / "context_sound_match.md", csmMd)) return failWrite(p5Dir / "context_sound_match.md");
-        if (!conv_detail::writeTextFile(p5Dir / "reorchestration_audit.json", roJson)) return failWrite(p5Dir / "reorchestration_audit.json");
-        if (!conv_detail::writeTextFile(p5Dir / "quality_intelligence.json", qiJson)) return failWrite(p5Dir / "quality_intelligence.json");
-        if (!conv_detail::writeTextFile(p5Dir / "quality_intelligence.md", qiMd)) return failWrite(p5Dir / "quality_intelligence.md");
+        dtext(p5Dir / "semantic_analysis.json", semJson);
+        dtext(p5Dir / "semantic_analysis.md", semMd);
+        dtext(p5Dir / "context_sound_match.json", csmJson);
+        dtext(p5Dir / "context_sound_match.md", csmMd);
+        dtext(p5Dir / "reorchestration_audit.json", roJson);
+        dtext(p5Dir / "quality_intelligence.json", qiJson);
+        dtext(p5Dir / "quality_intelligence.md", qiMd);
         addTextArt("p5_semantic_json", "p5_intelligence/semantic_analysis.json", semJson);
         addTextArt("p5_semantic_md", "p5_intelligence/semantic_analysis.md", semMd);
         addTextArt("p5_context_sound_json", "p5_intelligence/context_sound_match.json", csmJson);
@@ -838,9 +929,7 @@ private:
             }
         }
         const std::string gateText = gateMd.str();
-        if (!conv_detail::writeTextFile(p5Dir / "candidate_gate_summary.md", gateText)) {
-            return failWrite(p5Dir / "candidate_gate_summary.md");
-        }
+        dtext(p5Dir / "candidate_gate_summary.md", gateText);
         addTextArt("p5_candidate_gate_md", "p5_intelligence/candidate_gate_summary.md", gateText);
 
         out.manifest = buildConversionManifest(
@@ -861,32 +950,58 @@ private:
         if (!targetNotice.empty()) {
             out.manifest.output_format = "TARGET_CAPABILITY_PLAN_ONLY — PA5X_SMF0_FORMAT_EXPORTED";
         }
-        if (!conv_detail::writeTextFile(bundleDir / "manifest.json", formatConversionManifestJson(out.manifest))) {
-            return failWrite(bundleDir / "manifest.json");
-        }
-        {   // authoritative KSV-020 on the sidecars as written (read back from disk)
-            auto slurp = [](const std::filesystem::path& f) {
-                std::ifstream in(f, std::ios::binary);
-                return std::string(std::istreambuf_iterator<char>(in), {});
-            };
+        dtext(diagDir / "manifest.json", formatConversionManifestJson(out.manifest));
+        {   // authoritative KSV-020 on the exact sidecar text (in memory; identical to what a diagnostic bundle writes)
             const std::string parity = exporters::korg::quality::validateWrittenSidecars(
-                written.bytes, slurp(bundleDir / "style_edit_sheet.md"), slurp(bundleDir / "manifest.json"));
+                written.bytes, editSheetFinal, formatConversionManifestJson(out.manifest));
             if (!parity.empty()) {
                 out.ok = false;
+                out.status = ExportStatus::Rejected;
                 out.error = parity;
                 out.manifest.ok = false;
                 out.manifest.error = parity;
+                out.diagnostic_ok = diagErr.empty();
+                out.diagnostic_error = diagErr;
                 return out;
             }
         }
+        out.diagnostic_ok = diagErr.empty();
+        out.diagnostic_error = diagErr;
+        if (diag && diagErr.empty() && status != ExportStatus::Rejected &&
+            !conv_detail::writeBytesFile(diagDir / "converted.mid", written.bytes)) {
+            out.diagnostic_ok = false;
+            out.diagnostic_error = "Failed to write diagnostic file: converted.mid";
+        }
 
+        // Build clean UI inspection views
         // Build clean UI inspection views
         out.effective_mode_label = effModeStr;
         out.gate_decision_label = gateStr;
         out.mode_comp_text = gateText + "\n" + qiMd;
         out.track_text = semMd + "\n---\n\n" + unresMd + "\n---\n\n" + csmMd;
-        out.edit_sheet_text = mapped.report.style_edit_sheet_md;
+        out.edit_sheet_text = editSheetFinal;
         out.summary_text = gateText + "\n---\n\n" + reportMd;
+        if (status == ExportStatus::Rejected) {
+            out.ok = false;
+            out.manifest.ok = false;
+            out.manifest.error = out.error;
+            return out;
+        }
+        // Standard Export: the ONE user-facing file, staged beside the destination and atomically published.
+        std::filesystem::create_directories(destDir, ec);
+        out.mid_path = conv_detail::deriveOutputMidPath(inputPath, destDir);
+        std::string pubErr;
+        if (ec || conv_detail::samePath(out.mid_path, inputPath) ||
+            !conv_detail::publishFileAtomic(out.mid_path, written.bytes, req.allow_overwrite, pubErr)) {
+            out.ok = false;
+            out.status = ExportStatus::Rejected;
+            out.error = ec ? "Cannot create output directory: " + ec.message()
+                           : (pubErr.empty() ? "Refused: output file would overwrite the source file." : pubErr);
+            out.mid_path.clear();
+            out.manifest.ok = false;
+            out.manifest.error = out.error;
+            return out;
+        }
         out.ok = true;
         return out;
     }
@@ -897,19 +1012,19 @@ private:
         const std::string targetNotice = nonPa5xExportNotice(req.target);
 
         if (!req.batch_mode) {
-            const auto res = executeOne(req.source_path, req.output_dir, req, true, cb);
+            const auto res = executeOne(req.source_path, req.output_dir, req.diagnostic_dir, req, true, cb);
             {
                 std::lock_guard<std::mutex> lk(mu_);
                 snap_.running = false;
                 snap_.finished = true;
                 snap_.cancelled = res.cancelled;
-                snap_.ok = res.ok;
+                snap_.ok = res.ok && (!req.diagnostic_export || res.diagnostic_ok);
                 snap_.current_index = 1u;
                 snap_.total_files = 1u;
                 snap_.progress_0_1 = res.ok ? 1.0 : snap_.progress_0_1;
                 snap_.stage_text = res.cancelled ? "Cancelled" : (res.ok ? "Complete (L2 OFFLINE PASS)" : "Failed");
                 snap_.current_file = req.source_path.filename().string();
-                snap_.error = res.error;
+                snap_.error = !res.error.empty() ? res.error : (res.ok ? res.diagnostic_error : std::string{});
                 snap_.effective_mode_label = res.effective_mode_label;
                 snap_.gate_decision_label = res.gate_decision_label;
                 snap_.summary_report_text = res.ok ? res.summary_text : ("Conversion failed: " + res.error + "\n");
@@ -917,6 +1032,18 @@ private:
                 snap_.mode_comparison_text = res.mode_comp_text;
                 snap_.style_edit_sheet_text = res.edit_sheet_text;
                 snap_.output_mid_path = res.mid_path;
+                snap_.status = res.cancelled ? ExportStatus::None
+                                             : (res.ok ? res.status : ExportStatus::Rejected);
+                snap_.warnings = res.warnings;
+                snap_.diagnostic_requested = req.diagnostic_export;
+                snap_.diagnostic_ok = req.diagnostic_export && res.diagnostic_ok;
+                snap_.diagnostic_error = res.diagnostic_error;
+                snap_.diagnostic_dir = req.diagnostic_export ? req.diagnostic_dir : std::filesystem::path{};
+                if (res.ok && req.diagnostic_export && !res.diagnostic_ok)
+                    snap_.stage_text = "Complete — " + std::string(exportStatusLabel(snap_.status)) +
+                                       " (diagnostic bundle FAILED: " + res.diagnostic_error + ")";
+                else if (res.ok)
+                    snap_.stage_text = std::string("Complete — ") + exportStatusLabel(snap_.status);
             }
             running_.store(false, std::memory_order_release);
             notifyUpdate(cb);
@@ -995,7 +1122,35 @@ private:
         optRec.break_policy = (req.break_policy == BreakPolicy::Yamaha1BarCap) ? "cap" : "withhold";
         optRec.auto_sound_map = true;
 
+        // Standard Export: every source maps to `<stem>.mid` in ONE flat folder, so two sources with the same
+        // output stem cannot both be published. Fail closed before converting anything.
+        {
+            std::map<std::string, std::string> seen;
+            for (const auto& [relStr, fullPath] : discovered) {
+                std::string key = conv_detail::deriveOutputMidPath(fullPath, {}).string();
+                // Case-folded (ASCII): APFS/exFAT are case-insensitive, so "A.mid" and "a.mid" are one file there.
+                for (auto& c : key) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+                auto ins = seen.emplace(key, relStr);
+                if (!ins.second) {
+                    {
+                        std::lock_guard<std::mutex> lk(mu_);
+                        snap_.running = false;
+                        snap_.finished = true;
+                        snap_.ok = false;
+                        snap_.status = ExportStatus::Rejected;
+                        snap_.stage_text = "Refused: duplicate output names";
+                        snap_.error = "Refused: '" + ins.first->second + "' and '" + relStr + "' would both export as " + key;
+                        snap_.summary_report_text = snap_.error + "\n";
+                    }
+                    running_.store(false, std::memory_order_release);
+                    notifyUpdate(cb);
+                    return;
+                }
+            }
+        }
+
         BatchManifest batch{};
+        std::string batchItemDiagErr;
         batch.options = optRec;
         batch.total_files = static_cast<uint32_t>(discovered.size());
         batch.skipped_unsupported_count = static_cast<uint32_t>(unsupported.size());
@@ -1011,6 +1166,8 @@ private:
         std::set<std::string> usedStems;
         uint32_t cancelledRemaining = 0;
         std::string lastTrackText, lastModeText, lastEditSheet;
+        ExportStatus worstItem = ExportStatus::Success;   // REJECTED > REVIEW_REQUIRED > SUCCESS
+        std::vector<std::string> batchWarnings;
 
         for (size_t i = 0; i < discovered.size(); ++i) {
             if (cancelled()) {
@@ -1043,31 +1200,39 @@ private:
             for (int suf = 2; !usedStems.insert(uniqueStem).second; ++suf) {
                 uniqueStem = stem + "_" + std::to_string(suf);
             }
-            const std::filesystem::path itemDir = req.output_dir / uniqueStem;
-            if (!req.allow_overwrite && std::filesystem::exists(itemDir, ec)) {
+            const std::filesystem::path itemDiagDir = req.diagnostic_dir / uniqueStem;
+            const auto itemMid = conv_detail::deriveOutputMidPath(fullPath, req.output_dir);
+            if (!req.allow_overwrite && std::filesystem::exists(itemMid, ec)) {
                 BatchItemSummary item{};
                 item.input_relative_path = relStr;
-                item.output_subdir = uniqueStem;
+                item.output_subdir = itemMid.filename().string();
                 item.ok = false;
-                item.error = "Refused to overwrite existing output directory";
+                item.error = "Refused to overwrite existing " + itemMid.filename().string();
                 ++batch.failed;
                 batch.items.push_back(std::move(item));
                 continue;
             }
 
-            const auto res = executeOne(fullPath, itemDir, req, false, cb);
+            const auto res = executeOne(fullPath, req.output_dir, itemDiagDir, req, false, cb);
             if (res.cancelled) {
                 cancelledRemaining = static_cast<uint32_t>(discovered.size() - i);
                 break;
             }
 
+            if (res.status == ExportStatus::Rejected) worstItem = ExportStatus::Rejected;
+            else if (res.status == ExportStatus::ReviewRequired && worstItem == ExportStatus::Success)
+                worstItem = ExportStatus::ReviewRequired;
+            for (const auto& w : res.warnings) batchWarnings.push_back(relStr + ": " + w);
+
             BatchItemSummary item{};
             item.input_relative_path = relStr;
-            item.output_subdir = uniqueStem;
+            item.output_subdir = itemMid.filename().string();
             item.input_size_bytes = res.manifest.input_size_bytes;
             item.input_sha256 = res.manifest.input_sha256;
             item.ok = res.ok;
             item.error = res.error;
+            if (req.diagnostic_export && !res.diagnostic_ok && batchItemDiagErr.empty())
+                batchItemDiagErr = "Diagnostic files for " + relStr + " could not be written: " + res.diagnostic_error;
             item.elements_exported = res.manifest.elements_exported;
             item.warning_count = static_cast<uint32_t>(
                 res.manifest.warnings.size() + res.manifest.reader_warnings.size());
@@ -1088,16 +1253,17 @@ private:
 
             if (item.ok) {
                 ++batch.succeeded;
-                item.manifest_relative_path = uniqueStem + "/manifest.json";
+                if (req.diagnostic_export) item.manifest_relative_path = uniqueStem + "/manifest.json";
                 lastTrackText = res.track_text;
                 lastModeText = res.mode_comp_text;
                 lastEditSheet = res.edit_sheet_text;
             } else {
                 ++batch.failed;
-                std::error_code dec;
-                std::filesystem::create_directories(itemDir, dec);
-                if (!dec && conv_detail::writeTextFile(itemDir / "manifest.json", formatConversionManifestJson(res.manifest))) {
-                    item.manifest_relative_path = uniqueStem + "/manifest.json";
+                if (req.diagnostic_export) {
+                    std::error_code dec;
+                    std::filesystem::create_directories(itemDiagDir, dec);
+                    if (!dec && conv_detail::writeTextFile(itemDiagDir / "manifest.json", formatConversionManifestJson(res.manifest)))
+                        item.manifest_relative_path = uniqueStem + "/manifest.json";
                 }
             }
             batch.items.push_back(std::move(item));
@@ -1105,16 +1271,19 @@ private:
 
         const std::string batchJson = formatBatchManifestJson(batch);
         const std::string batchMd   = formatBatchSummaryMd(batch);
-        const std::filesystem::path sumJsonPath = req.output_dir / "batch_summary.json";
-        const std::filesystem::path manJsonPath = req.output_dir / "batch_manifest.json";
-        const std::filesystem::path sumMdPath   = req.output_dir / "BATCH_SUMMARY.md";
+        // Batch summaries are diagnostics: they exist on disk only in the isolated diagnostic folder.
+        std::filesystem::path sumJsonPath, manJsonPath, sumMdPath;
         std::string batchWriteErr;
-        if (!conv_detail::writeTextFile(manJsonPath, batchJson)) {
-            batchWriteErr = "Failed to write output file: " + manJsonPath.string();
-        } else if (!conv_detail::writeTextFile(sumJsonPath, batchJson)) {
-            batchWriteErr = "Failed to write output file: " + sumJsonPath.string();
-        } else if (!conv_detail::writeTextFile(sumMdPath, batchMd)) {
-            batchWriteErr = "Failed to write output file: " + sumMdPath.string();
+        if (req.diagnostic_export) {
+            std::error_code dec;
+            std::filesystem::create_directories(req.diagnostic_dir, dec);
+            sumJsonPath = req.diagnostic_dir / "batch_summary.json";
+            manJsonPath = req.diagnostic_dir / "batch_manifest.json";
+            sumMdPath   = req.diagnostic_dir / "BATCH_SUMMARY.md";
+            if (dec || !conv_detail::writeTextFile(manJsonPath, batchJson) ||
+                !conv_detail::writeTextFile(sumJsonPath, batchJson) ||
+                !conv_detail::writeTextFile(sumMdPath, batchMd))
+                batchWriteErr = "Diagnostic batch summary could not be written";
         }
 
         const bool wasCancelled = (cancelledRemaining > 0u) || cancelled();
@@ -1123,8 +1292,8 @@ private:
             snap_.running = false;
             snap_.finished = true;
             snap_.cancelled = wasCancelled;
-            snap_.ok = (!wasCancelled && batchWriteErr.empty() && batch.failed == 0u && batch.succeeded > 0u);
-            snap_.error = batchWriteErr;
+            snap_.ok = (!wasCancelled && batchWriteErr.empty() && batchItemDiagErr.empty() && batch.failed == 0u && batch.succeeded > 0u);
+            snap_.error = batchWriteErr.empty() ? batchItemDiagErr : batchWriteErr;
             snap_.progress_0_1 = (wasCancelled || !batchWriteErr.empty()) ? snap_.progress_0_1 : 1.0;
             snap_.stage_text = !batchWriteErr.empty()
                                    ? "Failed (batch summary write error)"
@@ -1138,6 +1307,14 @@ private:
             snap_.batch_failed = batch.failed;
             snap_.batch_skipped_unsupported = batch.skipped_unsupported_count;
             snap_.batch_cancelled_remaining = cancelledRemaining;
+            snap_.warnings = batchWarnings;
+            snap_.status = batch.succeeded == 0u && !wasCancelled ? ExportStatus::Rejected
+                           : (batch.failed > 0u || wasCancelled || worstItem != ExportStatus::Success)
+                               ? (worstItem == ExportStatus::Rejected ? ExportStatus::Rejected : ExportStatus::ReviewRequired)
+                               : ExportStatus::Success;
+            snap_.diagnostic_requested = req.diagnostic_export;
+            snap_.diagnostic_ok = req.diagnostic_export && batchWriteErr.empty() && batchItemDiagErr.empty();
+            snap_.diagnostic_error = batchWriteErr.empty() ? batchItemDiagErr : batchWriteErr;
             snap_.batch_summary_json_path = sumJsonPath;
             snap_.batch_summary_md_path = sumMdPath;
             snap_.batch_summary_text = batchMd;

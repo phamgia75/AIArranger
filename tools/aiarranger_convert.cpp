@@ -33,6 +33,7 @@
 #include "importers/sff1/sff1_mapper.h"
 #include "importers/sff1/sff1_reader.h"
 #include "intelligence/quality_intelligence.h"
+#include "ui/studio/style_converter_controller.h"
 
 #include <algorithm>
 #include <cctype>
@@ -54,7 +55,11 @@ namespace fs = std::filesystem;
 namespace {
 
 int usage() {
-    std::cerr << "usage: aiarranger-convert --input <file.sty> --target pa5x --output <file.mid>\n"
+    std::cerr << "usage: aiarranger-convert <style.sty> --dest <folder> [--mode <faithful|reference|adapt|enhance>] [--overwrite|-f]\n"
+                 "                          [--diagnostic-export --diagnostic-dir <folder>]   (Standard Export: writes ONLY <style stem>.mid)\n"
+                 "       aiarranger-convert --batch-dir <in_dir> --dest <folder> [--flat] [--overwrite] [--diagnostic-export --diagnostic-dir <folder>]\n"
+                 "engineering bundles: aiarranger-convert --input <file.sty> ... (legacy flags below; --batch-dir + --out-dir + --diagnostic-export keeps the bundle layout)\n"
+                 "usage: aiarranger-convert --input <file.sty> --target pa5x --output <file.mid>\n"
                  "                          [--ppqn N] [--sound-map|--soundmap FILE] [--sound-template FILE] [--report FILE]\n"
                  "                          [--out-bundle DIR] [--manifest FILE] [--unresolved-report FILE]\n"
                  "                          [--break-policy <cap|withhold>] [--quality-mode <quality|raw>] [--raw]\n"
@@ -474,9 +479,27 @@ SingleConvertOutcome convertOneStyle(
     bool applyEnhanceRecommended = false,
     bool captureValidationData = false,
     const Phase5CliConfig* p5Cfg = nullptr,
-    const std::optional<fs::path>& fidelityLedgerPath = std::nullopt) {
+    const std::optional<fs::path>& fidelityLedgerPath = std::nullopt,
+    bool allowOverwriteOutput = false) {
     SingleConvertOutcome outcome{};
     const std::string baseStyleName = inputPath.filename().string();
+
+    // Legacy --output goes through the same fail-closed checks as Standard Export.
+    if (directOutputMid.has_value()) {
+        std::error_code oec;
+        std::string why;
+        if (ui::studio::conv_detail::samePath(inputPath, *directOutputMid))
+            why = "--output must not be the source file: " + directOutputMid->string();
+        else if (!allowOverwriteOutput && fs::exists(*directOutputMid, oec))
+            why = "refused to overwrite existing " + directOutputMid->string() + " (pass --overwrite to replace it)";
+        if (!why.empty()) {
+            outcome.exit_code = 1;
+            outcome.manifest.ok = false;
+            outcome.manifest.error = why;
+            if (!quietStdout) std::cerr << "refused: " << why << "\n";
+            return outcome;
+        }
+    }
 
     uint64_t inputSize = 0;
     const std::string inputSha = manifest_detail::sha256FileHex(inputPath, inputSize);
@@ -686,7 +709,8 @@ SingleConvertOutcome convertOneStyle(
     bIn.gate_decision = p5GateDecisionLabel.empty() ? (modeBAccepted ? "ENHANCE_RECOMMENDED" : "BASELINE") : p5GateDecisionLabel;
     bIn.style_name = baseStyleName;
     const auto p7 = quality::buildPhase7Bundle(bIn);
-    const std::string editSheetFinal = mapped.report.style_edit_sheet_md + p7.edit_sheet_addendum;
+    const std::string editSheetFinal = quality::stampTierStatus(
+        mapped.report.style_edit_sheet_md + p7.edit_sheet_addendum, p7, bIn.smf_bytes != nullptr);
     const std::string soundmapFinalSuffix = p7.soundmap_addendum;
 
     std::string report = "Input: " + baseStyleName + "\nTarget: Korg Pa5X Style SMF separated by markers (format 0)\n" +
@@ -753,6 +777,15 @@ SingleConvertOutcome convertOneStyle(
         outcome.manifest.error = "SMF validation failed: " + errs.front();
         return outcome;
     }
+    // Fail closed: a Phase 7 REJECTED candidate is never published and never exits 0.
+    if (p7.smf.verdict == "FAIL" || p7.gate.verdict == "REJECT") {
+        outcome.exit_code = 2;
+        outcome.manifest.ok = false;
+        outcome.manifest.error = "Rejected (never published): validator " + p7.smf.verdict + ", gate " + p7.gate.verdict;
+        for (const auto& rr : p7.gate.reject_reasons) outcome.manifest.error += "; " + rr;
+        if (!quietStdout) std::cerr << outcome.manifest.error << "\n";
+        return outcome;
+    }
 
     std::vector<ArtifactEntry> artifacts;
     auto recordMemArtifact = [&](const std::string& role, const std::string& rel, const uint8_t* data, size_t sz) {
@@ -763,10 +796,12 @@ SingleConvertOutcome convertOneStyle(
     };
 
     if (directOutputMid.has_value()) {
-        if (!writeBytes(*directOutputMid, written.bytes)) {
+        std::string pubErr;
+        if (!ui::studio::conv_detail::publishFileAtomic(*directOutputMid, written.bytes, allowOverwriteOutput, pubErr)) {
             outcome.exit_code = 1;
             outcome.manifest.ok = false;
-            outcome.manifest.error = "cannot write " + directOutputMid->string();
+            outcome.manifest.error = "cannot write " + directOutputMid->string() + ": " + pubErr;
+            if (!quietStdout) std::cerr << outcome.manifest.error << "\n";
             return outcome;
         }
         if (!quietStdout) {
@@ -1119,6 +1154,48 @@ SingleConvertOutcome convertOneStyle(
 
 } // namespace
 
+
+// Phase 7.1 Standard Export (CLI): the shared StyleConverterController produces exactly `<OriginalStem>.mid`.
+static int runStandardExport(const std::string& input, const std::string& batchDir, const std::string& dest,
+                      intelligence::ArrangementMode mode, intelligence::TargetPlatformId target,
+                      const std::set<uint8_t>& locked, uint16_t ppqn, BreakPolicy bp, bool flat,
+                      bool overwrite, bool diagnostic, const std::string& diagnosticDir) {
+    ui::studio::StyleConvertRequest req;
+    req.source_path = input.empty() ? fs::path(batchDir) : fs::path(input);
+    req.output_dir = dest;
+    req.batch_mode = !batchDir.empty();
+    req.flat_batch = flat;
+    req.allow_overwrite = overwrite;
+    req.mode = mode;
+    req.target = target;
+    req.locked_channels = locked;
+    if (ppqn) req.ppqn = ppqn;
+    req.break_policy = bp;
+    req.diagnostic_export = diagnostic;
+    req.diagnostic_dir = diagnosticDir;
+    ui::studio::StyleConverterController ctl;
+    std::string err;
+    if (!ctl.start(req, {}, &err)) {
+        std::cerr << "refused: " << err << (err.rfind("OVERWRITE_CONFIRMATION_REQUIRED", 0) == 0 ? " (pass --overwrite to replace it)" : "") << "\n";
+        return 1;
+    }
+    ctl.waitForCompletion();
+    const auto snap = ctl.snapshot();
+    std::cout << "STATUS: " << ui::studio::exportStatusLabel(snap.status) << "\n";
+    for (const auto& w : snap.warnings) std::cout << "warning: " << w << "\n";
+    if (req.diagnostic_export) {
+        if (snap.diagnostic_ok) std::cout << "diagnostic bundle: " << diagnosticDir << "\n";
+        else std::cerr << "diagnostic bundle FAILED: " << snap.diagnostic_error << "\n";
+    }
+    if (!snap.ok) {
+        std::cerr << (snap.error.empty() ? snap.stage_text : snap.error) << "\n";
+        return 2;
+    }
+    if (req.batch_mode) std::cout << snap.stage_text << "\n";
+    else std::cout << "Wrote " << snap.output_mid_path.string() << "\n";
+    return req.diagnostic_export && !snap.diagnostic_ok ? 2 : 0;
+}
+
 int main(int argc, char** argv) {
     std::string input, output, target, soundMap, reportPath, templatePath, dumpSoundMapPath,
         styleEditSheetPath, targetKstPath, compareA, compareB;
@@ -1126,8 +1203,10 @@ int main(int argc, char** argv) {
     std::string enhanceMode = "off";
     std::string analyzeQualityArg, listeningRecordPath, validationBundleDir;
     std::string p5ModeArg, p5TargetArg, p5ReportDirArg, p5LockTracksArg;
+    std::string destArg, diagnosticDirArg;
+    bool overwriteFlag = false, diagnosticExport = false, explicitBreakPolicy = false;
     bool hasValidationBundle = false;
-    MapOptions opt;
+    MapOptions opt = MapOptions::faithful();   // Phase 7.1: Mode A keeps the authored arrangement
     bool rawModeRequested = false;
     bool referenceModeRequested = false;
     bool explicitAutoSoundMap = false;
@@ -1178,8 +1257,17 @@ int main(int argc, char** argv) {
             flatBatch = true;
             continue;
         }
-        if (a == "--allow-overwrite") {
+        if (a == "--allow-overwrite" || a == "--overwrite" || a == "-f") {
             allowOverwrite = true;
+            overwriteFlag = true;
+            continue;
+        }
+        if (a == "--diagnostic-export") {
+            diagnosticExport = true;
+            continue;
+        }
+        if (!a.empty() && a[0] != '-' && input.empty()) {   // positional style file
+            input = a;
             continue;
         }
         if (a == "--bake-rubato") {
@@ -1202,6 +1290,8 @@ int main(int argc, char** argv) {
         if (i + 1 >= argc) return usage();
         const std::string v = argv[++i];
         if (a == "--input") input = v;
+        else if (a == "--dest") destArg = v;
+        else if (a == "--diagnostic-dir") diagnosticDirArg = v;
         else if (a == "--output") output = v;
         else if (a == "--target") target = v;
         else if (a == "--sound-map" || a == "--soundmap") soundMap = v;
@@ -1281,6 +1371,7 @@ int main(int argc, char** argv) {
                 opt.ppqn = static_cast<uint16_t>(n);
             } catch (...) { return usage(); }
         } else if (a == "--break-policy") {
+            explicitBreakPolicy = true;
             if (v == "cap") opt.break_policy = BreakPolicy::Yamaha1BarCap;
             else if (v == "withhold") opt.break_policy = BreakPolicy::Withhold;
             else return usage();
@@ -1311,6 +1402,11 @@ int main(int argc, char** argv) {
                 opt.enable_mix_normalization = true;
                 opt.enable_xg_sysex_mix_injection = true;
                 opt.enable_headroom_normalization = true;
+                opt.enable_quality_snapping = true;   // legacy engineering pipeline (destructive; not the product default)
+                opt.enable_register_clamp = true;
+                opt.exempt_intro_ending_rewrite = false;
+                opt.faithful_semantics = false;
+                opt.gate_fx_suppression_on_content = false;
             } else return usage();
         } else if (a == "--megavoice-mode") {
             if (v == "auto") opt.megavoice_mode = quality::MegaVoiceMode::Auto;
@@ -1383,6 +1479,48 @@ int main(int argc, char** argv) {
         }
         if (!p5LockTracksArg.empty() && !parseLockTracksCsv(p5LockTracksArg, p5Config.locked_channels)) {
             std::cerr << "invalid flags: --p5-lock-tracks contains unrecognized channel '" << p5LockTracksArg << "'\n";
+            return 1;
+        }
+    }
+
+    // ── Phase 7.1 Standard Export dispatch (default for GUI-equivalent CLI use) ──
+    {
+        const std::string dest = !destArg.empty() ? destArg : (batchDir.empty() ? outDir : std::string{});
+        const bool batchWantsBundle = !batchDir.empty() && diagnosticExport && diagnosticDirArg.empty();
+        const bool standardSingle = batchDir.empty() && !dest.empty();
+        const bool standardBatch = !batchDir.empty() && !batchWantsBundle && (!destArg.empty() || !outDir.empty());
+        if (standardSingle || standardBatch) {
+            const std::string batchDest = !destArg.empty() ? destArg : outDir;
+            if (!output.empty() || !outBundleDir.empty() || hasValidationBundle || !analyzeQualityArg.empty() ||
+                !manifestPath.empty() || !unresolvedReportPath.empty() || !reportPath.empty() || !templatePath.empty() ||
+                !dumpSoundMapPath.empty() || !styleEditSheetPath.empty() || !fidelityLedgerPath.empty() ||
+                (!input.empty() && !batchDir.empty())) {
+                std::cerr << "invalid flags: Standard Export (--dest/--out-dir) cannot be combined with engineering output flags; use --diagnostic-export --diagnostic-dir\n";
+                return 1;
+            }
+            if (rawModeRequested || enhanceRecommended || !soundMap.empty() || !targetKstPath.empty()) {
+                std::cerr << "invalid flags: Standard Export does not take engineering flags (--raw, --enhance, --sound-map, --target-kst)\n";
+                return 1;
+            }
+            if (diagnosticExport && diagnosticDirArg.empty()) {
+                std::cerr << "invalid flags: --diagnostic-export requires --diagnostic-dir <folder>\n";
+                return 1;
+            }
+            if (!diagnosticExport && !diagnosticDirArg.empty()) {
+                std::cerr << "invalid flags: --diagnostic-dir requires --diagnostic-export\n";
+                return 1;
+            }
+            if (batchDir.empty() && input.empty()) return usage();
+            if (!target.empty() && target != "pa5x") {
+                std::cerr << "unsupported --target '" << target << "': Standard Export writes Korg Pa5X style SMF\n";
+                return 1;
+            }
+            return runStandardExport(input, batchDir, standardBatch ? batchDest : dest, p5Config.mode, p5Config.target,
+                                     p5Config.locked_channels, opt.ppqn, explicitBreakPolicy ? opt.break_policy : BreakPolicy::Yamaha1BarCap, flatBatch, overwriteFlag,
+                                     diagnosticExport, diagnosticDirArg);
+        }
+        if (diagnosticExport && batchDir.empty()) {
+            std::cerr << "invalid flags: --diagnostic-export applies to Standard Export (--dest) or engineering batch bundles\n";
             return 1;
         }
     }
@@ -1498,7 +1636,7 @@ int main(int argc, char** argv) {
     if (explicitAutoSoundMap) opt.enable_sound_matching = true;
     if (explicitNoAutoSoundMap) opt.enable_sound_matching = false;
     opt.prefer_target_user_sounds = preferTargetUserSounds;
-    if (explicitBakeRubatoOn) opt.enable_bake_rubato = true;
+    if (explicitBakeRubatoOn) { opt.enable_bake_rubato = true; opt.enable_groove_normalization = true; }  // rubato baking lives in the groove stage
 
     if (!soundMap.empty()) {
         std::ifstream in(soundMap);
@@ -1562,7 +1700,8 @@ int main(int argc, char** argv) {
                 unresolvedReportPath.empty() ? std::nullopt : std::optional<fs::path>(unresolvedReportPath),
                 false,
                 /*applyEnhanceRecommended=*/false,
-                /*captureValidationData=*/true);
+                /*captureValidationData=*/true,
+                nullptr, std::nullopt, overwriteFlag);
             if (resB.exit_code != 0) return resB.exit_code;
 
             const std::string baseStyleName = fs::path(input).filename().string();
@@ -1852,7 +1991,8 @@ int main(int argc, char** argv) {
             enhanceRecommended,
             needValidationCapture,
             p5Config.enabled ? &p5Config : nullptr,
-            fidelityLedgerPath.empty() ? std::nullopt : std::optional<fs::path>(fidelityLedgerPath));
+            fidelityLedgerPath.empty() ? std::nullopt : std::optional<fs::path>(fidelityLedgerPath),
+            overwriteFlag);
         if (res.exit_code != 0) return res.exit_code;
 
         if (!analyzeQualityArg.empty() && res.has_validation_data) {

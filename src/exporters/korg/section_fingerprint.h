@@ -8,6 +8,7 @@
 // is not reported as collapse. Deterministic, offline, header-only.
 
 #include "engine/uasf/types.h"
+#include "exporters/korg/cv_splitter.h"
 #include "exporters/korg/korg_style_smf.h"
 
 #include <algorithm>
@@ -31,6 +32,14 @@ struct SectionFingerprint {
     uint16_t channel_mask = 0;              // channels 8..15 -> bits 0..7 (Korg), source: dest or own channel
     uint8_t pitch_lo = 127, pitch_hi = 0;
     double mean_velocity = 0.0;
+    // P7.1-M1: condition this fingerprint was measured under (0 = unconditioned / all tracks) and what the
+    // conditioning kept or set aside, so nothing is silently discarded from a baseline.
+    uint8_t cv_index = 0;
+    uint32_t tracks_total = 0;            // source tracks carrying notes in the section
+    uint32_t tracks_selected = 0;         // active under this CV's chord family
+    uint32_t tracks_excluded_by_mask = 0; // set aside because their chord mask excludes this CV's family
+    uint32_t tracks_mask_absent = 0;      // no CASM metadata: mask unknown, treated as all-chords (explicit)
+    uint32_t channel_mask_conflicts = 0;  // destination channels holding chord-disjoint alternatives (kept apart)
 };
 
 inline std::string fingerprintBaseOfMarker(const std::string& m) {
@@ -123,16 +132,91 @@ inline std::vector<SectionFingerprint> fingerprintSource(const uasf::StyleDefini
     return out;
 }
 
+// P7.1-M1: CV-condition-matched SOURCE fingerprint. The emitted CV `cv_index` of a section only plays the tracks whose
+// CASM chord-mute mask is active under that CV's chord family (CV1 Major, CV2 Minor, ...; on 2-CV sections non-Major/Minor
+// families fold into CV1 and Dim-only into CV2, exactly as planSectionCvs does). Comparing that against an unconditioned
+// all-track source mixes Major and Minor alternatives with a CV1-only output. Tracks are never altered; the ones set
+// aside are counted in the fingerprint so the baseline stays honest. cv_index 0 = unconditioned (all tracks).
+inline bool sourceTrackActiveInCv(uint64_t chord_mask, uint8_t cv_index, uint8_t max_cv) {
+    chord_mask &= kMaskAllChords;
+    if (cv_index == 0) return true;
+    if (max_cv == 0) return cv_index == 1 ? true : false;           // Break: single "br" element, Major-preferred
+    if (cv_index > max_cv) return false;
+    const auto& slot = cv_detail::kCvSlots[cv_index - 1];
+    if ((chord_mask & slot.family_mask) != 0) return true;
+    if (max_cv == 2) {
+        // 2-CV sections: tracks with no Major/Minor bit fold (Dim-only -> cv2, everything else -> cv1)
+        if ((chord_mask & (kMaskMajor | kMaskMinor)) != 0) return false;
+        const bool dim_only = (chord_mask & kMaskDim) != 0 && (chord_mask & (kMaskDom7 | kMaskSus | kMaskOther)) == 0;
+        return chord_mask != 0 && ((dim_only ? 2 : 1) == cv_index);
+    }
+    return false;
+}
+
+inline std::vector<SectionFingerprint> fingerprintSourceConditioned(const uasf::StyleDefinition& st, uint8_t cv_index = 1) {
+    std::vector<SectionFingerprint> out;
+    for (const auto& sec : st.sections) {
+        const uint32_t res = sec.resolution ? sec.resolution : (st.resolution ? st.resolution : 480);
+        const uint64_t bar = uint64_t{res} * 4u * std::max<uint32_t>(sec.beats_per_bar, 1) / std::max<uint32_t>(sec.beat_note, 1);
+        const uint8_t maxCv = maxCvCountFor(sec.type);
+        const uint8_t want = sec.type == uasf::SectionType::Break ? uint8_t{1} : cv_index;
+        fingerprint_detail::Acc a;
+        uint32_t total = 0, selected = 0, excluded = 0, absent = 0;
+        std::map<int, std::vector<uint64_t>> masksByDest;
+        for (const auto& t : sec.tracks) {
+            bool hasNote = false;
+            for (const auto& e : t.events) if (e.type == uasf::MidiEventType::NoteOn && e.data2 > 0) { hasNote = true; break; }
+            if (!hasNote) continue;
+            ++total;
+            if (!t.articulation.has_casm_meta) ++absent;
+            const int ch = t.articulation.dest_channel <= 15 ? t.articulation.dest_channel : t.midi_channel;
+            const uint64_t cm = t.articulation.has_casm_meta ? t.articulation.chord_mute_mask : kMaskAllChords;
+            masksByDest[ch].push_back(cm & kMaskAllChords);
+            if (!sourceTrackActiveInCv(cm, want, maxCv)) { ++excluded; continue; }
+            ++selected;
+            for (const auto& e : t.events)
+                if (e.type == uasf::MidiEventType::NoteOn && e.data2 > 0) a.note(e.tick, bar, e.data1, e.data2, ch);
+        }
+        uint32_t conflicts = 0;
+        for (const auto& [ch, masks] : masksByDest) {
+            (void)ch;
+            bool disjoint = false;
+            for (size_t i = 0; i < masks.size() && !disjoint; ++i)
+                for (size_t j = i + 1; j < masks.size(); ++j) if ((masks[i] & masks[j]) == 0) { disjoint = true; break; }
+            if (disjoint) ++conflicts;
+        }
+        auto f = a.finish(sec.bars);
+        f.base = fingerprintBaseOfSection(sec.type);
+        f.marker = sec.name;
+        f.cv_index = want;
+        f.tracks_total = total; f.tracks_selected = selected; f.tracks_excluded_by_mask = excluded;
+        f.tracks_mask_absent = absent; f.channel_mask_conflicts = conflicts;
+        out.push_back(f);
+    }
+    return out;
+}
+
+// Weighted components (each already multiplied by its weight; they sum to the total).
+struct FingerprintComponents {
+    double onset = 0, low_onset = 0, pitch_class = 0, density = 0, channel_count = 0, total = 0;
+};
+
+inline FingerprintComponents fingerprintComponents(const SectionFingerprint& a, const SectionFingerprint& b) {
+    using namespace fingerprint_detail;
+    FingerprintComponents c;
+    if (a.note_count == 0 || b.note_count == 0) { c.total = a.note_count == b.note_count ? 1.0 : 0.0; return c; }
+    c.onset = 0.30 * cosine(a.onset_all.data(), b.onset_all.data(), 16);
+    c.low_onset = 0.15 * cosine(a.onset_low.data(), b.onset_low.data(), 16);
+    c.pitch_class = 0.25 * cosine(a.pitch_class.data(), b.pitch_class.data(), 12);
+    c.density = 0.20 * (1.0 - std::min(1.0, std::fabs(a.notes_per_bar - b.notes_per_bar) / std::max(1.0, std::max(a.notes_per_bar, b.notes_per_bar))));
+    c.channel_count = 0.10 * (1.0 - std::fabs(popcount16(a.channel_mask) - popcount16(b.channel_mask)) / 8.0);
+    c.total = c.onset + c.low_onset + c.pitch_class + c.density + c.channel_count;
+    return c;
+}
+
 // Similarity in [0,1]: rhythm (all + low onsets), harmony (pitch classes), density and voice-count agreement.
 inline double fingerprintSimilarity(const SectionFingerprint& a, const SectionFingerprint& b) {
-    using namespace fingerprint_detail;
-    if (a.note_count == 0 || b.note_count == 0) return a.note_count == b.note_count ? 1.0 : 0.0;
-    const double rhythm = cosine(a.onset_all.data(), b.onset_all.data(), 16);
-    const double low = cosine(a.onset_low.data(), b.onset_low.data(), 16);
-    const double harm = cosine(a.pitch_class.data(), b.pitch_class.data(), 12);
-    const double dens = 1.0 - std::min(1.0, std::fabs(a.notes_per_bar - b.notes_per_bar) / std::max(1.0, std::max(a.notes_per_bar, b.notes_per_bar)));
-    const double voices = 1.0 - std::fabs(popcount16(a.channel_mask) - popcount16(b.channel_mask)) / 8.0;
-    return 0.30 * rhythm + 0.15 * low + 0.25 * harm + 0.20 * dens + 0.10 * voices;
+    return fingerprintComponents(a, b).total;
 }
 
 struct SectionCollapseFinding {

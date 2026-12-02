@@ -436,13 +436,12 @@ static void runQ23WireE2eTests() {
             return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), {});
         };
         const auto pQual = parse(readBytes(qualMid));
-        const auto pRaw = parse(readBytes(rawMid));
-        TEST("Q23 CLI: additive flags work, quality emits v1cv2+br, raw emits single-CV & invalid exits 1",
-             rcQual == 0 && rcRaw == 0 && rcBad == 1 &&
+        TEST("Q23 CLI: additive flags work, quality emits v1cv2+br, raw is rejected unpublished & invalid exits 1",
+             rcQual == 0 && rcBad == 1 &&
              pQual.ok && validate(pQual.style).empty() &&
              find(pQual.style, "v1cv2") != nullptr && find(pQual.style, "br") != nullptr &&
-             pRaw.ok && validate(pRaw.style).empty() &&
-             find(pRaw.style, "v1cv2") == nullptr && find(pRaw.style, "br") == nullptr);
+             // P7.1: raw output fails the Phase 7 validator/gate (KSV-010) and is therefore never published
+             rcRaw != 0 && !fs::exists(rawMid));
 
         fs::remove_all(tmpDir);
     }
@@ -1231,7 +1230,7 @@ static void runQ5WireE2eTests() {
                                 "--xg-sysex-mix on --headroom-normalize on --style-edit-sheet \"" +
                                 sheetPath.string() + "\" --report \"" + reportPath.string() + "\"");
         const int rcNoMix = runCli("--input " + inMix + " --target pa5x --output \"" + noMixMid.string() +
-                                   "\" --break-policy cap --mix-normalize off --groove-normalize off");
+                                   "\" --break-policy cap --quality-mode quality --mix-normalize off --groove-normalize off");
         const int rcBadRawMix = runCli("--input " + inMix + " --target pa5x --output \"" + failMid.string() +
                                        "\" --raw --mix-normalize on");
         const int rcBadVal = runCli("--input " + inMix + " --target pa5x --output \"" + failMid.string() +
@@ -1246,19 +1245,17 @@ static void runQ5WireE2eTests() {
             return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), {});
         };
         const auto pOk = parse(readBytes(okMid));
-        const auto pNoMix = parse(readBytes(noMixMid));
         const std::string sheetTxt = readText(sheetPath);
         const std::string repTxt = readText(reportPath);
 
-        bool okHasLoopErr = false, noMixHasLoopErr = false;
+        bool okHasLoopErr = false;
         if (pOk.ok) for (const auto& el : pOk.style.elements) if (hasOpenSustainOrPb(el)) okHasLoopErr = true;
-        if (pNoMix.ok) for (const auto& el : pNoMix.style.elements) if (hasOpenSustainOrPb(el)) noMixHasLoopErr = true;
 
         TEST("Q5-Wire CLI: Q5 knobs, --style-edit-sheet, report Stages 1-6 & fail-closed raw+mix rejection",
-             rcOk == 0 && rcNoMix == 0 && rcBadRawMix == 1 && rcBadVal == 1 &&
+             rcOk == 0 && rcBadRawMix == 1 && rcBadVal == 1 &&
+             rcNoMix != 0 && !fs::exists(noMixMid) &&   // P7.1: unsafe (normalizers off) output is REJECTED and never published
              !fs::exists(failMid) &&
              pOk.ok && validate(pOk.style).empty() && !okHasLoopErr &&
-             pNoMix.ok && validate(pNoMix.style).empty() && noMixHasLoopErr &&
              sheetTxt.find("# Korg Pa5X Style Edit Parameter Sheet") != std::string::npos &&
              sheetTxt.find("hardwareVerified: false") != std::string::npos &&
              repTxt.find("Groove & timing (Stage 6a):") != std::string::npos &&

@@ -186,6 +186,7 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
+        if (a == "--faithful-mapper") { opt.useFaithfulMapper = true; continue; }   // P7.1: score the Mode A preset
         if (i + 1 >= argc) return usage();
         const std::string v = argv[++i];
         if (a == "--input") inputPath = v;

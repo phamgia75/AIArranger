@@ -153,6 +153,7 @@ struct Pa5xParameterSheet {
 struct BenchOptions {
     uint16_t targetPpqn = 384;          // Pa5X native internal resolution (or 0 = keep source)
     bool breakYamaha1BarCap = true;     // Used when BreakPolicy is available in MapOptions
+    bool useFaithfulMapper = false;     // P7.1: score MapOptions::faithful() (default false keeps the frozen legacy baseline)
     std::string targetKstPath;          // Optional read-only Target KST path (never written)
     Pa5xParameterSheet parameterSheet;  // Optional explicit converter-emitted Parameter Sheet (empty in Q1)
 };
@@ -2062,7 +2063,7 @@ inline BenchResult evaluateStyleBuffer(const std::vector<uint8_t>& styBytes,
         return res;
     }
 
-    MapOptions kopt;
+    MapOptions kopt = opt.useFaithfulMapper ? MapOptions::faithful() : MapOptions{};
     kopt.ppqn = opt.targetPpqn;
     kopt.route = routeFromCasm(parsed);
     detail::applyBreakPolicy(kopt, opt.breakYamaha1BarCap);
