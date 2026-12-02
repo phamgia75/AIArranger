@@ -281,6 +281,9 @@ int main() {
         fs::copy_file(fixture("SYNTH_WALTZ_68.sty"), in / "a.prs");
         const int rc = runCli("--batch-dir " + q(in) + " --dest " + q(out));
         TEST("duplicate batch stems rejected up front: nonzero exit, nothing published", rc != 0 && countEntries(out) == 0);
+        fs::remove(in / "a.prs"); fs::copy_file(fixture("SYNTH_WALTZ_68.sty"), in / "A.prs");
+        const int rcCase = runCli("--batch-dir " + q(in) + " --dest " + q(out) + " --overwrite");
+        TEST("case-only duplicate stems (a.sty / A.prs) are rejected too, even with --overwrite", rcCase != 0 && countEntries(out) == 0);
         fs::remove_all(in); fs::remove_all(out);
     }
     {   // diagnostics: OFF by default, opt-in goes to an isolated folder; the output folder still holds one file

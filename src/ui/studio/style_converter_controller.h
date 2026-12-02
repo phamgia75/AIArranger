@@ -126,6 +126,14 @@ inline bool publishFileAtomic(const std::filesystem::path& dest, const std::vect
     }
     fs::create_hard_link(tmp, dest, ec);   // fails with EEXIST if dest exists: never clobbers
     std::error_code rc;
+    if (ec && ec != std::errc::file_exists) {
+        // Volume without hard links (FAT/exFAT USB stick, some network shares): check-then-rename instead.
+        // shortcut: small check/rename race window on such volumes; the caller already checked existence.
+        if (fs::exists(dest, rc)) { fs::remove(tmp, rc); err = "Refused to overwrite existing " + dest.filename().string(); return false; }
+        fs::rename(tmp, dest, ec);
+        if (ec) { fs::remove(tmp, rc); err = "Cannot publish output file: " + ec.message(); return false; }
+        return true;
+    }
     fs::remove(tmp, rc);
     if (ec) { err = "Refused to overwrite existing " + dest.filename().string() + " (" + ec.message() + ")"; return false; }
     return true;
@@ -1110,7 +1118,9 @@ private:
         {
             std::map<std::string, std::string> seen;
             for (const auto& [relStr, fullPath] : discovered) {
-                const std::string key = conv_detail::deriveOutputMidPath(fullPath, {}).string();
+                std::string key = conv_detail::deriveOutputMidPath(fullPath, {}).string();
+                // Case-folded (ASCII): APFS/exFAT are case-insensitive, so "A.mid" and "a.mid" are one file there.
+                for (auto& c : key) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
                 auto ins = seen.emplace(key, relStr);
                 if (!ins.second) {
                     {
