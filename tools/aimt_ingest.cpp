@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -44,9 +45,13 @@ int main(int argc, char** argv) {
     double minRel = 0.5;
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--min-reliability") && i + 1 < argc) {
+            const char* arg = argv[++i];
+            // Plain decimal grammar only: no whitespace, hex, nan/inf; ERANGE (overflow or underflow) is refused.
+            errno = 0;
             char* end = nullptr;
-            const double v = std::strtod(argv[++i], &end);
-            if (*end || !(v >= 0.0 && v <= 1.0)) { std::fprintf(stderr, "aimt-ingest: --min-reliability must be in [0,1]\n"); return 2; }
+            const double v = std::strtod(arg, &end);
+            const bool plain = *arg && std::strspn(arg, "0123456789.eE+-") == std::strlen(arg);
+            if (!plain || end == arg || *end != '\0' || errno == ERANGE || !std::isfinite(v) || !(v >= 0.0 && v <= 1.0)) { std::fprintf(stderr, "aimt-ingest: --min-reliability must be in [0,1]\n"); return 2; }
             minRel = v;
         } else if (!std::strcmp(argv[i], "--out-mid") && i + 1 < argc && out.empty()) out = argv[++i];
         else if (in.empty() && argv[i][0] != '-') in = argv[i];
@@ -103,6 +108,8 @@ int main(int argc, char** argv) {
         if (!dsp::writeFileNoClobber(out, mid, err)) { std::fprintf(stderr, "aimt-ingest: %s\n", err.c_str()); return 2; }
     }
     if (std::fputs(json.c_str(), stdout) == EOF || std::fflush(stdout) != 0 || std::ferror(stdout)) {
+        // writeFileNoClobber published with link(2), so this path is ours alone: roll it back.
+        if (code == 0 && !out.empty()) ::unlink(out.c_str());
         std::fprintf(stderr, "aimt-ingest: cannot write to stdout\n");
         return 2;
     }

@@ -155,7 +155,14 @@ public:
         }
         expect(']', "']'");
     }
+    // Schema string: decoded with the full RFC 8259 escape set, then U+0000 is refused (see parser.h).
     std::string str() {
+        std::string v = decode();
+        if (v.find('\0') != std::string::npos) fail("embedded U+0000 (NUL) is not allowed in aimt_transcription_v1 string fields");
+        return v;
+    }
+    // Generic JSON string decoder; length-aware, so U+0000 decodes to a real NUL byte.
+    std::string decode() {
         ws();
         if (i_ >= s_.size() || s_[i_] != '"') fail("expected string");
         std::string out;
@@ -189,7 +196,6 @@ public:
                         cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
                         i_ += 6;
                     } else if (cp >= 0xDC00 && cp <= 0xDFFF) fail("lone low surrogate in string");
-                    if (cp == 0) fail("NUL escape in string");
                     appendUtf8(out, uint32_t(cp));
                     break;
                 }
@@ -399,6 +405,9 @@ std::variant<AimtTranscription, std::string> parseAimtTranscriptionV1(std::strin
 
 
 std::string validateTranscription(const AimtTranscription& t) {
+    auto nul = [](const std::string& v) { return v.find('\0') != std::string::npos; };
+    for (const std::string* v : {&t.producer, &t.source_stem, &t.source_sha256})
+        if (nul(*v)) return "embedded U+0000 (NUL) is not allowed in aimt_transcription_v1 string fields";
     // Ranges first: nothing below divides or converts until these hold.
     if (t.ppqn < kMinPpqn || t.ppqn > kMaxPpqn) return "ppqn out of range";
     if (!std::isfinite(t.tempo_bpm) || t.tempo_bpm < 20.0 || t.tempo_bpm > 300.0) return "tempo_bpm out of range";
@@ -408,6 +417,7 @@ std::string validateTranscription(const AimtTranscription& t) {
     if (t.tracks.size() > kMaxTracks) return "too many tracks";
     std::set<std::string> ids;
     for (const auto& s : t.sections) {
+        if (nul(s.id) || nul(s.role_guess)) return "embedded U+0000 (NUL) is not allowed in aimt_transcription_v1 string fields";
         if (s.id.empty()) return "empty section id";
         if (!ids.insert(s.id).second) return "duplicate section id '" + s.id + "'";
         if (s.bars < 1 || s.bars > kMaxSectionBars) return "section '" + s.id + "': bars out of range";
@@ -419,6 +429,8 @@ std::string validateTranscription(const AimtTranscription& t) {
     for (std::size_t ti = 0; ti < t.tracks.size(); ++ti) {
         const auto& tr = t.tracks[ti];
         const std::string at = "track " + std::to_string(ti) + " (" + tr.role + "): ";
+        if (nul(tr.role) || nul(tr.section_id) || nul(tr.exclude_reason))
+            return at + "embedded U+0000 (NUL) is not allowed in aimt_transcription_v1 string fields";
         const uint8_t ch = channelForRole(tr.role);
         if (ch == 0xFF) return at + "unknown track role '" + tr.role + "'";
         if (ch != tr.korg_channel) return at + "korg_channel does not match role";

@@ -55,6 +55,11 @@ inline uint64_t sectionLengthTicks(uint32_t bars, uint32_t ppqn, uint32_t num, u
 // Returns an empty string when valid, otherwise the first violation. Never divides before ranges are checked.
 std::string validateTranscription(const AimtTranscription& t);
 
+// String fields: JSON escapes are decoded in full (RFC 8259, incl. \\uXXXX and surrogate pairs) to strict UTF-8.
+// Schema rule: aimt_transcription_v1 string fields (producer, source.stem/sha256, section id/role_guess, track
+// role/section_id/exclude_reason, object keys) must NOT contain U+0000, for safe C-string, SMF and path interop.
+// The parser and validateTranscription() both refuse it with a schema error.
+
 // Never throws; the string alternative is the rejection reason.
 std::variant<AimtTranscription, std::string> parseAimtTranscriptionV1(std::string_view json);
 

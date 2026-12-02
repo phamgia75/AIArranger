@@ -264,7 +264,7 @@ static void parserTests() {
     rejects(mut("\"excluded\":false", "\"excluded\":0"), "bool as int", "boolean");
     rejects(mut("\"method\":\"dsp\"", "\"method\":\"magic\""), "grid method", "method");
     rejects(mut("\"rights_attestation\":\"owner\"", "\"rights_attestation\":\"stolen\""), "rights", "rights");
-    rejects(mut("\"s1\",\"start_bar\"", "\"s1\\u0000x\",\"start_bar\""), "NUL escape", "NUL");
+    rejects(mut("\"s1\",\"start_bar\"", "\"s1\\u0000x\",\"start_bar\""), "NUL escape", "not allowed in aimt_transcription_v1");
     rejects(mut("\"id\":\"s1\",\"start", "\"id\":\"s1\\q\",\"start"), "bad escape");
     rejects(mut("\"flags\":[]", "\"flags\":[1]"), "wrong flags type", "string");
     rejects(mut("{\"tick\":0,\"dur\":480,\"pitch\":60,\"vel\":90}", "{\"tick\":0,\"dur\":480,\"vel\":90}"), "missing pitch", "pitch");
@@ -611,6 +611,21 @@ static void round2Tests() {
         const auto sp = parseAimtTranscriptionV1(replaceAll(kBase, "\"s1\"", "\"\\ud83d\\ude00\""));
         const auto* tsp = std::get_if<AimtTranscription>(&sp);
         CHECK(tsp && tsp->sections[0].id == "\xF0\x9F\x98\x80");
+        rejects(replaceAll(kBase, "\"s1\"", "\"\\u0000\""), "NUL in section id and section_id", "not allowed in aimt_transcription_v1");
+        rejects(mut("\"stem\":\"My Style\"", "\"stem\":\"My\\u0000Style\""), "NUL in source.stem", "not allowed in aimt_transcription_v1");
+        rejects(mut("\"name\":\"aimt-worker\"", "\"name\":\"\\u0000\""), "NUL in producer", "not allowed in aimt_transcription_v1");
+        rejects(mut("\"exclude_reason\":\"bleed\"", "\"exclude_reason\":\"b\\u0000\""), "NUL in exclude_reason", "not allowed in aimt_transcription_v1");
+        rejects(mut("\"role\":\"BASS\"", "\"role\":\"BASS\\u0000\""), "NUL in role", "not allowed in aimt_transcription_v1");
+        // Direct API: embedded NUL in a string field is refused too.
+        {
+            auto t = oneTrack("BASS", korg::kBassCh, {{0, 100, 40, 100, 0}});
+            t.sections[0].id = std::string("s\0x", 3);
+            t.tracks[0].section_id = t.sections[0].id;
+            CHECK(!ingest(t, 0.5).ok);
+            auto u = oneTrack("BASS", korg::kBassCh, {{0, 100, 40, 100, 0}});
+            u.source_stem = std::string("a\0b", 3);
+            CHECK(!ingest(u, 0.5).ok);
+        }
         rejects(replaceAll(kBase, "\"s1\"", "\"\\ud800\""), "lone high surrogate", "surrogate");
         rejects(replaceAll(kBase, "\"s1\"", "\"\\udc00\""), "lone low surrogate", "surrogate");
         rejects(replaceAll(kBase, "\"s1\"", "\"\\ud800\\u0041\""), "high + non-low", "surrogate");
@@ -690,10 +705,18 @@ static void cliTests(const std::string& cli) {
     CHECK(sh(c + " " + q(dir) + " > /dev/null 2>&1") == 2);   // directory, not a regular file
     CHECK(sh(c + " " + q(in) + " --min-reliability 2 > /dev/null 2>&1") == 2);
     CHECK(sh(c + " " + q(in) + " --min-reliability nan > /dev/null 2>&1") == 2);
+    for (const char* bad : {"''", "'1e-9999'", "'-1e-9999'", "abc", "'-0.1'", "'1.1'", "'0.5x'", "' 0.5'", "'0.5 '", "inf", "'1e9999'", "0x1"}) {
+        const int rc = sh(c + " " + q(in) + " --min-reliability " + bad + " > " + q(dir / "mr.json") + " 2> /dev/null");
+        if (rc != 2 || !slurp(dir / "mr.json").empty()) { std::printf("FAIL --min-reliability %s accepted rc=%d\n", bad, rc); ++g_fail; }
+    }
+    for (const char* good : {"0", "1", "0.5", "'0.0'", "1.0", "0e0"})
+        CHECK(sh(c + " " + q(in) + " --min-reliability " + good + " > /dev/null 2>&1") != 2);
     CHECK(sh(c + " " + q(in) + " --bogus > /dev/null 2>&1") == 2);
-    // Unwritable stdout (closed fd): exit 2 (the file is published first, atomically, so it may exist).
+    // Unwritable stdout (closed fd): exit 2 and the just-published file is rolled back.
     const fs::path out4 = dir / "out4.mid";
     CHECK(sh(c + " " + q(in) + " --out-mid " + q(out4) + " >&- 2> /dev/null") == 2);
+    CHECK(!fs::exists(out4));   // rolled back: a failed summary leaves no newly created file
+    for (const auto& e : fs::directory_iterator(dir)) CHECK(e.path().filename().string().rfind(".aimt_tmp_", 0) != 0);
     // P2-4: a failed publication prints NO ok:true on stdout and exits 2.
     const fs::path so = dir / "so.json";
     auto noOk = [&](const char* name, const fs::path& target) {
