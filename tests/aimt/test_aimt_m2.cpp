@@ -2,6 +2,7 @@
 // real audio: PUBLIC_LICENSED_AUDIO / OWNER_REAL_AUDIO = NOT_MEASURED.
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -661,10 +662,11 @@ static std::string slurp(const fs::path& p) {
 // Runs the CLI with an explicit stdout descriptor and default SIGPIPE (an ignored signal would be inherited
 // through exec and hide a death-by-SIGPIPE). Returns the exit code, or 1000+signal if it was killed.
 static int runCliFd(const std::string& cli, const std::vector<std::string>& args, int out_fd,
-                    const std::function<void()>& during = {}) {
+                    const std::function<void()>& during = {}, const std::function<void()>& child_setup = {}) {
     const pid_t pid = ::fork();
     if (pid == 0) {
         ::signal(SIGPIPE, SIG_DFL);
+        if (child_setup) child_setup();
         if (out_fd >= 0) ::dup2(out_fd, 1); else ::close(1);
         const int nul = ::open("/dev/null", O_WRONLY);
         if (nul >= 0) ::dup2(nul, 2);
@@ -767,6 +769,27 @@ static void cliTests(const std::string& cli) {
     const fs::path huge = dir / "huge.json";
     { std::ofstream h(huge, std::ios::binary); std::string blk(1 << 20, ' '); for (int i = 0; i < 17; ++i) h << blk; }
     CHECK(sh(c + " " + q(huge) + " > /dev/null 2>&1") == 2);
+    // Round 6: a write failure (RLIMIT_FSIZE) must never leave out_path or a staging dir behind, and a retry succeeds.
+    {
+        const fs::path o = dir / "fsize.mid", so6 = dir / "so6.json";
+        CHECK(mid1.size() > 128);
+        const int sfd = ::open(so6.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        const int rc = runCliFd(cli, {in.string(), "--out-mid", o.string()}, sfd, {}, [] {
+            ::signal(SIGXFSZ, SIG_IGN);
+            const rlimit rl{128, 128};
+            ::setrlimit(RLIMIT_FSIZE, &rl);
+        });
+        ::close(sfd);
+        CHECK(rc == 2);
+        CHECK(!fs::exists(o) && slurp(so6).find("\"ok\":true") == std::string::npos);
+        for (const auto& e : fs::directory_iterator(dir)) {
+            const std::string n = e.path().filename().string();
+            CHECK(n.rfind(".aimt_stage_", 0) != 0 && n.rfind(".aimt_tmp_", 0) != 0);
+        }
+        CHECK(sh(c + " " + q(in) + " --out-mid " + q(o) + " > /dev/null 2>&1") == 0);
+        CHECK(fs::exists(o) && slurp(o) == mid1);
+        for (const auto& e : fs::directory_iterator(dir)) CHECK(e.path().filename().string().rfind(".aimt_stage_", 0) != 0);
+    }
     // Round 5: stdout may be a character device such as /dev/null (macOS poll() reports POLLHUP/POLLNVAL there);
     // the file is created directly with O_EXCL: no temp file, ever.
     {
