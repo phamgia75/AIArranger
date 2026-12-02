@@ -88,7 +88,8 @@ bool readWavBytes(const uint8_t* d, std::size_t size, WavAudio& out, std::string
             if (tag == 0xFFFE) {  // WAVE_FORMAT_EXTENSIBLE: full-GUID, cbSize and valid-bits validation
                 static const uint8_t tail[14] = {0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71};
                 if (csz < 40) return fail(err, "extensible fmt chunk too small");
-                if (rd16(d + body + 16) < 22) return fail(err, "extensible cbSize < 22");
+                const uint16_t cb = rd16(d + body + 16);
+                if (cb < 22 || uint64_t(cb) > uint64_t(csz) - 18) return fail(err, "extensible cbSize out of range");
                 if (rd16(d + body + 18) != bits) return fail(err, "wValidBitsPerSample != bits per sample");
                 const uint8_t* g = d + body + 24;
                 if (g[1] != 0 || std::memcmp(g + 2, tail, sizeof tail) != 0 || (g[0] != 1 && g[0] != 3))

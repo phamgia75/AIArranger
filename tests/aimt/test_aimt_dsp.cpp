@@ -373,6 +373,8 @@ int main(int argc, char** argv) {
         { uint8_t g[16] = {1, 0}; CHECK(rejects(extWav(g, 16, 22, 16, d16))); }                                         // only the 2-byte prefix
         { uint8_t g[16] = {3, 0}; CHECK(rejects(extWav(g, 32, 22, 32, df))); }
         { uint8_t g[16]; std::memcpy(g, kGuidPcm, 16); g[2] = 1; CHECK(rejects(extWav(g, 16, 22, 16, d16))); }            // non-zero middle byte
+        CHECK(rejects(extWav(kGuidPcm, 16, 65535, 16, d16)));                                                           // cbSize beyond the 40-byte chunk
+        CHECK(rejects(extWav(kGuidFloat, 32, 23, 32, df)));                                                             // cbSize 23 > 40-18
         CHECK(rejects(extWav(kGuidPcm, 16, 21, 16, d16)));                                                              // cbSize < 22
         CHECK(rejects(extWav(kGuidPcm, 16, 22, 12, d16)));                                                              // wValidBits != bits
         CHECK(rejects(extWav(kGuidFloat, 32, 22, 24, df)));

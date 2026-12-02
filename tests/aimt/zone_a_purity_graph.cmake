@@ -1,6 +1,9 @@
 # AIMT_ZONE_A_PURITY (graph half): walk the transitive target closure of the given Zone A targets
 # (LINK_LIBRARIES, INTERFACE_LINK_LIBRARIES) and collect any aimt reference in a linked target name,
 # an include directory, or a source file. Returns the violations in <out>; empty means pure.
+set(AIMT_PURITY_KNOWN_GENEX LINK_ONLY CONFIG BUILD_INTERFACE INSTALL_INTERFACE BOOL AND OR NOT
+    PLATFORM_ID CXX_COMPILER_ID C_COMPILER_ID COMPILE_LANGUAGE STREQUAL EQUAL)
+
 function(aimt_zone_a_violations out)
     set(seen "")
     set(bad "")
@@ -20,15 +23,30 @@ function(aimt_zone_a_violations out)
                 continue()
             endif()
             foreach(l ${libs})
-                string(REGEX REPLACE "\\$<[A-Z_]+:" "" l "${l}")
-                string(REPLACE ">" "" l "${l}")
-                if(l MATCHES "/" OR l STREQUAL "")
-                    continue()   # a file path, not a target name
+                # Nested generator expressions: every operator must be a known, statically
+                # understood one (otherwise fail closed); every operand token is a candidate target.
+                set(tokens "${l}")
+                if(l MATCHES "\\$<")
+                    string(REGEX MATCHALL "\\$<[A-Za-z_]*" ops "${l}")
+                    foreach(op ${ops})
+                        string(SUBSTRING "${op}" 2 -1 opname)
+                        if(NOT opname STREQUAL "" AND NOT opname IN_LIST AIMT_PURITY_KNOWN_GENEX)
+                            list(APPEND bad "${t} ${prop} has unresolvable generator expression ${l}")
+                        endif()
+                    endforeach()
+                    string(REPLACE "::" "@@" tokens "${l}")
+                    string(REGEX REPLACE "[$<>:,;]+" ";" tokens "${tokens}")
+                    string(REPLACE "@@" "::" tokens "${tokens}")
                 endif()
-                if(l MATCHES "aimt")
-                    list(APPEND bad "${t} links ${l}")
-                endif()
-                list(APPEND todo ${l})
+                foreach(tok ${tokens})
+                    if(tok MATCHES "/")
+                        continue()   # a file path, not a target name
+                    endif()
+                    if(tok MATCHES "aimt")
+                        list(APPEND bad "${t} links ${tok}")
+                    endif()
+                    list(APPEND todo ${tok})
+                endforeach()
             endforeach()
         endforeach()
         foreach(prop INCLUDE_DIRECTORIES INTERFACE_INCLUDE_DIRECTORIES SOURCES INTERFACE_SOURCES)
