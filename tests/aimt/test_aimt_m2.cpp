@@ -767,6 +767,14 @@ static void cliTests(const std::string& cli) {
     const fs::path huge = dir / "huge.json";
     { std::ofstream h(huge, std::ios::binary); std::string blk(1 << 20, ' '); for (int i = 0; i < 17; ++i) h << blk; }
     CHECK(sh(c + " " + q(huge) + " > /dev/null 2>&1") == 2);
+    // Round 5: stdout may be a character device such as /dev/null (macOS poll() reports POLLHUP/POLLNVAL there);
+    // the file is created directly with O_EXCL: no temp file, ever.
+    {
+        const fs::path o = dir / "devnull.mid";
+        CHECK(sh(c + " " + q(in) + " --out-mid " + q(o) + " > /dev/null 2>&1") == 0);
+        CHECK(fs::exists(o) && slurp(o).compare(0, 4, "MThd") == 0 && slurp(o) == mid1);
+        for (const auto& e : fs::directory_iterator(dir)) CHECK(e.path().filename().string().rfind(".aimt_tmp_", 0) != 0);
+    }
     // Round 4: stdout health is checked BEFORE publishing; a dead stdout never leaves a file and never kills us.
     {
         const fs::path o1 = dir / "pipe_closed.mid", o2 = dir / "ro_stdout.mid", o3 = dir / "repl.mid";

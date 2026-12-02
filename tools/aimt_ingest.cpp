@@ -105,40 +105,43 @@ int main(int argc, char** argv) {
             else mid.assign(w.bytes.begin(), w.bytes.end());
         }
     }
-    // Publication order: stage temp -> check stdout is usable -> link(2) (no clobber) -> print summary.
-    // The published name is never unlinked afterwards: nothing proves it is still the file we linked.
-    std::string tmp;
+    // Publication: check stdout first, then create the output directly with O_EXCL|O_NOFOLLOW. No temp file, no
+    // link(2), no unlink(2) of any shared-directory name: nothing can be swapped or deleted behind our back.
+    bool published = false;
     if (code == 0 && !out.empty()) {
-        const std::size_t slash = out.find_last_of('/');
-        tmp = (slash == std::string::npos ? std::string() : out.substr(0, slash + 1)) + ".aimt_tmp_" + std::to_string(::getpid());
-        const int tfd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-        bool wrote = tfd >= 0;
-        for (std::size_t off = 0; wrote && off < mid.size();) {
-            const ssize_t n = ::write(tfd, mid.data() + off, mid.size() - off);
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) wrote = false; else off += std::size_t(n);
-        }
-        if (tfd >= 0 && (::close(tfd) != 0 || !wrote)) wrote = false;
-        if (!wrote) { if (tfd >= 0) ::unlink(tmp.c_str()); std::fprintf(stderr, "aimt-ingest: cannot stage output file\n"); return 2; }
         const int fl = ::fcntl(STDOUT_FILENO, F_GETFL);
-        struct pollfd pfd{STDOUT_FILENO, POLLOUT, 0};
-        const int pr = fl == -1 ? -1 : ::poll(&pfd, 1, 0);
-        if (fl == -1 || (fl & O_ACCMODE) == O_RDONLY || (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)))) {
-            ::unlink(tmp.c_str());
+        struct stat so{};
+        bool bad = fl == -1 || (fl & O_ACCMODE) == O_RDONLY || ::fstat(STDOUT_FILENO, &so) != 0;
+        if (!bad && (S_ISFIFO(so.st_mode) || S_ISSOCK(so.st_mode))) {   // char devices (/dev/null) are fine
+            struct pollfd pfd{STDOUT_FILENO, POLLOUT, 0};
+            const int pr = ::poll(&pfd, 1, 0);
+            bad = pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL));
+        }
+        if (bad) {
             std::fprintf(stderr, "aimt-ingest: stdout is closed, read-only or broken; nothing published\n");
             return 2;
         }
-        const int rc = ::link(tmp.c_str(), out.c_str());
-        const int saved = errno;
-        ::unlink(tmp.c_str());
-        if (rc != 0) {
-            std::fprintf(stderr, "aimt-ingest: %s\n", saved == EEXIST ? "output exists; refusing to overwrite" : "cannot publish output file");
+        const int fd = ::open(out.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+        if (fd < 0) {
+            std::fprintf(stderr, "aimt-ingest: %s\n", errno == EEXIST ? "output exists; refusing to overwrite" : "cannot create output file");
             return 2;
         }
+        bool wrote = true;
+        for (std::size_t off = 0; wrote && off < mid.size();) {
+            const ssize_t n = ::write(fd, mid.data() + off, mid.size() - off);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) wrote = false; else off += std::size_t(n);
+        }
+        if (::close(fd) != 0) wrote = false;
+        if (!wrote) {   // we created it exclusively but may not delete a path in a shared directory: report only
+            std::fprintf(stderr, "aimt-ingest: write to output failed; the file may be incomplete\n");
+            return 2;
+        }
+        published = true;
     }
     if (std::fputs(json.c_str(), stdout) == EOF || std::fflush(stdout) != 0 || std::ferror(stdout)) {
         std::fprintf(stderr, "aimt-ingest: cannot write summary to stdout%s\n",
-                     tmp.empty() ? "" : " (output file was already published and is left in place)");
+                     !published ? "" : " (output file was already published and is left in place)");
         return 2;
     }
     return code;
