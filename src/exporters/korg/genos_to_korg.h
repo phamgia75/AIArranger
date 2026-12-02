@@ -84,7 +84,7 @@ struct MapOptions {
         MapOptions o;
         o.reference_mode = true;
         o.enable_casm_track_allocator = true;
-        o.enable_cv_split = false;
+        o.enable_cv_split = true;   // P7.1-M2: mandatory chord-mask CV split (no creative adaptation); else disjoint parts stack
         o.enable_drum_remap = false;
         o.megavoice_mode = quality::MegaVoiceMode::Preserve;
         o.enable_source_chord_normalization = false;

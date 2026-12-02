@@ -474,7 +474,8 @@ inline MixNormalizeStats normalizeElementMix(
                                     if ((ev.status & 0x0Fu) == ch && (ev.status & 0xF0u) == 0xB0u && ev.d1 == 11u) {
                                         const int sv = static_cast<int>(
                                             std::lround(static_cast<double>(ev.d2) * cc11_scale));
-                                        ev.d2 = static_cast<uint8_t>(std::clamp(sv, 1, 127));
+                                        // P7.1-M4: an authored in-section CC11=0 fade endpoint stays 0 (never clamped up to 1).
+                                        ev.d2 = static_cast<uint8_t>(std::clamp(sv, ev.d2 == 0u ? 0 : 1, 127));
                                     }
                                 }
                             }
@@ -570,6 +571,12 @@ inline MixNormalizeStats normalizeElementMix(
 // Bass Inversion, Wrap Around, LimitKeyRange, Retrigger, Guitar Mode,
 // per-element NTT overrides, 3-Band EQ, Sound matches, and XG SysEx FX/Mix/Drum
 // advisories. Always stamps hardwareVerified: false and L3 = NOT_TESTED.
+// P7.1-M5/M7: optional honest to-do content appended to the sheet (no native export, no hardware claim).
+struct StyleEditSheetExtras {
+    std::vector<std::string> compromise_lines;        // one line per allocation compromise (reason + manual option)
+    std::vector<std::string> unresolved_voice_lines;  // one line per unresolved / unsupported voice
+};
+
 inline std::string formatPa5xStyleEditSheetMd(
     const std::vector<StyleEditSheetTrackView>& track_advice,
     const importers::sff1::XgSysExSummary& xg,
@@ -578,7 +585,8 @@ inline std::string formatPa5xStyleEditSheetMd(
     const std::vector<StyleEditSheetCvEntry>& cv_entries = {},
     const std::vector<StyleEditSheetElementNttOverride>& element_ntt_overrides = {},
     uint16_t ppqn = 0,
-    uint32_t tempo_bpm = 0) noexcept {
+    uint32_t tempo_bpm = 0,
+    const StyleEditSheetExtras* extras = nullptr) noexcept {
     try {
         std::ostringstream out;
         out << "# Korg Pa5X Style Edit Parameter Sheet";
@@ -588,6 +596,12 @@ inline std::string formatPa5xStyleEditSheetMd(
         out << "\n\n";
         out << "> **Status:** `hardwareVerified: false` | `L3 = NOT_TESTED` — "
                "STRUCTURALLY VALID, NOT VERIFIED ON A PA5X HARDWARE UNIT.\n\n";
+        out << "### Export Maturity (5 tiers)\n\n";
+        out << "| Tier | Claim | Status |\n|---|---|---|\n";
+        out << "| 1 | Valid MIDI (SMF0, timing, note lifecycle) | `Tier 1: Valid MIDI` — checked offline |\n";
+        out << "| 2 | Offline-validated Korg SMF (KSV-001..020 + acceptance gate) | `Tier 2: Offline-Validated Korg SMF` — offline only |\n";
+        out << "| 3-4 | Imported on a Pa5X / verified playable | `Tier 3–4: NOT_TESTED / P7-M9 HOLD` — never imported, never listened to |\n";
+        out << "| 5 | Native Korg Style file | `Tier 5: Native Korg Style BLOCKED / Gate 4 HOLD` — this sheet is not a native export |\n\n";
 
         // 0. Pa5X Import SMF & CV1..CV6 Chord Table / Key-Chord Setup (P1-W1)
         out << "## 0. Pa5X Import SMF & CV1..CV6 Chord Table / Key-Chord Setup\n\n";
@@ -799,6 +813,22 @@ inline std::string formatPa5xStyleEditSheetMd(
             }
             out << "\n";
         }
+
+        // 4. Manual import checklist (P7.1-M7): what is left for the user; nothing here claims hardware compatibility.
+        out << "## 4. Manual Pa5X Import Checklist\n\n";
+        out << "- [ ] Back up the Pa5X first; work only in an empty scratch Style slot.\n";
+        out << "- [ ] Style Edit > Menu > Import/Export > Import SMF: pick `converted.mid`, tick Initialize, SHIFT + Execute.\n";
+        out << "- [ ] Set Key/Chord and the Chord Table per element (section 0); set NTR/NTT, wrap-around, key range, retrigger per track (section 1).\n";
+        out << "- [ ] Check the tempo shown after import; confirm Sounds (section 2) survived, otherwise set them by hand.\n";
+        if (extras && !extras->unresolved_voice_lines.empty()) {
+            out << "- [ ] Unresolved / unsupported voices (set by hand, nothing was invented):\n";
+            for (const auto& l : extras->unresolved_voice_lines) out << "  - " << mix_detail::escapeMarkdownCell(l) << "\n";
+        }
+        if (extras && !extras->compromise_lines.empty()) {
+            out << "- [ ] Allocation compromises (review decision required; nothing merged automatically):\n";
+            for (const auto& l : extras->compromise_lines) out << "  - " << mix_detail::escapeMarkdownCell(l) << "\n";
+        }
+        out << "- [ ] Audition every element across the chord families; mix balance by ear.\n\n";
 
         return out.str();
     } catch (...) {

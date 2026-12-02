@@ -96,7 +96,7 @@ int main() {
         TEST("MapOptions::reference() sets lossless-first structural defaults",
              ref.reference_mode &&
              ref.enable_casm_track_allocator &&
-             !ref.enable_cv_split &&
+             ref.enable_cv_split &&   // P7.1-M2: mandatory chord-mask CV split; creative adaptation stays off below
              !ref.enable_drum_remap &&
              ref.megavoice_mode == MegaVoiceMode::Preserve &&
              !ref.enable_source_chord_normalization &&

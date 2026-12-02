@@ -64,6 +64,13 @@ struct TrackAllocationCompromise {
     std::string       track_name;
     std::string       code = "STYLE_QUAL_TRACK_ALLOCATION_COMPROMISE";
     std::string       reason;
+    // P7.1-M5: why no partner was accepted (strongest rejected candidate) and what the user may do by hand.
+    std::string       blocking_reason;                  // e.g. "korg_5_acc_capacity_exhausted_plus_ntt_incompatible"
+    uint8_t           blocking_src_ch = 0xFF;           // occupant that blocked the strongest candidate merge (0xFF = none)
+    uint8_t           blocking_korg_ch = 0xFF;
+    std::string       blocking_detail;                  // (ntr,ntt,bass,note_low,note_high,rtr) of both tracks
+    bool              review_decision_required = true;  // never auto-accepted: the owner decides in Style Edit
+    std::string       manual_style_edit_note;
 };
 
 enum class FidelityBucket : uint8_t {
@@ -175,6 +182,20 @@ struct FidelityLedger {
     std::map<std::string, uint64_t> adaptation_reasons;
     std::map<std::string, uint64_t> suppression_reasons;
     std::map<std::string, uint64_t> synthesis_reasons;
+
+    // P7.1-M2: immutable raw-SOURCE diagnostics, captured from the parsed source BEFORE any target adaptation.
+    // converted.mid is a target-compatible conversion, never raw lossless source bytes.
+    uint64_t raw_source_note_count          = 0;
+    uint64_t raw_source_section_count       = 0;
+    uint64_t raw_source_track_count         = 0;
+    uint64_t raw_source_casm_track_count    = 0;
+    uint64_t raw_source_same_pitch_overlaps = 0;   // NoteOn while the same (section, channel, pitch) is still sounding
+    // NoteOns whose same-tick CC7/CC11 follows them in source order; the target always orders controllers before NoteOns
+    // on a tick (recorded as an adaptation, never silently "unchanged").
+    uint64_t raw_source_same_tick_cc_after_noteon_notes = 0;
+    // P7.1-M2: target-side lifecycle accounting.
+    uint64_t same_pitch_retrigger_closures  = 0;   // reason same_pitch_lifecycle_retrigger_close
+    uint64_t unrepresentable_same_tick_overlaps = 0;
 
     std::vector<VoiceRemapRecord>          voice_remaps;
     std::vector<MergeLedgerRecord>         merges;
@@ -697,6 +718,19 @@ inline std::string formatFidelityLedgerJson(const FidelityLedger& ledger) {
     os << "    \"notes_synthesized\": " << ledger.notes_synthesized << "\n";
     os << "  },\n";
 
+    os << "  \"raw_source_diagnostics\": {\n";
+    os << "    \"scope\": \"parsed source before any target adaptation; converted.mid is a target-compatible conversion, not raw lossless source bytes\",\n";
+    os << "    \"raw_source_note_count\": " << ledger.raw_source_note_count << ",\n";
+    os << "    \"raw_source_section_count\": " << ledger.raw_source_section_count << ",\n";
+    os << "    \"raw_source_track_count\": " << ledger.raw_source_track_count << ",\n";
+    os << "    \"raw_source_casm_track_count\": " << ledger.raw_source_casm_track_count << ",\n";
+    os << "    \"raw_source_same_pitch_overlaps\": " << ledger.raw_source_same_pitch_overlaps << ",\n";
+    os << "    \"raw_source_same_tick_cc_after_noteon_notes\": " << ledger.raw_source_same_tick_cc_after_noteon_notes << ",\n";
+    os << "    \"target_controller_before_noteon_order_applied\": true,\n";
+    os << "    \"target_same_pitch_retrigger_closures\": " << ledger.same_pitch_retrigger_closures << ",\n";
+    os << "    \"unrepresentable_same_tick_overlap\": " << ledger.unrepresentable_same_tick_overlaps << "\n";
+    os << "  },\n";
+
     os << "  \"adaptation_reasons\": ";
     ledger_detail::writeReasonMap(os, ledger.adaptation_reasons, "  ");
     os << ",\n";
@@ -758,6 +792,12 @@ inline std::string formatFidelityLedgerJson(const FidelityLedger& ledger) {
            << ", \"track_name\": \"" << ledger_detail::jsonEscape(c.track_name) << "\""
            << ", \"code\": \"" << ledger_detail::jsonEscape(c.code) << "\""
            << ", \"reason\": \"" << ledger_detail::jsonEscape(c.reason) << "\""
+           << ", \"blocking_reason\": \"" << ledger_detail::jsonEscape(c.blocking_reason) << "\""
+           << ", \"blocking_src_ch\": " << int(c.blocking_src_ch)
+           << ", \"blocking_korg_ch\": " << int(c.blocking_korg_ch)
+           << ", \"blocking_detail\": \"" << ledger_detail::jsonEscape(c.blocking_detail) << "\""
+           << ", \"review_decision_required\": " << (c.review_decision_required ? "true" : "false")
+           << ", \"manual_style_edit_note\": \"" << ledger_detail::jsonEscape(c.manual_style_edit_note) << "\""
            << "}";
     }
     if (!ledger.compromises.empty()) os << "\n  ";

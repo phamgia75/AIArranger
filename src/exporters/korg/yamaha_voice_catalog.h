@@ -409,6 +409,7 @@ struct VoiceIdentityEvidence {
     bool               is_catalog_megavoice = false;
     bool               is_catalog_sart = false;
     std::string        conflict_detail;
+    uint8_t            propagated_from_src = 255;  // P7.1-M3: donor src channel of a same-tuple propagation (255 = none)
 };
 
 // ── Safe Tokenizer & Unified Yamaha Track-Name Abbreviation Lexicon ──────────
@@ -568,6 +569,11 @@ inline bool nameSuggestsDncOrArticulation(const std::vector<std::string>& tokens
 }
 
 } // namespace yamaha_lex_detail
+
+// P7.1-M3: true for "", "Channel 5", "Track 3", "Ch 2", "Part 14", "Acc 1", digits only (synthesized fallback names).
+inline bool isGenericYamahaTrackName(std::string_view name) {
+    return yamaha_lex_detail::isGenericTrackName(yamaha_lex_detail::tokenizeSafeWords(name));
+}
 
 struct YamahaTrackNameMatch {
     TimbreSubFamily sub;
