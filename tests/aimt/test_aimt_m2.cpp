@@ -219,7 +219,7 @@ static void parserTests() {
     rejects(mut("120.0", "NaN"), "NaN tempo");
     rejects(mut("120.0", "Infinity"), "Infinity tempo");
     rejects(mut("120.0", "-Infinity"), "-Infinity tempo");
-    rejects(mut("120.0", "1e999"), "overflow tempo", "not finite");
+    rejects(mut("120.0", "1e999"), "overflow tempo", "range");
     rejects(mut("0.9,\"excluded\"", "NaN,\"excluded\""), "NaN reliability");
     rejects(mut("aimt_transcription_v1", "aimt_transcription_v2"), "schema mismatch", "schema");
     rejects(mut("{\"schema\":\"aimt_transcription_v1\",", "{"), "missing schema", "missing key");
@@ -324,7 +324,35 @@ static AimtTranscription parsed(const std::string& j = kBase) {
     return {};
 }
 
+// Max simultaneous sounding count per (channel, pitch); a legal lifecycle never exceeds 1.
+static int maxDepthKorg(const korg::Style& st) {
+    int worst = 0;
+    for (const auto& e : st.elements) {
+        std::map<int, int> d;
+        for (const auto& ev : e.events) {
+            const int key = (ev.status & 0x0F) << 8 | ev.d1;
+            if ((ev.status & 0xF0) == 0x90) worst = std::max(worst, ++d[key]);
+            else --d[key];
+        }
+    }
+    return worst;
+}
+static int maxDepthUasf(const ai_arranger::uasf::StyleDefinition& st) {
+    int worst = 0;
+    for (const auto& sec : st.sections)
+        for (const auto& t : sec.tracks) {
+            std::map<int, int> d;
+            for (const auto& ev : t.events) {
+                const int key = ev.channel << 8 | ev.data1;
+                if (ev.type == ai_arranger::uasf::MidiEventType::NoteOn) worst = std::max(worst, ++d[key]);
+                else --d[key];
+            }
+        }
+    return worst;
+}
+
 static void checkStyleInvariants(const IngestResult& r, const AimtTranscription& tr) {
+    CHECK(maxDepthKorg(r.korg_style) <= 1 && maxDepthUasf(r.style) <= 1);
     CHECK(r.ok && r.validate_errors.empty());
     CHECK(korg::validate(r.korg_style).empty());
     CHECK(!r.hardware_verified && r.l3_status == "NOT_TESTED");
@@ -461,6 +489,145 @@ static void ingestTests() {
     CHECK(made > 150);
 }
 
+
+static std::string replaceAll(std::string s, const std::string& a, const std::string& b) {
+    for (size_t p = 0; (p = s.find(a, p)) != std::string::npos; p += b.size()) s.replace(p, a.size(), b);
+    return s;
+}
+
+static AimtTranscription oneTrack(const char* role, uint8_t ch, std::vector<AimtNote> notes, int8_t transpose = 0) {
+    AimtTranscription t;
+    t.ppqn = 480; t.tempo_bpm = 120; t.num = 4; t.den = 4;
+    t.sections.push_back({"s1", 0, 1, transpose, "main"});
+    AimtTrack tk;
+    tk.role = role; tk.korg_channel = ch; tk.section_id = "s1"; tk.reliability = 1.0; tk.notes = std::move(notes);
+    t.tracks.push_back(std::move(tk));
+    return t;
+}
+
+static void round2Tests() {
+    // P1-1: reliability stays double; 0.499999999 must not round up to 0.5.
+    {
+        auto t = oneTrack("DRUM", korg::kDrumCh, {{0, 100, 36, 100, 0}});
+        t.tracks[0].reliability = 0.499999999;
+        const auto r = ingest(t, 0.5);
+        CHECK(!r.ok && r.included_tracks == 0 && r.excluded_tracks.size() == 1);
+        auto j = parseAimtTranscriptionV1(mut("\"reliability\":0.9", "\"reliability\":0.499999999"));
+        auto* pt = std::get_if<AimtTranscription>(&j);
+        CHECK(pt && double(pt->tracks[0].reliability) == 0.499999999);
+        if (pt) { pt->tracks.resize(1); const auto r2 = ingest(*pt, 0.5); CHECK(r2.included_tracks == 0 && r2.excluded_tracks.size() == 1); }
+        t.tracks[0].reliability = 0.5;
+        CHECK(ingest(t, 0.5).ok);
+    }
+    // P1-2: direct API validates every invariant before any division / conversion.
+    {
+        const AimtTranscription good = oneTrack("BASS", korg::kBassCh, {{0, 100, 40, 100, 0}, {200, 100, 41, 100, 0}});
+        CHECK(ingest(good, 0.5).ok);
+        auto bad = [&](const char* name, auto&& f, double minrel = 0.5) {
+            AimtTranscription t = good;
+            f(t);
+            const auto r = ingest(t, minrel);
+            if (r.ok || r.error.empty()) { std::printf("FAIL direct API accepted/blank error: %s\n", name); ++g_fail; }
+        };
+        bad("den 0", [](auto& t) { t.den = 0; });
+        bad("den 3", [](auto& t) { t.den = 3; });
+        bad("num 0", [](auto& t) { t.num = 0; });
+        bad("num 13", [](auto& t) { t.num = 13; });
+        bad("ppqn 0", [](auto& t) { t.ppqn = 0; });
+        bad("ppqn 95", [](auto& t) { t.ppqn = 95; });
+        bad("ppqn 70000", [](auto& t) { t.ppqn = 70000; });
+        bad("tempo 0", [](auto& t) { t.tempo_bpm = 0; });
+        bad("tempo NaN", [](auto& t) { t.tempo_bpm = std::numeric_limits<double>::quiet_NaN(); });
+        bad("tempo inf", [](auto& t) { t.tempo_bpm = std::numeric_limits<double>::infinity(); });
+        bad("tempo 301", [](auto& t) { t.tempo_bpm = 301; });
+        bad("minrel -1", [](auto&) {}, -1.0);
+        bad("minrel 2", [](auto&) {}, 2.0);
+        bad("minrel NaN", [](auto&) {}, std::numeric_limits<double>::quiet_NaN());
+        bad("empty section id", [](auto& t) { t.sections[0].id = ""; t.tracks[0].section_id = ""; });
+        bad("dup section id", [](auto& t) { t.sections.push_back(t.sections[0]); });
+        bad("bars 0", [](auto& t) { t.sections[0].bars = 0; });
+        bad("bars 65", [](auto& t) { t.sections[0].bars = 65; });
+        bad("bars huge", [](auto& t) { t.sections[0].bars = 0xFFFFFFFFu; });
+        bad("transpose 12", [](auto& t) { t.sections[0].transpose_to_cmajor7 = 12; });
+        bad("transpose -12", [](auto& t) { t.sections[0].transpose_to_cmajor7 = -12; });
+        bad("role_guess", [](auto& t) { t.sections[0].role_guess = "verse"; });
+        bad("role unknown", [](auto& t) { t.tracks[0].role = "GUITAR"; });
+        bad("channel mismatch", [](auto& t) { t.tracks[0].korg_channel = korg::kDrumCh; });
+        bad("channel 0", [](auto& t) { t.tracks[0].korg_channel = 0; });
+        bad("unknown section ref", [](auto& t) { t.tracks[0].section_id = "zz"; });
+        bad("dup (section, role)", [](auto& t) { t.tracks.push_back(t.tracks[0]); });
+        bad("reliability NaN", [](auto& t) { t.tracks[0].reliability = std::numeric_limits<double>::quiet_NaN(); });
+        bad("reliability 1.5", [](auto& t) { t.tracks[0].reliability = 1.5; });
+        bad("reliability -0.1", [](auto& t) { t.tracks[0].reliability = -0.1; });
+        bad("dur 0", [](auto& t) { t.tracks[0].notes[0].dur = 0; });
+        bad("pitch 200", [](auto& t) { t.tracks[0].notes[0].pitch = 200; });
+        bad("vel 0", [](auto& t) { t.tracks[0].notes[0].vel = 0; });
+        bad("vel 200", [](auto& t) { t.tracks[0].notes[0].vel = 200; });
+        bad("non-monotonic", [](auto& t) { t.tracks[0].notes[0].tick = 500; });
+        bad("tick+dur overflow", [](auto& t) { t.tracks[0].notes[1] = {0xFFFFFFF0u, 0x20u, 40, 100, 0}; });
+        bad("tick+dur > length", [](auto& t) { t.tracks[0].notes[1].dur = 1800; });
+        bad("note conf NaN", [](auto& t) { t.tracks[0].notes[0].conf = std::numeric_limits<float>::quiet_NaN(); });
+        bad("no sections", [](auto& t) { t.sections.clear(); t.tracks.clear(); });
+        // Exactly at the length is allowed (clamped by ingest).
+        AimtTranscription edge = good;
+        edge.tracks[0].notes[1].dur = 1920 - 200;
+        CHECK(ingest(edge, 0.5).ok);
+    }
+    // P1-3: overlapping same-channel same-(folded)-pitch notes keep a legal lifecycle in BOTH models.
+    {
+        // transposed: pitch 0 and 12 both fold to 12
+        auto t = oneTrack("BASS", korg::kBassCh, {{0, 100, 0, 100, 0}, {50, 100, 12, 90, 0}});
+        const auto r = ingest(t, 0.5);
+        CHECK(r.ok);
+        checkStyleInvariants(r, t);
+        CHECK(maxDepthKorg(r.korg_style) == 1 && maxDepthUasf(r.style) == 1);
+        const auto bass = eventsOn(r, 0, korg::kBassCh);
+        CHECK(bass.size() == 4 && bass[1].tick == 50 && (bass[1].status & 0xF0) == 0x80 && bass[2].tick == 50 && bass[2].d2 == 90);
+        CHECK(r.overlap_trimmed == 1);
+        // same tick collision: one note survives
+        auto t2 = oneTrack("BASS", korg::kBassCh, {{100, 50, 12, 100, 0}, {100, 80, 0, 70, 0}});
+        const auto r2 = ingest(t2, 0.5);
+        CHECK(r2.ok && maxDepthKorg(r2.korg_style) == 1 && maxDepthUasf(r2.style) == 1);
+        CHECK(eventsOn(r2, 0, korg::kBassCh).size() == 2 && r2.emitted_notes == 1 && r2.overlap_dropped == 1);
+        // DRUM, no transposition, same pitch overlapping
+        auto t3 = oneTrack("DRUM", korg::kDrumCh, {{0, 200, 36, 100, 0}, {100, 50, 36, 100, 0}, {120, 10, 38, 100, 0}});
+        const auto r3 = ingest(t3, 0.5);
+        CHECK(r3.ok && maxDepthKorg(r3.korg_style) == 1 && maxDepthUasf(r3.style) == 1 && r3.emitted_notes == 3);
+        // note clamped at the bar end followed by nothing: still fine; chained overlaps
+        auto t4 = oneTrack("ACC1", korg::kAcc1Ch, {{0, 300, 60, 100, 0}, {10, 300, 60, 100, 0}, {20, 300, 60, 100, 0}});
+        const auto r4 = ingest(t4, 0.5);
+        CHECK(r4.ok && maxDepthKorg(r4.korg_style) == 1 && maxDepthUasf(r4.style) == 1 && r4.emitted_notes == 3);
+    }
+    // P2-1: \uXXXX decoding to UTF-8; surrogate pairs; lone surrogates rejected.
+    {
+        const std::string lit = replaceAll(kBase, "\"s1\"", "\"\xC3\xA9\"");
+        const std::string esc = replaceAll(kBase, "\"s1\"", "\"\\u00e9\"");
+        const auto a = parseAimtTranscriptionV1(lit), b = parseAimtTranscriptionV1(esc);
+        CHECK(std::holds_alternative<AimtTranscription>(a) && std::holds_alternative<AimtTranscription>(b));
+        if (auto* tb = std::get_if<AimtTranscription>(&b)) {
+            CHECK(tb->sections[0].id == "\xC3\xA9" && tb->tracks[0].section_id == "\xC3\xA9");
+            if (auto* ta = std::get_if<AimtTranscription>(&a)) CHECK(ta->sections[0].id == tb->sections[0].id);
+        }
+        const auto sp = parseAimtTranscriptionV1(replaceAll(kBase, "\"s1\"", "\"\\ud83d\\ude00\""));
+        const auto* tsp = std::get_if<AimtTranscription>(&sp);
+        CHECK(tsp && tsp->sections[0].id == "\xF0\x9F\x98\x80");
+        rejects(replaceAll(kBase, "\"s1\"", "\"\\ud800\""), "lone high surrogate", "surrogate");
+        rejects(replaceAll(kBase, "\"s1\"", "\"\\udc00\""), "lone low surrogate", "surrogate");
+        rejects(replaceAll(kBase, "\"s1\"", "\"\\ud800\\u0041\""), "high + non-low", "surrogate");
+        rejects(replaceAll(kBase, "\"s1\"", "\"\\ud800x\""), "high + raw char", "surrogate");
+        rejects(replaceAll(kBase, "\"s1\"", "\"\\u00zz\""), "bad hex");
+        rejects(replaceAll(kBase, "\"s1\"", "\"a\xFF\""), "invalid raw UTF-8", "UTF-8");
+        rejects(replaceAll(kBase, "\"s1\"", "\"\xC0\x80\""), "overlong UTF-8", "UTF-8");
+    }
+    // P2-2: strtod ERANGE (underflow and overflow) rejected; true zeros accepted.
+    {
+        rejects(mut("\"reliability\":0.9", "\"reliability\":1e-9999"), "underflow", "range");
+        rejects(mut("\"reliability\":0.9", "\"reliability\":1e9999"), "overflow");
+        for (const char* z : {"0", "0.0", "0e0", "-0.0", "0.0e+0"})
+            CHECK(std::holds_alternative<AimtTranscription>(parseAimtTranscriptionV1(mut("\"reliability\":0.9", std::string("\"reliability\":") + z))));
+    }
+}
+
 // ── CLI ──────────────────────────────────────────────────────────────────
 static int sh(const std::string& cmd) {
     const int rc = std::system(cmd.c_str());
@@ -524,10 +691,29 @@ static void cliTests(const std::string& cli) {
     CHECK(sh(c + " " + q(in) + " --min-reliability 2 > /dev/null 2>&1") == 2);
     CHECK(sh(c + " " + q(in) + " --min-reliability nan > /dev/null 2>&1") == 2);
     CHECK(sh(c + " " + q(in) + " --bogus > /dev/null 2>&1") == 2);
-    // Unwritable stdout (closed fd): exit 2, and nothing published.
+    // Unwritable stdout (closed fd): exit 2 (the file is published first, atomically, so it may exist).
     const fs::path out4 = dir / "out4.mid";
     CHECK(sh(c + " " + q(in) + " --out-mid " + q(out4) + " >&- 2> /dev/null") == 2);
-    CHECK(!fs::exists(out4));
+    // P2-4: a failed publication prints NO ok:true on stdout and exits 2.
+    const fs::path so = dir / "so.json";
+    auto noOk = [&](const char* name, const fs::path& target) {
+        const int rc = sh(c + " " + q(in) + " --out-mid " + q(target) + " > " + q(so) + " 2> /dev/null");
+        if (rc != 2 || slurp(so).find("\"ok\":true") != std::string::npos) { std::printf("FAIL publish failure case: %s rc=%d\n", name, rc); ++g_fail; }
+    };
+    noOk("existing file", out);
+    noOk("symlink", link);
+    noOk("dangling symlink", dangling);
+    noOk("missing parent", dir / "no_such_dir" / "x.mid");
+    CHECK(slurp(so).empty());
+    // P2-3: non-regular input (FIFO, directory) fails cleanly without blocking.
+    const fs::path fifo = dir / "fifo.json";
+    CHECK(::mkfifo(fifo.c_str(), 0600) == 0);
+    CHECK(sh(c + " " + q(fifo) + " > /dev/null 2>&1") == 2);
+    CHECK(sh(c + " " + q(dir) + " > /dev/null 2>&1") == 2);
+    // Input larger than the 16 MiB cap is refused.
+    const fs::path huge = dir / "huge.json";
+    { std::ofstream h(huge, std::ios::binary); std::string blk(1 << 20, ' '); for (int i = 0; i < 17; ++i) h << blk; }
+    CHECK(sh(c + " " + q(huge) + " > /dev/null 2>&1") == 2);
     fs::remove_all(dir);
 }
 
@@ -535,6 +721,7 @@ int main(int argc, char** argv) {
     beatTests();
     parserTests();
     ingestTests();
+    round2Tests();
     if (argc > 1) cliTests(argv[1]);
     else { std::printf("FAIL missing CLI path argument\n"); ++g_fail; }
     std::printf(g_fail ? "FAILED: %d\n" : "ALL PASSED\n", g_fail);

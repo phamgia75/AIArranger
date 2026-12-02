@@ -24,7 +24,7 @@ struct AimtTrack {
     std::string role;                 // DRUM|PERC|BASS|ACC1..ACC5
     uint8_t korg_channel = 0;         // kBassCh, kDrumCh, kPercCh, kAcc1Ch..+4
     std::string section_id;
-    float reliability = 0;
+    double reliability = 0;       // double: a 0.499999999 must never round up to 0.5 before the gate
     bool excluded = false;
     std::string exclude_reason;
     std::vector<AimtNote> notes;
@@ -50,6 +50,10 @@ struct AimtTranscription {
 inline uint64_t sectionLengthTicks(uint32_t bars, uint32_t ppqn, uint32_t num, uint32_t den) {
     return uint64_t{bars} * num * ppqn * 4 / den;
 }
+
+// Every cross-field and range invariant of a transcription (also run by ingest() on directly built input).
+// Returns an empty string when valid, otherwise the first violation. Never divides before ranges are checked.
+std::string validateTranscription(const AimtTranscription& t);
 
 // Never throws; the string alternative is the rejection reason.
 std::variant<AimtTranscription, std::string> parseAimtTranscriptionV1(std::string_view json);

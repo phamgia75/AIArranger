@@ -1,7 +1,10 @@
 // aimt-ingest <input.json> [--min-reliability <0..1>] [--out-mid <output.mid>]
 // Exit: 0 ok, 10 parse/ingest/validation rejected, 2 I/O or CLI error.
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,13 +41,13 @@ static std::string summary(bool ok, const std::string& err, const ingest::Ingest
 
 int main(int argc, char** argv) {
     std::string in, out;
-    float minRel = 0.5f;
+    double minRel = 0.5;
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--min-reliability") && i + 1 < argc) {
             char* end = nullptr;
             const double v = std::strtod(argv[++i], &end);
             if (*end || !(v >= 0.0 && v <= 1.0)) { std::fprintf(stderr, "aimt-ingest: --min-reliability must be in [0,1]\n"); return 2; }
-            minRel = float(v);
+            minRel = v;
         } else if (!std::strcmp(argv[i], "--out-mid") && i + 1 < argc && out.empty()) out = argv[++i];
         else if (in.empty() && argv[i][0] != '-') in = argv[i];
         else { in.clear(); break; }
@@ -53,19 +56,29 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: aimt-ingest <input.json> [--min-reliability <0..1>] [--out-mid <output.mid>]\n");
         return 2;
     }
+    // One descriptor for check and read (no stat/open race); O_NONBLOCK so a FIFO cannot hang the open.
+    const int fd = ::open(in.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     struct stat st{};
-    if (::stat(in.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || std::size_t(st.st_size) > ingest::kMaxJsonBytes) {
+    if (fd < 0 || ::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || std::size_t(st.st_size) > ingest::kMaxJsonBytes) {
+        if (fd >= 0) ::close(fd);
         std::fprintf(stderr, "aimt-ingest: input missing, not a regular file, or larger than 16 MiB\n");
         return 2;
     }
-    std::string text(std::size_t(st.st_size), '\0');
-    std::FILE* f = std::fopen(in.c_str(), "rb");
-    if (!f || std::fread(text.data(), 1, text.size(), f) != text.size()) {
-        if (f) std::fclose(f);
-        std::fprintf(stderr, "aimt-ingest: cannot read input\n");
-        return 2;
+    std::string text;
+    for (;;) {   // the file may grow after fstat: cap the bytes actually read
+        char buf[65536];
+        const ssize_t n = ::read(fd, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) { ::close(fd); std::fprintf(stderr, "aimt-ingest: cannot read input\n"); return 2; }
+        if (n == 0) break;
+        text.append(buf, std::size_t(n));
+        if (text.size() > ingest::kMaxJsonBytes) {
+            ::close(fd);
+            std::fprintf(stderr, "aimt-ingest: input larger than 16 MiB\n");
+            return 2;
+        }
     }
-    std::fclose(f);
+    ::close(fd);
 
     int code = 0;
     std::string json;
@@ -84,13 +97,14 @@ int main(int argc, char** argv) {
             else mid.assign(w.bytes.begin(), w.bytes.end());
         }
     }
-    if (std::fputs(json.c_str(), stdout) == EOF || std::fflush(stdout) != 0 || std::ferror(stdout)) {
-        std::fprintf(stderr, "aimt-ingest: cannot write to stdout\n");
-        return 2;
-    }
+    // Publish first: "ok":true must never be printed for a file that was not written.
     if (code == 0 && !out.empty()) {
         std::string err;
         if (!dsp::writeFileNoClobber(out, mid, err)) { std::fprintf(stderr, "aimt-ingest: %s\n", err.c_str()); return 2; }
+    }
+    if (std::fputs(json.c_str(), stdout) == EOF || std::fflush(stdout) != 0 || std::ferror(stdout)) {
+        std::fprintf(stderr, "aimt-ingest: cannot write to stdout\n");
+        return 2;
     }
     return code;
 }

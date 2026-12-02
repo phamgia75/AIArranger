@@ -16,6 +16,31 @@ namespace {
 
 namespace korg = ai_arranger::exporters::korg;
 
+void appendUtf8(std::string& o, uint32_t c) {
+    if (c < 0x80) o.push_back(char(c));
+    else if (c < 0x800) { o.push_back(char(0xC0 | c >> 6)); o.push_back(char(0x80 | (c & 0x3F))); }
+    else if (c < 0x10000) { o.push_back(char(0xE0 | c >> 12)); o.push_back(char(0x80 | (c >> 6 & 0x3F))); o.push_back(char(0x80 | (c & 0x3F))); }
+    else { o.push_back(char(0xF0 | c >> 18)); o.push_back(char(0x80 | (c >> 12 & 0x3F))); o.push_back(char(0x80 | (c >> 6 & 0x3F))); o.push_back(char(0x80 | (c & 0x3F))); }
+}
+
+// Strict UTF-8 (no overlongs, no surrogates, <= U+10FFFF).
+bool validUtf8(const std::string& s) {
+    for (std::size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        const std::size_t n = c < 0x80 ? 1 : (c >= 0xC2 && c <= 0xDF) ? 2 : (c >= 0xE0 && c <= 0xEF) ? 3 : (c >= 0xF0 && c <= 0xF4) ? 4 : 0;
+        if (!n || i + n > s.size()) return false;
+        uint32_t cp = n == 1 ? c : n == 2 ? c & 0x1F : n == 3 ? c & 0x0F : c & 0x07;
+        for (std::size_t k = 1; k < n; ++k) {
+            const unsigned char cc = static_cast<unsigned char>(s[i + k]);
+            if ((cc & 0xC0) != 0x80) return false;
+            cp = cp << 6 | (cc & 0x3F);
+        }
+        if ((n == 3 && cp < 0x800) || (n == 4 && (cp < 0x10000 || cp > 0x10FFFF)) || (cp >= 0xD800 && cp <= 0xDFFF)) return false;
+        i += n;
+    }
+    return true;
+}
+
 struct Fail { std::string msg; };   // internal control flow only; caught in parseAimtTranscriptionV1
 
 // Pass 1: strict RFC 8259 syntax + depth bound, no allocation. Pass 2 (Reader) can then assume well-formedness.
@@ -143,11 +168,29 @@ public:
                 case 'r': out.push_back('\r'); break;
                 case 'b': out.push_back('\b'); break;
                 case 'f': out.push_back('\f'); break;
-                case 'u': {   // keep ASCII only; anything else is not valid in this schema's identifiers
-                    const unsigned v = unsigned(std::strtoul(std::string(s_.substr(i_ + 1, 4)).c_str(), nullptr, 16));
+                case 'u': {
+                    auto hex4 = [&](std::size_t at) -> long {
+                        if (at + 4 > s_.size()) return -1;
+                        long v = 0;
+                        for (std::size_t k = 0; k < 4; ++k) {
+                            const char h = s_[at + k];
+                            const int d = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : -1;
+                            if (d < 0) return -1;
+                            v = v * 16 + d;
+                        }
+                        return v;
+                    };
+                    long cp = hex4(i_ + 1);
+                    if (cp < 0) fail("bad \\u escape");
                     i_ += 4;
-                    if (v == 0 || v > 0x7E) fail("non-ASCII or NUL escape in string");
-                    out.push_back(char(v));
+                    if (cp >= 0xD800 && cp <= 0xDBFF) {   // high surrogate: must be followed by \uDC00..DFFF
+                        const long lo = (i_ + 2 < s_.size() && s_[i_ + 1] == '\\' && s_[i_ + 2] == 'u') ? hex4(i_ + 3) : -1;
+                        if (lo < 0xDC00 || lo > 0xDFFF) fail("lone high surrogate in string");
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        i_ += 6;
+                    } else if (cp >= 0xDC00 && cp <= 0xDFFF) fail("lone low surrogate in string");
+                    if (cp == 0) fail("NUL escape in string");
+                    appendUtf8(out, uint32_t(cp));
                     break;
                 }
                 default: out.push_back(e);
@@ -156,6 +199,7 @@ public:
         }
         ++i_;
         if (out.size() > 4096) fail("string too long");
+        if (!validUtf8(out)) fail("string is not valid UTF-8");
         return out;
     }
     // Integer token only ("1.0" and "1e3" are wrong types).
@@ -179,8 +223,10 @@ public:
         if (i_ == b) fail(std::string(what) + ": expected number");
         const std::string tok(s_.substr(b, i_ - b));
         errno = 0;
-        const double v = std::strtod(tok.c_str(), nullptr);
-        if (!std::isfinite(v)) fail(std::string(what) + ": not finite");
+        char* endp = nullptr;
+        const double v = std::strtod(tok.c_str(), &endp);
+        if (errno == ERANGE) fail(std::string(what) + ": number out of range (overflow/underflow)");
+        if (endp != tok.c_str() + tok.size() || !std::isfinite(v)) fail(std::string(what) + ": not finite");
         if (v < lo || v > hi) fail(std::string(what) + " out of range");
         return v;
     }
@@ -300,7 +346,7 @@ AimtTranscription readDoc(std::string_view json) {
                         have_role = true;
                     }},
                     {"section_id", strField(tr.section_id)},
-                    {"reliability", [&] { tr.reliability = float(R.real("reliability", 0.0, 1.0)); }},
+                    {"reliability", [&] { tr.reliability = R.real("reliability", 0.0, 1.0); }},
                     {"excluded", [&] { tr.excluded = R.boolean("excluded"); }},
                     {"exclude_reason", strField(tr.exclude_reason)},
                     {"notes", [&] {
@@ -331,25 +377,8 @@ AimtTranscription readDoc(std::string_view json) {
     t.num = uint8_t(sig_n);
     t.den = uint8_t(sig_d);
 
-    // Cross-field rules.
-    std::set<std::pair<std::string, std::string>> role_section;
-    for (std::size_t ti = 0; ti < t.tracks.size(); ++ti) {
-        const auto& tr = t.tracks[ti];
-        const std::string at = "track " + std::to_string(ti) + " (" + tr.role + "): ";
-        const AimtSection* sec = nullptr;
-        for (const auto& s : t.sections) if (s.id == tr.section_id) sec = &s;
-        if (!sec) throw Fail{at + "unknown section_id '" + tr.section_id + "'"};
-        if (!role_section.insert({tr.role, tr.section_id}).second) throw Fail{at + "duplicate (role, section_id)"};
-        const uint64_t len = sectionLengthTicks(sec->bars, t.ppqn, t.num, t.den);
-        uint32_t prev = 0;
-        for (std::size_t ni = 0; ni < tr.notes.size(); ++ni) {
-            const auto& n = tr.notes[ni];
-            if (n.tick < prev) throw Fail{at + "non-monotonic note ticks at note " + std::to_string(ni)};
-            prev = n.tick;
-            if (uint64_t{n.tick} + n.dur > len)
-                throw Fail{at + "note " + std::to_string(ni) + " tick+dur exceeds section length " + std::to_string(len)};
-        }
-    }
+    const std::string bad = validateTranscription(t);
+    if (!bad.empty()) throw Fail{bad};
     return t;
 }
 
@@ -366,6 +395,54 @@ std::variant<AimtTranscription, std::string> parseAimtTranscriptionV1(std::strin
     } catch (...) {   // bad_alloc etc.: still fail closed, never propagate
         return std::string("internal error while parsing");
     }
+}
+
+
+std::string validateTranscription(const AimtTranscription& t) {
+    // Ranges first: nothing below divides or converts until these hold.
+    if (t.ppqn < kMinPpqn || t.ppqn > kMaxPpqn) return "ppqn out of range";
+    if (!std::isfinite(t.tempo_bpm) || t.tempo_bpm < 20.0 || t.tempo_bpm > 300.0) return "tempo_bpm out of range";
+    if (t.num < 1 || t.num > 12) return "time_sig numerator out of range";
+    if (t.den != 2 && t.den != 4 && t.den != 8) return "time_sig denominator must be 2, 4 or 8";
+    if (t.sections.size() > kMaxSections) return "too many sections";
+    if (t.tracks.size() > kMaxTracks) return "too many tracks";
+    std::set<std::string> ids;
+    for (const auto& s : t.sections) {
+        if (s.id.empty()) return "empty section id";
+        if (!ids.insert(s.id).second) return "duplicate section id '" + s.id + "'";
+        if (s.bars < 1 || s.bars > kMaxSectionBars) return "section '" + s.id + "': bars out of range";
+        if (s.transpose_to_cmajor7 < -11 || s.transpose_to_cmajor7 > 11) return "section '" + s.id + "': transpose_to_cmajor7 out of range";
+        if (s.role_guess != "main" && s.role_guess != "fill" && s.role_guess != "intro" && s.role_guess != "ending")
+            return "section '" + s.id + "': role_guess must be main|fill|intro|ending";
+    }
+    std::set<std::pair<std::string, std::string>> role_section;
+    for (std::size_t ti = 0; ti < t.tracks.size(); ++ti) {
+        const auto& tr = t.tracks[ti];
+        const std::string at = "track " + std::to_string(ti) + " (" + tr.role + "): ";
+        const uint8_t ch = channelForRole(tr.role);
+        if (ch == 0xFF) return at + "unknown track role '" + tr.role + "'";
+        if (ch != tr.korg_channel) return at + "korg_channel does not match role";
+        if (!std::isfinite(tr.reliability) || tr.reliability < 0.0 || tr.reliability > 1.0) return at + "reliability out of range";
+        if (tr.notes.size() > kMaxNotesPerTrack) return at + "too many notes in a track";
+        const AimtSection* sec = nullptr;
+        for (const auto& s : t.sections) if (s.id == tr.section_id) sec = &s;
+        if (!sec) return at + "unknown section_id '" + tr.section_id + "'";
+        if (!role_section.insert({tr.role, tr.section_id}).second) return at + "duplicate (role, section_id)";
+        const uint64_t len = sectionLengthTicks(sec->bars, t.ppqn, t.num, t.den);
+        uint32_t prev = 0;
+        for (std::size_t ni = 0; ni < tr.notes.size(); ++ni) {
+            const auto& n = tr.notes[ni];
+            const std::string nat = at + "note " + std::to_string(ni) + ": ";
+            if (n.dur == 0) return nat + "dur must be > 0";
+            if (n.pitch > 127) return nat + "pitch out of range";
+            if (n.vel < 1 || n.vel > 127) return nat + "vel out of range";
+            if (!std::isfinite(n.conf) || n.conf < 0.f || n.conf > 1.f) return nat + "conf out of range";
+            if (n.tick < prev) return at + "non-monotonic note ticks at note " + std::to_string(ni);
+            prev = n.tick;
+            if (uint64_t{n.tick} + uint64_t{n.dur} > len) return nat + "tick+dur exceeds section length " + std::to_string(len);
+        }
+    }
+    return {};
 }
 
 }  // namespace ai_arranger::aimt::ingest

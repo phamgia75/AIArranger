@@ -30,10 +30,11 @@ uasf::TrackRole uasfRole(const std::string& r) {
 
 }  // namespace
 
-IngestResult ingest(const AimtTranscription& tr, float min_reliability) {
+IngestResult ingest(const AimtTranscription& tr, double min_reliability) {
     IngestResult res;
     auto fail = [&](std::string m) { res.ok = false; res.error = std::move(m); return res; };
-    if (!(min_reliability >= 0.f && min_reliability <= 1.f)) return fail("min_reliability must be in [0,1]");
+    if (!(min_reliability >= 0.0 && min_reliability <= 1.0)) return fail("min_reliability must be in [0,1]");   // also rejects NaN
+    if (const std::string bad = validateTranscription(tr); !bad.empty()) return fail("invalid transcription: " + bad);
     if (tr.sections.empty()) return fail("no sections");
 
     res.korg_style.ppqn = uint16_t(tr.ppqn);
@@ -84,23 +85,42 @@ IngestResult ingest(const AimtTranscription& tr, float min_reliability) {
             ut.midi_channel = t.korg_channel;
             ut.role = uasfRole(t.role);
             ut.is_drum = t.role == "DRUM";
-            uint32_t emitted = 0;
+
+            // Final (transposed, folded, clamped) notes, then a legal per-pitch lifecycle: a note still sounding when
+            // the next same-pitch note starts is cut at that tick; a same-tick duplicate is coalesced (later wins).
+            struct N { uint32_t on, off; uint8_t pitch, vel; };
+            std::vector<N> notes;
             for (const auto& n : t.notes) {
                 if (uint64_t{n.tick} + 1 >= len) { ++res.dropped_notes; continue; }   // would need on == off tick
                 const uint8_t p = melodic ? foldMelodic(int(n.pitch) + sec.transpose_to_cmajor7) : n.pitch;
-                const uint32_t off = uint32_t(std::min<uint64_t>(uint64_t{n.tick} + n.dur, len - 1));
-                evs.push_back({n.tick, true, t.korg_channel, p, n.vel});
-                evs.push_back({off, false, t.korg_channel, p, 0});
-                ut.events.push_back({uasf::MidiEventType::NoteOn, t.korg_channel, p, n.vel, n.tick});
-                ut.events.push_back({uasf::MidiEventType::NoteOff, t.korg_channel, p, 0, off});
-                ++emitted;
+                notes.push_back({n.tick, uint32_t(std::min<uint64_t>(uint64_t{n.tick} + n.dur, len - 1)), p, n.vel});
+            }
+            std::stable_sort(notes.begin(), notes.end(), [](const N& a, const N& b) { return a.on < b.on; });
+            std::vector<N> kept;
+            int last[128];
+            std::fill(std::begin(last), std::end(last), -1);   // index in `kept` of the latest note per pitch
+            for (const N& n : notes) {
+                int& li = last[n.pitch];
+                if (li >= 0 && kept[std::size_t(li)].off > n.on) {
+                    if (kept[std::size_t(li)].on == n.on) { kept[std::size_t(li)] = n; ++res.overlap_dropped; continue; }
+                    kept[std::size_t(li)].off = n.on;
+                    ++res.overlap_trimmed;
+                }
+                li = int(kept.size());
+                kept.push_back(n);
+            }
+            for (const N& n : kept) {
+                evs.push_back({n.on, true, t.korg_channel, n.pitch, n.vel});
+                evs.push_back({n.off, false, t.korg_channel, n.pitch, 0});
+                ut.events.push_back({uasf::MidiEventType::NoteOn, t.korg_channel, n.pitch, n.vel, n.on});
+                ut.events.push_back({uasf::MidiEventType::NoteOff, t.korg_channel, n.pitch, 0, n.off});
             }
             std::stable_sort(ut.events.begin(), ut.events.end(), [](const auto& a, const auto& b) {
                 if (a.tick != b.tick) return a.tick < b.tick;
                 return a.type == uasf::MidiEventType::NoteOff && b.type != uasf::MidiEventType::NoteOff;
             });
             ++res.included_tracks;
-            res.emitted_notes += emitted;
+            res.emitted_notes += uint32_t(kept.size());
             us.tracks.push_back(std::move(ut));
         }
         // NoteOff first at equal ticks: a retrigger releases before it strikes; on != off tick is guaranteed above.
