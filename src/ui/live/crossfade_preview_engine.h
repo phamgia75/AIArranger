@@ -88,24 +88,27 @@ struct ReferenceAudioBuffer {
         const uint64_t riff_size = u32(4);
         if (riff_size < 4 || 8 + riff_size > size) { err = "RIFF size is inconsistent with the file size"; return std::nullopt; }
         const std::size_t end = std::size_t(8 + riff_size);        // container_end: nothing is read past it
-        uint32_t tag = 0, ch = 0, rate = 0, align = 0, bits = 0;
+        uint32_t tag = 0, ch = 0, rate = 0, align = 0, bits = 0, valid = 0;
         std::size_t doff = 0, dlen = 0;
         bool fmt = false, data = false;
         for (std::size_t pos = 12; pos + 8 <= end && !(fmt && data);) {
             const std::size_t csz = u32(pos + 4), body = pos + 8;
-            if (csz > end - body) { err = "chunk exceeds the RIFF container"; return std::nullopt; }
+            if (uint64_t{body} + csz + (csz & 1u) > end) { err = "chunk (with its RIFF pad byte) exceeds the container"; return std::nullopt; }
             if (std::memcmp(d + pos, "fmt ", 4) == 0) {
                 if (csz < 16) { err = "short fmt chunk"; return std::nullopt; }
                 tag = u16(body); ch = u16(body + 2); rate = u32(body + 4); align = u16(body + 12); bits = u16(body + 14); fmt = true;
+                valid = bits;
                 if (tag == 0xFFFE) {                                 // WAVE_FORMAT_EXTENSIBLE: only the two standard subformats
                     if (csz < 40) { err = "short extensible fmt chunk"; return std::nullopt; }
                     const uint32_t cb = u16(body + 16);
                     if (cb < 22 || cb > csz - 18) { err = "bad extensible cbSize"; return std::nullopt; }
-                    if (u16(body + 18) != bits) { err = "wValidBitsPerSample differs from bits per sample"; return std::nullopt; }
+                    valid = u16(body + 18);
                     const uint32_t sub = u16(body + 24);
                     const uint8_t guid_tail[14]  /* GUID bytes 2..15 */ = {0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71};
                     if ((sub != 1 && sub != 3) || std::memcmp(d + body + 26, guid_tail, 14) != 0) { err = "unsupported extensible subformat"; return std::nullopt; }
                     tag = sub;
+                    // PCM: 1..container bits (left-aligned, e.g. 24 in 32); float: exactly 32
+                    if (valid < 1 || valid > bits || (tag == 3 && valid != 32)) { err = "bad wValidBitsPerSample"; return std::nullopt; }
                 }
             } else if (std::memcmp(d + pos, "data", 4) == 0) { doff = body; dlen = csz; data = true; }
             pos = body + csz + (csz & 1u);
@@ -125,9 +128,9 @@ struct ReferenceAudioBuffer {
             for (uint32_t c = 0; c < ch; ++c, p += bp) {
                 const std::size_t o = std::size_t(p - d);
                 if (tag == 3) { const uint32_t x = u32(o); std::memcpy(&v[c], &x, 4); }
-                else if (bits == 16) v[c] = float(int16_t(u16(o))) / 32768.f;
-                else if (bits == 24) v[c] = float(int32_t((uint32_t(d[o]) << 8) | (uint32_t(d[o + 1]) << 16) | (uint32_t(d[o + 2]) << 24)) >> 8) / 8388608.f;
-                else v[c] = float(double(int32_t(u32(o))) / 2147483648.0);
+                else if (bits == 16) v[c] = float(int16_t(u16(o)) >> (16 - valid)) / float(1u << (valid - 1));
+                else if (bits == 24) v[c] = float(int32_t((uint32_t(d[o]) << 8) | (uint32_t(d[o + 1]) << 16) | (uint32_t(d[o + 2]) << 24)) >> (32 - valid)) / float(1u << (valid - 1));
+                else v[c] = float(double(int32_t(u32(o)) >> (32 - valid)) / double(1ull << (valid - 1)));   // valid == 32: exact /2^31
             }
             c0[i] = v[0];
             c1[i] = ch == 2 ? v[1] : v[0];

@@ -206,7 +206,31 @@ int main() {
         { auto a = ext(3, 32, 32, 22, -1, dfl); CHECK(ReferenceAudioBuffer::fromWavBytes(a.data(), a.size(), e)); }
         { auto a = ext(1, 16, 16, 22, 0, dd);   CHECK(!ReferenceAudioBuffer::fromWavBytes(a.data(), a.size(), e)); }     // forged GUID, last byte
         { auto a = ext(1, 16, 16, 22, 13, dd);  CHECK(!ReferenceAudioBuffer::fromWavBytes(a.data(), a.size(), e)); }     // forged GUID, middle byte
-        { auto a = ext(1, 16, 12, 22, -1, dd);  CHECK(!ReferenceAudioBuffer::fromWavBytes(a.data(), a.size(), e)); }     // wValidBitsPerSample mismatch
+        { auto a = ext(1, 16, 17, 22, -1, dd);  CHECK(!ReferenceAudioBuffer::fromWavBytes(a.data(), a.size(), e)); }     // valid bits > container bits
+        { auto a = ext(1, 16, 0, 22, -1, dd);   CHECK(!ReferenceAudioBuffer::fromWavBytes(a.data(), a.size(), e)); }     // valid bits 0
+        { auto a = ext(1, 32, 33, 22, -1, dd);  CHECK(!ReferenceAudioBuffer::fromWavBytes(a.data(), a.size(), e)); }     // valid bits 33
+        { auto a = ext(3, 32, 24, 22, -1, dfl); CHECK(!ReferenceAudioBuffer::fromWavBytes(a.data(), a.size(), e)); }     // float must be 32 valid bits
+        {   // 24-in-32 left-aligned PCM: the 8 unused low bits are ignored, normalisation is exact
+            auto le = [](uint32_t x) { return std::vector<uint8_t>{uint8_t(x), uint8_t(x >> 8), uint8_t(x >> 16), uint8_t(x >> 24)}; };
+            auto a = ext(1, 32, 24, 22, -1, le(0x4000005Au));  auto r = ReferenceAudioBuffer::fromWavBytes(a.data(), a.size(), e);
+            CHECK(r && r->left[0] == 0.5f);
+            auto n = ext(1, 32, 24, 22, -1, le(0xC00000FFu));  r = ReferenceAudioBuffer::fromWavBytes(n.data(), n.size(), e);
+            CHECK(r && r->left[0] == -0.5f);
+            auto mn = ext(1, 32, 24, 22, -1, le(0x80000013u)); r = ReferenceAudioBuffer::fromWavBytes(mn.data(), mn.size(), e);
+            CHECK(r && r->left[0] == -1.0f);
+            auto mx = ext(1, 32, 24, 22, -1, le(0x7FFFFFFFu)); r = ReferenceAudioBuffer::fromWavBytes(mx.data(), mx.size(), e);
+            CHECK(r && r->left[0] == float(8388607.0 / 8388608.0));
+            auto v16 = ext(1, 16, 12, 22, -1, {0x34, 0x12});   r = ReferenceAudioBuffer::fromWavBytes(v16.data(), v16.size(), e);   // 12-in-16: 0x1234 >> 4 = 0x123
+            CHECK(r && r->left[0] == float(0x123) / 2048.f);
+        }
+        {   // RIFF odd-length chunks need their pad byte inside the container
+            const std::vector<uint8_t> three{0x00, 0x00, 0x40};
+            auto nopad = wav(1, 1, 8000, 24, three);                              CHECK(!ReferenceAudioBuffer::fromWavBytes(nopad.data(), nopad.size(), e));   // data chunk last, pad missing
+            auto padded = wav(1, 1, 8000, 24, three); padded.push_back(0);
+            padded = setRiff(padded, uint32_t(padded.size() - 8));                CHECK(ReferenceAudioBuffer::fromWavBytes(padded.data(), padded.size(), e));
+            auto padOutside = padded; padOutside = setRiff(padOutside, uint32_t(padded.size() - 9));   // pad byte is in the file but outside the container
+            CHECK(!ReferenceAudioBuffer::fromWavBytes(padOutside.data(), padOutside.size(), e));
+        }
         { auto a = ext(1, 16, 16, 65535, -1, dd); CHECK(!ReferenceAudioBuffer::fromWavBytes(a.data(), a.size(), e)); }   // cbSize past the fmt chunk
         { auto a = ext(1, 16, 16, 21, -1, dd);  CHECK(!ReferenceAudioBuffer::fromWavBytes(a.data(), a.size(), e)); }     // cbSize < 22
         { auto a = ext(3, 16, 16, 22, -1, dd);  CHECK(!ReferenceAudioBuffer::fromWavBytes(a.data(), a.size(), e)); }     // float must be 32-bit
