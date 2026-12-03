@@ -2585,6 +2585,7 @@ int main() {
                          asyncOk && asyncBad);
                     {   // AIMT-M4: Original <-> MIDI preview wiring; default state is the unchanged MIDI-only host
                         auto lv = std::make_unique<app::LiveHostComponent>();
+                        lv->setAutoAttachAudioBus(false);   // never open a real audio device in the smoke; the bus is marked active by hook
                         TEST("M4 preview: default is MIDI-only (balance 1.0, no reference, no peaks)",
                              lv->crossfade().balance() == 1.0f && !lv->crossfade().hasReference() && lv->referencePeakCount() == 0);
                         const fs::path wavp = root / "ref_m4.wav";
@@ -2618,9 +2619,30 @@ int main() {
                         lv->balanceSlider().setValue(100.0, juce::sendNotificationSync);
                         TEST("M4 preview: the Original <-> MIDI slider drives the engine balance", moved && lv->crossfade().balance() == 1.0f);
                         TEST("M4 preview: completed reference loader threads are reaped", lv->loaderThreadCount() == 0 || (pump(100), lv->loaderThreadCount() == 0));
-                        TEST("M4 preview: the balance slider is disabled and labelled while no audio output is attached",
-                             !lv->balanceSlider().isEnabled() && lv->balanceSlider().getTooltip().contains("not connected to an audio output") &&
-                             find<juce::Label>(*lv, juce::String::fromUTF8("Original \xE2\x86\x94 MIDI (preview bus pending audio output)")) != nullptr);
+                        TEST("M4B bus: slider disabled + honest label while the audio bus is inactive, even with a reference loaded",
+                             !lv->audioBusActive() && !lv->balanceSlider().isEnabled() && lv->balanceSlider().getTooltip().contains("Disabled until an audio output bus is active") &&
+                             find<juce::Label>(*lv, "Audio output bus inactive (no audio output device)") != nullptr && !lv->crossfade().playing());
+                        lv->setAudioBusActiveForTest(48000.0, true);
+                        TEST("M4B bus: bus active AND reference loaded -> slider enabled", lv->audioBusActive() && lv->crossfade().hasReference() && lv->balanceSlider().isEnabled());
+                        lv->setAudioBusActiveForTest(48000.0, false);
+                        TEST("M4B bus: bus detached -> slider disabled again", !lv->balanceSlider().isEnabled());
+                        lv->setAudioBusActiveForTest(48000.0, true);
+                        lv->crossfade().clearReference();
+                        lv->updateBalanceState();
+                        TEST("M4B bus: bus active but no reference -> slider disabled, label says to load a WAV",
+                             !lv->balanceSlider().isEnabled() && find<juce::Label>(*lv, "Audio output bus active - load a reference WAV") != nullptr);
+                        lv->loadReferenceAudioAsync(juce::File(wavp.string()));
+                        for (int i = 0; i < 100 && !lv->crossfade().hasReference(); ++i) pump(20);
+                        pump(100);
+                        TEST("M4B bus: reloading a reference with the bus active re-enables the slider", lv->balanceSlider().isEnabled());
+                        lv->setAudioBusActiveForTest(44100.0, true);     // device rate changed: the 48 kHz WAV is re-decoded and resampled off-RT
+                        for (int i = 0; i < 100 && lv->crossfade().referenceRate() != 44100; ++i) pump(20);
+                        pump(100);
+                        TEST("M4B bus: a device-rate change republishes the reference resampled to the new rate", lv->crossfade().referenceRate() == 44100 && lv->balanceSlider().isEnabled());
+                        lv->setAudioBusActiveForTest(48000.0, true);
+                        for (int i = 0; i < 100 && lv->crossfade().referenceRate() != 48000; ++i) pump(20);
+                        pump(100);
+                        TEST("M4B bus: and back to 48 kHz; loader threads reaped", lv->crossfade().referenceRate() == 48000 && lv->loaderThreadCount() == 0);
                         {   // rapid repeated requests coalesce onto ONE worker; the newest wins; everything is reaped
                             lv->crossfade().clearReference();
                             size_t peak = 0;
@@ -2639,6 +2661,7 @@ int main() {
                         }
                         for (int i = 0; i < 50; ++i) lv->loadReferenceAudioAsync(juce::File(wavp.string()));
                         lv->loadReferenceAudioAsync(juce::File(wavp.string()));
+                        lv->setAudioBusActiveForTest(44100.0, true);                      // a rate-change reload is also in flight
                         lv.reset();                                                       // destruction mid-load cancels, joins and drops the result
                         pump(200);
                         TEST("M4 preview: destruction mid-reference-load (with a burst queued) is safe and joins its worker", true);

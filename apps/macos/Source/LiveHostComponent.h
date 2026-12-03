@@ -14,6 +14,8 @@
 #include <optional>
 #include <thread>
 #include <vector>
+#include <array>
+#include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "LiveHostDriver.h"
 #include "ui/live/crossfade_preview_engine.h"
@@ -55,6 +57,17 @@ public:
     void loadReferenceAudioAsync(const juce::File& f);
     ui::live::CrossfadePreviewEngine& crossfade() { return crossfade_; }
     juce::Slider& balanceSlider() { return balanceSlider_; }
+    // Real audio output bus (AIMT-M4B). A JUCE AudioDeviceManager feeds crossfade_.renderBlock() from its device callback. The
+    // MIDI side of the bus is SILENCE: the engine's MIDI goes out over CoreMIDI to an external synth and is not rendered here, so
+    // this bus only makes the Original reference audible (faded by the slider while the transport plays).
+    // The device opens lazily on the first successful reference load (autoAttach) or via attachAudioBus(); no device => the
+    // balance slider stays disabled with "Audio output bus inactive". The slider needs BOTH an active bus and a reference.
+    void attachAudioBus();
+    void detachAudioBus();
+    bool audioBusActive() const { return busActive_.load(); }
+    void setAutoAttachAudioBus(bool a) { autoAttachBus_ = a; }
+    void setAudioBusActiveForTest(double sampleRate, bool active);   // smoke hook: marks the bus active without a device
+    void updateBalanceState();
     juce::String referenceLabelText() const { return refLabel_.getText(); }
     size_t referencePeakCount() const { return refPeaks_.size(); }
 
@@ -62,6 +75,7 @@ private:
     void timerCallback() override;     // message thread: poll snapshot -> labels
     void refreshDevices();
     void reapLoadWorkers();
+    void busChanged();
     void loadStyleDialog();
     void loadReferenceDialog();
     void applyLoadedStyle(const uasf::StyleDefinition& style, const juce::File& f);
@@ -75,6 +89,22 @@ private:
     juce::Label   refLabel_, balanceLabel_;
     juce::TextButton refBtn_{"Reference Audio..."};
     ui::live::CrossfadePreviewEngine crossfade_;
+    // Audio-thread callback: stereo out = crossfade(silent MIDI bus, reference). No allocation, lock or syscall (ADR-013).
+    struct BusCallback : juce::AudioIODeviceCallback {
+        explicit BusCallback(LiveHostComponent& o) : owner(o) {}
+        void audioDeviceAboutToStart(juce::AudioIODevice* d) override;
+        void audioDeviceStopped() override { owner.busActive_.store(false); }
+        void audioDeviceError(const juce::String&) override { owner.busActive_.store(false); }
+        void audioDeviceIOCallbackWithContext(const float* const*, int, float* const* out, int nOut, int n,
+                                              const juce::AudioIODeviceCallbackContext&) override;
+        LiveHostComponent& owner;
+        std::array<float, 4096> zeros{};
+    };
+    BusCallback busCb_{*this};
+    juce::AudioDeviceManager adm_;        // destroyed (callback stopped) before crossfade_, the loader state and the labels
+    std::atomic<bool> busActive_{false};
+    bool busAttached_ = false, autoAttachBus_ = true, lastPlaying_ = false;   // message thread only
+    juce::File refFile_;                  // last requested reference: re-decoded (off-RT) when the bus sample rate changes
     std::vector<float> refPeaks_;         // message thread; precomputed off-RT, the strip only draws these
     juce::Rectangle<int> waveBounds_;
     std::atomic<unsigned> refGen_{0};

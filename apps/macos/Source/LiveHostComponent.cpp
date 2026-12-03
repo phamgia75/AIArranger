@@ -151,12 +151,11 @@ LiveHostComponent::LiveHostComponent() {
     balanceSlider_.setRange(0.0, 100.0, 1.0);
     balanceSlider_.setValue(100.0, juce::dontSendNotification);
     balanceSlider_.setTextValueSuffix("% MIDI");
-    balanceSlider_.setTooltip("Disabled: the Original <-> MIDI preview bus is not connected to an audio output yet, so moving this would change nothing you can hear.");
-    balanceSlider_.setEnabled(false);
-    balanceLabel_.setText(juce::String::fromUTF8("Original \xE2\x86\x94 MIDI (preview bus pending audio output)"), juce::dontSendNotification);
+    updateBalanceState();   // disabled until an audio output bus is active AND a reference is loaded
     balanceLabel_.setColour(juce::Label::textColourId, juce::Colours::grey);
     balanceSlider_.onValueChange = [this] { crossfade_.setBalance(float(balanceSlider_.getValue() / 100.0)); };
     refLabel_.setText("Reference: none (MIDI only)", juce::dontSendNotification);
+    crossfade_.setPlaying(false);          // the reference only sounds while the transport plays
     refLabel_.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
     refBtn_.onClick = [this] { loadReferenceDialog(); };
     addAndMakeVisible(balanceSlider_);
@@ -168,6 +167,7 @@ LiveHostComponent::LiveHostComponent() {
 }
 
 LiveHostComponent::~LiveHostComponent() {
+    detachAudioBus();                            // FIRST: removeAudioCallback/close wait for an in-flight callback, so none runs below
     ++loadGen_;                                  // pending callAsync results become no-ops
     ++refGen_;
     {
@@ -280,6 +280,71 @@ size_t LiveHostComponent::loaderThreadCount() const {
     return loadWorkers_.size() + (refWorkerRunning_ ? 1u : 0u);
 }
 
+void LiveHostComponent::BusCallback::audioDeviceAboutToStart(juce::AudioIODevice* d) {
+    if (d == nullptr || d->getActiveOutputChannels().countNumberOfSetBits() < 2 || d->getCurrentSampleRate() < 4000.0) {
+        owner.busActive_.store(false);
+        return;
+    }
+    owner.crossfade_.setSampleRate(d->getCurrentSampleRate());
+    owner.busActive_.store(true);
+    juce::MessageManager::callAsync([self = juce::Component::SafePointer<LiveHostComponent>(&owner)] { if (self != nullptr) self->busChanged(); });
+}
+
+void LiveHostComponent::BusCallback::audioDeviceIOCallbackWithContext(const float* const*, int, float* const* out, int nOut, int n,
+                                                                      const juce::AudioIODeviceCallbackContext&) {
+    for (int ch = 0; ch < nOut; ++ch) if (out[ch] != nullptr) juce::FloatVectorOperations::clear(out[ch], n);
+    if (nOut < 2 || out[0] == nullptr || out[1] == nullptr) return;
+    for (int done = 0; done < n;) {
+        const int c = std::min<int>(n - done, int(zeros.size()));
+        owner.crossfade_.renderBlock(zeros.data(), zeros.data(), out[0] + done, out[1] + done, c);
+        done += c;
+    }
+}
+
+void LiveHostComponent::attachAudioBus() {
+    if (busAttached_) return;
+    const juce::String err = adm_.initialise(0, 2, nullptr, true);
+    if (err.isNotEmpty()) { updateBalanceState(); return; }
+    busAttached_ = true;
+    adm_.addAudioCallback(&busCb_);           // calls audioDeviceAboutToStart -> busActive_
+    updateBalanceState();
+}
+
+void LiveHostComponent::detachAudioBus() {
+    adm_.removeAudioCallback(&busCb_);        // blocks until a running callback has returned
+    adm_.closeAudioDevice();
+    busActive_.store(false);
+    busAttached_ = false;
+}
+
+void LiveHostComponent::setAudioBusActiveForTest(double sampleRate, bool active) {
+    if (active) crossfade_.setSampleRate(sampleRate);
+    busActive_.store(active);
+    busChanged();
+}
+
+// Bus (re)started or its rate changed: the published reference must match the device rate, so decode + resample it again off-RT.
+void LiveHostComponent::busChanged() {
+    if (busActive_.load() && refFile_ != juce::File{} && !loadPending_) {
+        const auto want = uint32_t(crossfade_.sampleRate() + 0.5);
+        if (crossfade_.referenceRate() != want) loadReferenceAudioAsync(refFile_);
+    }
+    updateBalanceState();
+}
+
+void LiveHostComponent::updateBalanceState() {
+    const bool bus = busActive_.load(), ref = crossfade_.hasReference();
+    const bool en = bus && ref;
+    const juce::String text = !bus ? "Audio output bus inactive (no audio output device)"
+                            : !ref ? "Audio output bus active - load a reference WAV"
+                                   : juce::String::fromUTF8("Original \xE2\x86\x94 MIDI (MIDI side is external, silent on this bus)");
+    if (balanceSlider_.isEnabled() != en) balanceSlider_.setEnabled(en);
+    if (balanceLabel_.getText() != text) balanceLabel_.setText(text, juce::dontSendNotification);
+    balanceLabel_.setColour(juce::Label::textColourId, en ? juce::Colours::white : juce::Colours::grey);
+    balanceSlider_.setTooltip(en ? "Original (0) to MIDI (100); plays only while the transport runs."
+                                 : "Disabled until an audio output bus is active AND a reference WAV is loaded.");
+}
+
 void LiveHostComponent::reapRefWorker() {
     bool finished;
     { std::lock_guard<std::mutex> lk(refMu_); finished = !refWorkerRunning_; }
@@ -290,6 +355,7 @@ void LiveHostComponent::reapRefWorker() {
 // decoding). At most ONE reference worker thread exists at any time; it exits when no request is left.
 void LiveHostComponent::loadReferenceAudioAsync(const juce::File& f) {
     reapRefWorker();
+    refFile_ = f;
     const auto gen = ++refGen_;
     bool start = false;
     {
@@ -317,8 +383,9 @@ void LiveHostComponent::refWorkerMain() {
             refCancel_.store(false);        // under the lock: a newer request sets it again after this point
         }
         std::string err;
-        auto buf = std::make_shared<std::optional<ui::live::ReferenceAudioBuffer>>(
-            ui::live::ReferenceAudioBuffer::loadWav(req.file.getFullPathName().toStdString(), err, &refCancel_));
+        auto loaded = ui::live::ReferenceAudioBuffer::loadWav(req.file.getFullPathName().toStdString(), err, &refCancel_);
+        if (loaded) loaded = ui::live::ReferenceAudioBuffer::resampled(*loaded, uint32_t(crossfade_.sampleRate() + 0.5), err, &refCancel_);   // off-RT, to the bus rate
+        auto buf = std::make_shared<std::optional<ui::live::ReferenceAudioBuffer>>(std::move(loaded));
         if (err == "cancelled") continue;   // superseded: go straight to the newest request
         juce::MessageManager::callAsync([self, req, buf, err] {
             if (self == nullptr) return;
@@ -332,6 +399,8 @@ void LiveHostComponent::refWorkerMain() {
                 self->refLabel_.setText("Reference load failed: " + juce::String(perr), juce::dontSendNotification);
             }
             self->repaint(self->waveBounds_);
+            self->updateBalanceState();
+            if (self->autoAttachBus_ && self->crossfade_.hasReference()) self->attachAudioBus();
         });
     }
 }
@@ -360,6 +429,8 @@ void LiveHostComponent::loadStyleDialog() {
 void LiveHostComponent::timerCallback() {
     reapLoadWorkers();
     const auto s = driver_.facade().snapshot();
+    if (s.playing != lastPlaying_) { lastPlaying_ = s.playing; crossfade_.setPlaying(s.playing); }
+    updateBalanceState();
 
     chordLabel_.setText(formatChord(s), juce::dontSendNotification);
     sectionLabel_.setText("Section: " + juce::String(s.section) +
