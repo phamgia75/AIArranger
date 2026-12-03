@@ -263,6 +263,9 @@ public:
     bool isRunning() const noexcept { return running_; }
     // Called on the engine tick thread right after every tick (atomics only, no allocation or lock). Set before start().
     void setTickHook(void (*fn)(void*), void* ctx) noexcept { tickHook_ = fn; tickCtx_ = ctx; }
+    // Test seam: runs on the producer thread right after the engine step, before the silence marker; `stopTick` = a Stop/PANIC executed in it.
+    // Lets a test emit what a scheduled Note On due in the Stop tick would send. Set only while the tick is paused.
+    void setEngineOutputHookForTest(void (*fn)(void*, bool), void* ctx) noexcept { outputHookCtx_.store(ctx, std::memory_order_relaxed); outputHook_.store(fn, std::memory_order_release); }
 
 private:
     static constexpr uint64_t kRing = 512, kUrgent = 64, kUrgentReserve = 2;
@@ -297,7 +300,7 @@ private:
         const uint64_t urgentTail = urgentTail_.load(std::memory_order_acquire);
         if (auto h = urgentHook_.exchange(nullptr, std::memory_order_acq_rel)) h(urgentHookCtx_.load(std::memory_order_relaxed));   // test seam: a request lands mid-tick
         const uint64_t tail2 = tail_.load(std::memory_order_acquire);
-        bool sawStop = false, sawStart = false;
+        bool sawStop = false, sawStart = false, markerPending = false;
         for (int n = 0; n < kMaxDrain; ++n) {
             const bool haveP = head < tail2, haveU = uh < urgentTail;
             if (!haveP && !haveU) break;
@@ -305,19 +308,25 @@ private:
             const bool fromPending = pSeq < uSeq;
             if (fromPending && head >= tail1) break;             // seen only through tail2: its urgent predecessors may not be visible yet
             const Slot& s = fromPending ? ring_[head % kRing] : urgentRing_[uh % kUrgent];
+            // Stop / PANIC followed by another command in the SAME tick (a restart): that tick's output holds the restart's first notes, so the
+            // marker must go in front of it, not behind it. (A mid-loop engine step would consume a Sync-Start chord too early.)
+            if (markerPending && s.cmd.cmd != Cmd::Stop && s.cmd.cmd != Cmd::Panic) { tap_.pushSilence(); markerPending = false; }
             if (!apply(s.cmd)) break;                            // facade full: leave it at the head for the next tick
             drainedSeq_ = s.seq;
             sawStop  = sawStop  || s.cmd.cmd == Cmd::Stop || s.cmd.cmd == Cmd::Panic;   // PANIC stops the transport too
+            if (s.cmd.cmd == Cmd::Stop || s.cmd.cmd == Cmd::Panic) markerPending = true;
             sawStart = sawStart || s.cmd.cmd == Cmd::Start;
             if (fromPending) ++head; else ++uh;
         }
         head_.store(head, std::memory_order_release);
         urgentHead_.store(uh, std::memory_order_release);
-        // The engine's real Stop / PANIC emit Note Offs and CCs, never a Stop MIDI event: put the internal synth's silence marker into
-        // the stream HERE (this thread is the tap's only producer), before this tick's output, so it is FIFO-ordered with the MIDI around it.
-        if (sawStop) tap_.pushSilence();
         facade_.tick(samples);
+        // The engine's real Stop / PANIC emit Note Offs and CCs, never a Stop MIDI event. The internal synth's silence marker goes in AFTER
+        // the tick that executed it (this thread is the tap's only producer): FIFO behind every note that tick emitted, e.g. a swing-delayed
+        // Note On due in the Stop tick, and before anything a later tick sends.
         const auto snap = facade_.snapshot();
+        if (auto h = outputHook_.load(std::memory_order_acquire)) h(outputHookCtx_.load(std::memory_order_relaxed), markerPending);
+        if (markerPending && !snap.playing) tap_.pushSilence();   // playing again (a chord restarted it in this tick): its notes must not be muted
         // A restart is invisible in `playing` alone (Stop+Start or Stop+Sync-Start chord in one tick, position 0 before and after).
         if (snap.playing && (!prevPlaying_ || sawStop || sawStart || snap.positionTicks < prevPos_)) ++restartGen_;
         prevPlaying_ = snap.playing;
@@ -364,6 +373,8 @@ private:
     std::atomic<void*> urgentHookCtx_{nullptr};
     std::atomic<bool> inTick_{false};
     std::atomic<bool> tickPaused_{false};   // test seam: lets a test queue several commands that then drain in ONE tick
+    std::atomic<void (*)(void*, bool)> outputHook_{nullptr};
+    std::atomic<void*> outputHookCtx_{nullptr};
     void (*tickHook_)(void*) = nullptr;
     void* tickCtx_ = nullptr;
     bool                         running_{false};

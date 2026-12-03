@@ -120,6 +120,8 @@ struct FakeSynth final : IMidiAudioSynth {
     void midi(uint8_t s, uint8_t a, uint8_t b) noexcept override {
         const uint8_t t = s & 0xF0, ch = s & 0x0F;
         ++evCount;
+        if (log.size() < log.capacity()) log.push_back({s, a, b});
+        if (t == 0xB0 && a == 121) ++n121;
         if (t == 0xC0) { prog[ch] = a; progAt[ch] = evCount; }
         else if (t == 0xE0) bend[ch] = a | (b << 7);
         else if (t == 0xB0 && a != 120 && a != 123 && a != 121) cc[ch][a] = b;
@@ -136,7 +138,9 @@ struct FakeSynth final : IMidiAudioSynth {
     bool held() const { for (auto x : notes) if (x) return true; return false; }
     std::shared_ptr<FakeState> st; bool failPrepare; float amp; std::array<uint8_t, 16 * 128> notes{};
     long evCount = 0, firstNoteOn = -1; int prog[16] = {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1}; long progAt[16] = {};
-    int cc[16][128] = {}; int bend[16] = {};
+    int cc[16][128] = {}; int bend[16] = {}; int n121 = 0; std::vector<std::array<uint8_t, 3>> log = [] { std::vector<std::array<uint8_t, 3>> v; v.reserve(1 << 15); return v; }();
+    long indexOf(uint8_t st, int d1 = -1, int d2 = -1, long from = 0) const { for (long i = from; i < long(log.size()); ++i) if (log[i][0] == st && (d1 < 0 || log[i][1] == d1) && (d2 < 0 || log[i][2] == d2)) return i; return -1; }
+    long count(uint8_t st, int d1 = -1) const { long n = 0; for (auto& l : log) n += l[0] == st && (d1 < 0 || l[1] == d1); return n; }
 };
 struct StubOut final : midi::IMidiOutputProvider {
     std::vector<midi::MidiOutDeviceInfo> enumerate() override { return {}; }
@@ -373,6 +377,106 @@ static void run() {
                 TEST((name + ": notes were sounding, then the executed command silences the bus exactly").toRawUTF8(), peak > (realDls ? 1e-3 : 0.1) && silent);
                 if (!realDls) TEST((name + ": the synth received all-sound-off (CC120/123 x16)").toRawUTF8(), st->soundOffs >= 1);
             }
+        }
+    }
+    {   // round 2, P1-1 + P2-1: generation-tagged toggle
+        auto st = std::make_shared<FakeState>(); auto* fk = new FakeSynth(st);
+        StubOut stub; TapMidiOutputProvider tap(stub); MidiSynthBus bus(tap.ring());
+        bus.setSynth(std::unique_ptr<IMidiAudioSynth>(fk)); bus.prepare(48000.0);
+        bus.beginBlock();
+        tap.send(ev(MidiEventType::NoteOn, 0, 60, 100)); bus.beginBlock(); bus.renderChunk(32);
+        const bool sounding = fk->held() && near(bus.left()[31], 0.4f);
+        const int offs = st->soundOffs;
+        bus.setWanted(false); bus.setWanted(true);                       // OFF then ON before a single audio callback
+        bus.beginBlock(); bus.renderChunk(32);
+        TEST("M4C R2 P1-1: OFF->ON between two audio blocks still silences the old voices (all-sound-off fired, no held note)",
+             sounding && st->soundOffs > offs && !fk->held() && bus.left()[31] == 0.f);
+        bus.setWanted(false); bus.beginBlock();
+        tap.send(ev(MidiEventType::NoteOn, 0, 61, 100));                 // produced while OFF, after the last OFF callback
+        bus.setWanted(true);
+        bus.beginBlock(); bus.renderChunk(32);
+        TEST("M4C R2 P2-1: a Note On produced while OFF never sounds when ON arrives", !fk->held() && bus.left()[31] == 0.f);
+        tap.send(ev(MidiEventType::NoteOn, 0, 62, 100));
+        bus.beginBlock(); bus.renderChunk(32);
+        TEST("M4C R2 P2-1: a Note On produced after ON does sound", fk->held() && near(bus.left()[31], 0.4f));
+        // a delayed producer that captured the old generation before the toggle
+        const uint64_t oldGen = MidiEventRing::genOf(tap.ring().toggleState());
+        bus.setWanted(false); bus.beginBlock();
+        tap.ring().pushWithGen({0x90, 63, 100}, oldGen);
+        bus.beginBlock(); bus.renderChunk(32);
+        const bool offQuiet = !fk->held() && bus.left()[31] == 0.f;
+        bus.setWanted(true); bus.beginBlock();
+        tap.ring().pushWithGen({0x90, 64, 100}, oldGen);
+        tap.ring().pushWithGen({0xB0 | 3, 7, 77}, oldGen);                // stale controller: tracked and applied, never a note
+        bus.beginBlock(); bus.renderChunk(32);
+        TEST("M4C R2 P1-1: a producer that read the pre-toggle generation cannot start a note (OFF or after ON); its controller still lands",
+             offQuiet && !fk->held() && fk->cc[3][7] == 77);
+    }
+    {   // round 2, P2-2: a bank select is pending until the next Program Change
+        auto st = std::make_shared<FakeState>(); auto* fk = new FakeSynth(st);
+        StubOut stub; TapMidiOutputProvider tap(stub); MidiSynthBus bus(tap.ring());
+        bus.setSynth(std::unique_ptr<IMidiAudioSynth>(fk)); bus.prepare(48000.0);
+        bus.beginBlock();
+        tap.send(ev(MidiEventType::ControlChange, 0, 0, 0)); tap.send(ev(MidiEventType::ProgramChange, 0, 10, 0));
+        bus.beginBlock();
+        bus.setWanted(false); bus.beginBlock();
+        tap.send(ev(MidiEventType::ControlChange, 0, 0, 1));              // Bank 1 selected while OFF, no Program Change yet
+        bus.beginBlock();
+        fk->log.clear();
+        bus.setWanted(true); bus.beginBlock();
+        const long bank0 = fk->indexOf(0xB0, 0, 0), pc = fk->indexOf(0xC0, 10), bank1 = fk->indexOf(0xB0, 0, 1);
+        TEST("M4C R2 P2-2: ON replays committed Bank 0 + Program 10 first, then the pending Bank 1 with NO extra Program Change",
+             bank0 >= 0 && pc > bank0 && bank1 > pc && fk->count(0xC0) == 1);
+        tap.send(ev(MidiEventType::ProgramChange, 0, 20, 0)); bus.beginBlock();
+        fk->log.clear(); bus.setWanted(false); bus.beginBlock(); bus.setWanted(true); bus.beginBlock();
+        const long b1 = fk->indexOf(0xB0, 0, 1), pc20 = fk->indexOf(0xC0, 20);
+        TEST("M4C R2 P2-2: a later Program Change 20 commits Bank 1; the next replay is Bank 1 / Program 20 and nothing else pending", fk->prog[0] == 20 && b1 >= 0 && pc20 > b1 && fk->count(0xB0, 0) == 1);
+    }
+    {   // round 2, P2-3: controller state across Stop and CC121
+        auto st = std::make_shared<FakeState>(); auto* fk = new FakeSynth(st);
+        StubOut stub; TapMidiOutputProvider tap(stub); MidiSynthBus bus(tap.ring());
+        bus.setSynth(std::unique_ptr<IMidiAudioSynth>(fk)); bus.prepare(48000.0);
+        bus.beginBlock();
+        tap.send(ev(MidiEventType::PitchBend, 1, 0x00, 0x60)); tap.send(ev(MidiEventType::ControlChange, 1, 64, 127));
+        tap.send(ev(MidiEventType::NoteOn, 1, 60, 100)); bus.beginBlock();
+        fk->log.clear();
+        tap.pushSilence(); bus.beginBlock(); bus.renderChunk(32);
+        const long off = fk->indexOf(0xB1, 120), bendAt = fk->indexOf(0xE1, 0x00, 0x60);
+        TEST("M4C R2 P2-3: a Stop marker silences the voices, sends no CC121, and replays the bend and sustain right after (parity with the external synth)",
+             !fk->held() && fk->n121 == 0 && off >= 0 && bendAt > off && fk->cc[1][64] == 127 && fk->bend[1] == (0x60 << 7) && bus.left()[31] == 0.f);
+        tap.send(ev(MidiEventType::ControlChange, 1, 121, 0)); bus.beginBlock();   // an incoming Reset All Controllers (what PANIC sends)
+        bus.setWanted(false); bus.beginBlock(); bus.setWanted(true); bus.beginBlock();
+        TEST("M4C R2 P2-3: after CC121 the shadow is reset: a later OFF->ON restores centre bend / no sustain, not the stale values",
+             fk->bend[1] == 0x2000 && fk->cc[1][64] == 0 && fk->cc[1][11] == 127);
+    }
+    {   // round 2, P1-2: a Note On due in the Stop tick (emitted AFTER the executed Stop) is silenced by the marker behind it
+        struct Ctx { app::LiveHostComponent* host; std::atomic<bool> fired{false}; };
+        for (const bool realDls : {false, true}) for (const bool urgent : {false, true}) {
+            auto st = std::make_shared<FakeState>(); FakeSynth* fk = nullptr;
+            auto host = std::make_unique<app::LiveHostComponent>();
+            pump(50);
+            if (!realDls) { fk = new FakeSynth(st); host->synthBusForTest().setSynth(std::unique_ptr<IMidiAudioSynth>(fk)); }
+            if (!host->synthBusForTest().prepare(48000.0)) { std::printf("  info: synth unavailable; skipped\n"); continue; }
+            host->setAudioBusActiveForTest(48000.0, true);
+            const juce::String name = juce::String("M4C R2 P1-2 (") + (realDls ? "real DLS" : "fake") + (urgent ? ", urgent full-ring Stop" : ", queued Stop") + ")";
+            auto waitFor = [&](auto pred) { for (int i = 0; i < 500 && !pred(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2)); return pred(); };
+            if (!urgent) { find<juce::Button>(*host, "Start")->onClick(); waitFor([&] { return host->enginePlaying(); }); }
+            host->pauseEngineTickForTest(true);
+            Ctx ctx{host.get(), {false}};
+            host->engineOutputHookForTest([](void* p, bool stopTick) {
+                auto* c = static_cast<Ctx*>(p);
+                if (stopTick && !c->fired.load()) { c->host->synthTapForTest().mirror(ev(MidiEventType::NoteOn, 0, 72, 120)); c->host->synthTapForTest().mirror(ev(MidiEventType::NoteOn, 0, 76, 120)); c->fired.store(true); } }, &ctx);
+            int queued = 0;
+            if (urgent) { while (host->pushVariationForTest(0) && queued < 2000) ++queued; host->requestUrgentStopForTest(); }
+            else find<juce::Button>(*host, "Stop")->onClick();
+            host->pauseEngineTickForTest(false);
+            const bool fired = waitFor([&] { return ctx.fired.load(); });
+            std::vector<float> L(480), R(480);
+            auto rmsNow = [&] { host->renderBusForTest(L.data(), R.data(), 480); return std::max(rms(L.data(), 480), rms(R.data(), 480)); };
+            for (int i = 0; i < 4; ++i) rmsNow();
+            double worst = 0; for (int i = 0; i < 120; ++i) worst = std::max(worst, rmsNow());   // not just one silent block: every later block too
+            { const juce::String t = name + ": the Stop-tick Note On is followed by the marker, so nothing lingers (120 blocks exactly silent)"; TEST(t.toRawUTF8(), fired && worst == 0.0 && (!fk || !fk->held())); }
+            host->pauseEngineTickForTest(true); host->engineOutputHookForTest(nullptr, nullptr); host->pauseEngineTickForTest(false);
         }
     }
     {   // round 1, P1-1: the default-ON synth opens the audio output without a reference; headless/auto-attach-off stays detached
