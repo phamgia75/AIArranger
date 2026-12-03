@@ -313,6 +313,9 @@ private:
         }
         head_.store(head, std::memory_order_release);
         urgentHead_.store(uh, std::memory_order_release);
+        // The engine's real Stop / PANIC emit Note Offs and CCs, never a Stop MIDI event: put the internal synth's silence marker into
+        // the stream HERE (this thread is the tap's only producer), before this tick's output, so it is FIFO-ordered with the MIDI around it.
+        if (sawStop) tap_.pushSilence();
         facade_.tick(samples);
         const auto snap = facade_.snapshot();
         // A restart is invisible in `playing` alone (Stop+Start or Stop+Sync-Start chord in one tick, position 0 before and after).

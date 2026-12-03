@@ -76,6 +76,11 @@ public:
     void setInternalSynthWanted(bool on);
     MidiSynthBus& synthBusForTest() { return synthBus_; }
     TapMidiOutputProvider& synthTapForTest() { return driver_.synthTap(); }
+    // Test seams for the default-ON auto-attach: the default applies to hosts constructed afterwards; skipping the device open makes
+    // attachAudioBus() only count the request (headless smoke never opens real CoreAudio).
+    static void setDefaultAutoAttachForTest(bool a) { defaultAutoAttach().store(a); }
+    static void skipDeviceOpenForTest(bool s) { skipDeviceOpen().store(s); }
+    int attachRequestsForTest() const { return attachRequests_; }
     juce::String balanceLabelText() const { return balanceLabel_.getText(); }
     juce::ToggleButton& synthToggle() { return synthBtn_; }
     // Test seams (smoke): engine transport state, a synthetic keyboard chord, and the device stop / start notifications.
@@ -142,7 +147,7 @@ private:
         explicit BusCallback(LiveHostComponent& o) : owner(o) {}
         void audioDeviceAboutToStart(juce::AudioIODevice* d) override;
         void audioDeviceStopped() override { owner.deviceStoppedGate(); }
-        void audioDeviceError(const juce::String&) override { owner.busActive_.store(false); owner.updateSynthTap(); }
+        void audioDeviceError(const juce::String&) override { owner.busActive_.store(false); }
         void audioDeviceIOCallbackWithContext(const float* const*, int, float* const* out, int nOut, int n,
                                               const juce::AudioIODeviceCallbackContext&) override;
         LiveHostComponent& owner;
@@ -150,7 +155,6 @@ private:
     BusCallback busCb_{*this};
     MidiSynthBus synthBus_{driver_.synthTap().ring()};   // declared before adm_: the device (and its callback) dies first
     std::atomic<bool> synthWanted_{true};
-    void updateSynthTap() noexcept;
     juce::ToggleButton synthBtn_{"Internal GM synth"};
     juce::AudioDeviceManager adm_;        // destroyed (callback stopped) before crossfade_, the loader state and the labels
     std::atomic<bool> busActive_{false}, busRateUnsupported_{false};
@@ -167,7 +171,10 @@ private:
     std::atomic<int> failStopsForTest_{0}, failStartsForTest_{0};
     std::atomic<bool> syncPausedForTest_{false};
     unsigned deviceNoteTicks_ = 0;        // message thread only
-    bool busAttached_ = false, autoAttachBus_ = true;   // message thread only
+    bool busAttached_ = false, autoAttachBus_ = defaultAutoAttach().load();   // message thread only
+    int attachRequests_ = 0;              // message thread only
+    static std::atomic<bool>& defaultAutoAttach() { static std::atomic<bool> a{true}; return a; }
+    static std::atomic<bool>& skipDeviceOpen() { static std::atomic<bool> s{false}; return s; }
     juce::File refFile_;                  // last requested reference: re-decoded (off-RT) when the bus sample rate changes
     std::vector<float> refPeaks_;         // message thread; precomputed off-RT, the strip only draws these
     juce::Rectangle<int> waveBounds_;

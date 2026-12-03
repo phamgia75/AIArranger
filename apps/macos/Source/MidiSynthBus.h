@@ -56,14 +56,44 @@ public:
         head_.store(tail, std::memory_order_release);   // tail came from tailSnapshot(), so head <= tail
     }
     bool takeOverflow() noexcept { return overflow_.exchange(false, std::memory_order_acq_rel); }
+
+    // 16-channel program / bank / controller / bend shadow, written ONLY by the producer (even while the internal synth is OFF)
+    // and read by the consumer to restore the voices when the synth turns ON or restarts. Relaxed per-field atomics: every field
+    // is idempotent state, so replaying a slightly newer value and then re-applying the queued event is harmless. 0xFF / 0xFFFF = unset.
+    struct Channel {
+        std::atomic<uint8_t> bankMsb{0xFF}, bankLsb{0xFF}, program{0xFF}, volume{0xFF}, pan{0xFF}, expression{0xFF}, sustain{0xFF};
+        std::atomic<uint16_t> bend{0xFFFF};
+    };
+    void track(SynthMidi e) noexcept {            // producer only
+        Channel& c = shadow_[e.status & 0x0F];
+        switch (e.status & 0xF0) {
+            case 0xC0: c.program.store(e.d1, std::memory_order_relaxed); break;
+            case 0xE0: c.bend.store(uint16_t(e.d1 | (e.d2 << 7)), std::memory_order_relaxed); break;
+            case 0xB0:
+                switch (e.d1) {
+                    case 0:  c.bankMsb.store(e.d2, std::memory_order_relaxed); break;
+                    case 32: c.bankLsb.store(e.d2, std::memory_order_relaxed); break;
+                    case 7:  c.volume.store(e.d2, std::memory_order_relaxed); break;
+                    case 10: c.pan.store(e.d2, std::memory_order_relaxed); break;
+                    case 11: c.expression.store(e.d2, std::memory_order_relaxed); break;
+                    case 64: c.sustain.store(e.d2, std::memory_order_relaxed); break;
+                    default: break;
+                }
+                break;
+            default: break;
+        }
+    }
+    const Channel& channel(int ch) const noexcept { return shadow_[ch & 15]; }
 private:
+    std::array<Channel, 16> shadow_{};
     std::array<SynthMidi, kCapacity> buf_{};
     std::atomic<uint32_t> head_{0}, tail_{0};
     std::atomic<bool> overflow_{false};
 };
 
 // IMidiOutputProvider decorator: forwards to the real provider FIRST (external CoreMIDI is untouched, same return value), then
-// mirrors channel messages into the ring while the internal synth is enabled. Real-time Stop becomes the in-band silence marker.
+// ALWAYS mirrors channel messages into the ring and the state shadow. Whether the internal synth is on is decided by the consumer
+// (MidiSynthBus::setWanted), never by the producer, so a delayed producer can never slip a stale note past a switch-off.
 class TapMidiOutputProvider final : public midi::IMidiOutputProvider {
 public:
     explicit TapMidiOutputProvider(midi::IMidiOutputProvider& inner) : inner_(inner) {}
@@ -75,22 +105,24 @@ public:
     uint64_t dispatchedCount() const override { return inner_.dispatchedCount(); }
     bool send(const uasf::MidiEvent& ev) override {
         const bool ok = inner_.send(ev);
-        if (enabled_.load(std::memory_order_relaxed)) mirror(ev);
+        mirror(ev);
         return ok;
     }
     void mirror(const uasf::MidiEvent& ev) noexcept {
         const uint8_t t = uint8_t(ev.type);
-        if (t == uint8_t(uasf::MidiEventType::Stop)) { ring_.push({kSynthSilenceMarker, 0, 0}); return; }
+        if (t == uint8_t(uasf::MidiEventType::Stop)) { pushSilence(); return; }
         if (t < 0x80 || t >= 0xF0) return;                       // clock / start / anything not a channel message
-        ring_.push({uint8_t(t | (ev.channel & 0x0F)), uint8_t(ev.data1 & 0x7F), uint8_t(ev.data2 & 0x7F)});
+        const SynthMidi m{uint8_t(t | (ev.channel & 0x0F)), uint8_t(ev.data1 & 0x7F), uint8_t(ev.data2 & 0x7F)};
+        ring_.track(m);
+        ring_.push(m);
     }
+    // The engine never emits a Stop MIDI event for a transport Stop / PANIC (it sends Note Offs / CCs), so LiveHostDriver calls this on
+    // the producer thread when it executes one: the marker is FIFO-ordered with everything the engine sends before and after it.
+    void pushSilence() noexcept { ring_.push({kSynthSilenceMarker, 0, 0}); }
     MidiEventRing& ring() noexcept { return ring_; }
-    void setEnabled(bool e) noexcept { enabled_.store(e, std::memory_order_relaxed); }
-    bool enabled() const noexcept { return enabled_.load(std::memory_order_relaxed); }
 private:
     midi::IMidiOutputProvider& inner_;
     MidiEventRing ring_;
-    std::atomic<bool> enabled_{false};
 };
 
 class MidiSynthBus {
@@ -109,6 +141,7 @@ public:
         if (!synth_->prepare(sampleRate, kChunk)) return false;
         l_.fill(0.f); r_.fill(0.f);
         gain_ = target_ = 1.f;
+        active_ = false;                         // the first block restores the shadowed program / controller state
         ring_.takeOverflow();
         ring_.discardTo(ring_.tailSnapshot());   // callback quiesced, so this thread is the only consumer: nothing stale from before
         ready_.store(true, std::memory_order_release);
@@ -123,8 +156,14 @@ public:
         ring_.discardTo(ring_.tailSnapshot());
         l_.fill(0.f); r_.fill(0.f);
         gain_ = target_ = 0.f;
+        active_ = false;
     }
     bool ready() const noexcept { return ready_.load(std::memory_order_acquire); }
+    // any thread: the user's on/off switch. The CONSUMER applies it at its next block (OFF = every voice off and every queued or
+    // later event dropped; ON = restore the shadowed state, then apply everything queued from then on), so there is no producer-side
+    // flag a late NoteOn could race with.
+    void setWanted(bool on) noexcept { wanted_.store(on, std::memory_order_release); }
+    bool wanted() const noexcept { return wanted_.load(std::memory_order_acquire); }
     // any thread: ask the consumer to drop its queue and silence every voice at the start of its next block
     void requestSilence() noexcept { silenceReq_.store(true, std::memory_order_release); }
 
@@ -132,10 +171,18 @@ public:
     // Once per device block: apply the queued MIDI. Overflow or a silence request = discard + all-sound-off.
     void beginBlock() noexcept {
         if (!ready_.load(std::memory_order_acquire)) return;
-        if (ring_.takeOverflow() || silenceReq_.exchange(false, std::memory_order_acq_rel)) {
+        const bool want = wanted_.load(std::memory_order_acquire);
+        const bool lost = ring_.takeOverflow(), req = silenceReq_.exchange(false, std::memory_order_acq_rel);
+        if (!want) {                             // OFF: nothing is ever applied; the shadow keeps tracking on the producer side
+            if (active_) { allSoundOff(); active_ = false; }
             ring_.discardTo(ring_.tailSnapshot());
-            allSoundOff();
             return;
+        }
+        if (!active_ || lost || req) {           // ON edge, or events were dropped / a silence was requested
+            if (lost || req) { ring_.discardTo(ring_.tailSnapshot()); allSoundOff(); }
+            active_ = true;
+            replayShadow();
+            if (lost || req) return;
         }
         SynthMidi e;
         for (uint32_t n = 0; n < 2 * MidiEventRing::kCapacity && ring_.pop(e); ++n) {
@@ -160,6 +207,18 @@ public:
     const float* right() const noexcept { return r_.data(); }
 
 private:
+    void replayShadow() noexcept {               // bank, then program, then levels, then bend, per channel
+        for (uint8_t ch = 0; ch < 16; ++ch) {
+            const auto& c = ring_.channel(ch);
+            const uint8_t cc = uint8_t(0xB0 | ch);
+            const auto put = [&](uint8_t num, uint8_t v) { if (v != 0xFF) synth_->midi(cc, num, v); };
+            put(0, c.bankMsb.load(std::memory_order_relaxed)); put(32, c.bankLsb.load(std::memory_order_relaxed));
+            if (const uint8_t p = c.program.load(std::memory_order_relaxed); p != 0xFF) synth_->midi(uint8_t(0xC0 | ch), p, 0);
+            put(7, c.volume.load(std::memory_order_relaxed)); put(10, c.pan.load(std::memory_order_relaxed));
+            put(11, c.expression.load(std::memory_order_relaxed)); put(64, c.sustain.load(std::memory_order_relaxed));
+            if (const uint16_t b = c.bend.load(std::memory_order_relaxed); b != 0xFFFF) synth_->midi(uint8_t(0xE0 | ch), uint8_t(b & 0x7F), uint8_t(b >> 7));
+        }
+    }
     // CC120 + CC123 + CC121 on all 16 channels. Apple's DLS lets released voices and its reverb ring out, so the bus also mutes its
     // own output (ramped, held until the next Note On): PANIC / Stop is silent from the next block on, with no AudioUnit call on RT.
     void allSoundOff() noexcept {
@@ -170,6 +229,8 @@ private:
     MidiEventRing& ring_;
     std::unique_ptr<IMidiAudioSynth> synth_;
     std::atomic<bool> ready_{false}, silenceReq_{false};
+    std::atomic<bool> wanted_{true};
+    bool active_ = false;                        // audio thread only (off-RT paths run with the callback quiesced)
     std::array<float, kChunk> l_{}, r_{};
     float gain_ = 1.f, target_ = 1.f;            // audio thread only (off-RT paths run with the callback quiesced)
 };

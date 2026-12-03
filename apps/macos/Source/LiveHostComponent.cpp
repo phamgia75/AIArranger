@@ -171,6 +171,11 @@ LiveHostComponent::LiveHostComponent() {
     addAndMakeVisible(refBtn_);
     startTimerHz(30);
     setSize(720, 500);
+    // The internal synth defaults ON, so open the audio output now (no reference needed). Deferred so a test can still turn auto-attach
+    // off after construction; a failure leaves the bus inactive and the label says so ("no audio output device").
+    juce::MessageManager::callAsync([self = juce::Component::SafePointer<LiveHostComponent>(this)] {
+        if (self != nullptr && self->autoAttachBus_ && self->synthWanted_.load()) self->attachAudioBus();
+    });
 }
 
 LiveHostComponent::~LiveHostComponent() {
@@ -295,11 +300,9 @@ void LiveHostComponent::BusCallback::audioDeviceAboutToStart(juce::AudioIODevice
     if (d == nullptr || d->getActiveOutputChannels().countNumberOfSetBits() < 2 || !owner.applyBusRate(d->getCurrentSampleRate())) {
         owner.busActive_.store(false);
         owner.synthBus_.shutdown();
-        owner.updateSynthTap();
         return;
     }
     owner.synthBus_.prepare(d->getCurrentSampleRate());   // off-RT, callback not started yet; failure leaves the MIDI bus silent
-    owner.updateSynthTap();
     juce::MessageManager::callAsync([self = juce::Component::SafePointer<LiveHostComponent>(&owner)] { if (self != nullptr) self->busChanged(); });
 }
 
@@ -332,22 +335,18 @@ void LiveHostComponent::renderBus(float* l, float* r, int n) noexcept {
     }
 }
 
-// Any thread, atomics only: the tap mirrors MIDI only while a device runs, the synth is prepared and the user wants it.
-void LiveHostComponent::updateSynthTap() noexcept {
-    driver_.synthTap().setEnabled(busActive_.load() && synthWanted_.load() && synthBus_.ready());
-}
-
 void LiveHostComponent::setInternalSynthWanted(bool on) {
     synthBtn_.setToggleState(on, juce::dontSendNotification);
     synthWanted_.store(on);
-    synthBus_.requestSilence();                              // drop what was queued under the old setting; no note hangs across a toggle
-    updateSynthTap();
+    synthBus_.setWanted(on);                                 // the audio thread applies it at its next block (OFF: silence + drop; ON: restore voices, then play)
     if (on) attachAudioBus();                                // no reference needed to hear the arranger
     updateBalanceState();
 }
 
 void LiveHostComponent::attachAudioBus() {
     if (busAttached_) return;
+    ++attachRequests_;
+    if (skipDeviceOpen().load()) return;                     // test seam: count the request, never open CoreAudio
     const juce::String err = adm_.initialise(0, 2, nullptr, true);
     if (err.isNotEmpty()) { updateBalanceState(); return; }
     busAttached_ = true;
@@ -359,7 +358,6 @@ void LiveHostComponent::detachAudioBus() {
     adm_.removeAudioCallback(&busCb_);        // blocks until a running callback has returned
     adm_.closeAudioDevice();
     busActive_.store(false);
-    updateSynthTap();
     synthBus_.shutdown();                     // only now: the callback is gone, so the AudioUnit is torn down without racing the audio thread
     busAttached_ = false;
 }
@@ -367,7 +365,6 @@ void LiveHostComponent::detachAudioBus() {
 void LiveHostComponent::setAudioBusActiveForTest(double sampleRate, bool active) {
     if (active) applyBusRate(sampleRate);
     else { busRateUnsupported_.store(false); busActive_.store(false); }
-    updateSynthTap();
     busChanged();
 }
 
@@ -421,7 +418,6 @@ void LiveHostComponent::syncStep(uint64_t g, uint64_t ts, bool allowPost) noexce
 // Audio device stopped (any thread). Unconditional: even a Sync Start chord the snapshot has not shown yet gets the idempotent stop.
 void LiveHostComponent::deviceStoppedGate() noexcept {
     busActive_.store(false);
-    updateSynthTap();
     synthBus_.silenceOffRt();                                // the callback is stopped: reset every voice, drop queued MIDI, no stale audio on restart
     uint64_t g = refGateState_.load(std::memory_order_acquire);
     const bool wasPlaying = (g & 3ULL) == kPhasePlaying || driver_.facade().snapshot().playing;
