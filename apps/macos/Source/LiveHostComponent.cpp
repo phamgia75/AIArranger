@@ -160,12 +160,22 @@ LiveHostComponent::LiveHostComponent() {
     refLabel_.setText("Reference: none (MIDI only)", juce::dontSendNotification);
     refLabel_.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
     refBtn_.onClick = [this] { loadReferenceDialog(); };
+    synthBus_.setSynth(makeAppleGmSynth());
+    synthBtn_.setToggleState(true, juce::dontSendNotification);
+    synthBtn_.setTooltip("Render the arranger's MIDI with Apple's built-in GM synth into the audio output bus (CoreMIDI output is unchanged).");
+    synthBtn_.onClick = [this] { setInternalSynthWanted(synthBtn_.getToggleState()); };
+    addAndMakeVisible(synthBtn_);
     addAndMakeVisible(balanceSlider_);
     addAndMakeVisible(refLabel_);
     addAndMakeVisible(balanceLabel_);
     addAndMakeVisible(refBtn_);
     startTimerHz(30);
     setSize(720, 500);
+    // The internal synth defaults ON, so open the audio output now (no reference needed). Deferred so a test can still turn auto-attach
+    // off after construction; a failure leaves the bus inactive and the label says so ("no audio output device").
+    juce::MessageManager::callAsync([self = juce::Component::SafePointer<LiveHostComponent>(this)] {
+        if (self != nullptr && self->autoAttachBus_ && self->synthWanted_.load()) self->attachAudioBus();
+    });
 }
 
 LiveHostComponent::~LiveHostComponent() {
@@ -289,8 +299,10 @@ size_t LiveHostComponent::loaderThreadCount() const {
 void LiveHostComponent::BusCallback::audioDeviceAboutToStart(juce::AudioIODevice* d) {
     if (d == nullptr || d->getActiveOutputChannels().countNumberOfSetBits() < 2 || !owner.applyBusRate(d->getCurrentSampleRate())) {
         owner.busActive_.store(false);
+        owner.synthBus_.shutdown();
         return;
     }
+    owner.synthBus_.prepare(d->getCurrentSampleRate());   // off-RT, callback not started yet; failure leaves the MIDI bus silent
     juce::MessageManager::callAsync([self = juce::Component::SafePointer<LiveHostComponent>(&owner)] { if (self != nullptr) self->busChanged(); });
 }
 
@@ -309,19 +321,32 @@ void LiveHostComponent::BusCallback::audioDeviceIOCallbackWithContext(const floa
     owner.renderBus(out[0], out[1], n);
 }
 
-// Audio thread: one acquire load of the gate, then the crossfade over a silent MIDI bus (the MIDI side is external).
+// Audio thread: one acquire load of the gate, then the crossfade of the internal synth's MIDI bus (silence when it is off or
+// unavailable) with the reference. A device block larger than the synth chunk is processed in slices, never in a bigger buffer.
 void LiveHostComponent::renderBus(float* l, float* r, int n) noexcept {
     const uint64_t g = refGateState_.load(std::memory_order_acquire);
     const bool allowed = (g & 3ULL) == kPhasePlaying;
+    synthBus_.beginBlock();
     for (int done = 0; done < n;) {
-        const int c = std::min<int>(n - done, int(busCb_.zeros.size()));
-        crossfade_.renderBlock(busCb_.zeros.data(), busCb_.zeros.data(), l + done, r + done, c, allowed);
+        const int c = std::min<int>(n - done, MidiSynthBus::kChunk);
+        synthBus_.renderChunk(c);
+        crossfade_.renderBlock(synthBus_.left(), synthBus_.right(), l + done, r + done, c, allowed);
         done += c;
     }
 }
 
+void LiveHostComponent::setInternalSynthWanted(bool on) {
+    synthBtn_.setToggleState(on, juce::dontSendNotification);
+    synthWanted_.store(on);
+    synthBus_.setWanted(on);                                 // the audio thread applies it at its next block (OFF: silence + drop; ON: restore voices, then play)
+    if (on) attachAudioBus();                                // no reference needed to hear the arranger
+    updateBalanceState();
+}
+
 void LiveHostComponent::attachAudioBus() {
     if (busAttached_) return;
+    ++attachRequests_;
+    if (skipDeviceOpen().load()) return;                     // test seam: count the request, never open CoreAudio
     const juce::String err = adm_.initialise(0, 2, nullptr, true);
     if (err.isNotEmpty()) { updateBalanceState(); return; }
     busAttached_ = true;
@@ -333,6 +358,7 @@ void LiveHostComponent::detachAudioBus() {
     adm_.removeAudioCallback(&busCb_);        // blocks until a running callback has returned
     adm_.closeAudioDevice();
     busActive_.store(false);
+    synthBus_.shutdown();                     // only now: the callback is gone, so the AudioUnit is torn down without racing the audio thread
     busAttached_ = false;
 }
 
@@ -392,6 +418,7 @@ void LiveHostComponent::syncStep(uint64_t g, uint64_t ts, bool allowPost) noexce
 // Audio device stopped (any thread). Unconditional: even a Sync Start chord the snapshot has not shown yet gets the idempotent stop.
 void LiveHostComponent::deviceStoppedGate() noexcept {
     busActive_.store(false);
+    synthBus_.silenceOffRt();                                // the callback is stopped: reset every voice, drop queued MIDI, no stale audio on restart
     uint64_t g = refGateState_.load(std::memory_order_acquire);
     const bool wasPlaying = (g & 3ULL) == kPhasePlaying || driver_.facade().snapshot().playing;
     while (!refGateState_.compare_exchange_weak(g, ((g & ~3ULL) + kEpochStep) | kPhaseHoldNeedsStop, std::memory_order_acq_rel, std::memory_order_acquire)) {}
@@ -417,10 +444,14 @@ void LiveHostComponent::busChanged() {
 void LiveHostComponent::updateBalanceState() {
     const bool bus = busActive_.load(), ref = crossfade_.hasReference();
     const bool en = bus && ref;
+    const bool synthOn = internalSynthActive();
+    const char* synthNote = synthOn ? "MIDI = internal GM synth"
+                          : !synthWanted_.load() ? "internal synth off: MIDI side silent here"
+                                                 : "internal synth unavailable: MIDI side silent here";
     const juce::String text = busRateUnsupported_.load() ? "Unsupported audio device sample rate"
                             : !bus ? "Audio output bus inactive (no audio output device)"
-                            : !ref ? "Audio output bus active - load a reference WAV"
-                                   : juce::String::fromUTF8("Original \xE2\x86\x94 MIDI (MIDI side is external, silent on this bus)");
+                            : !ref ? juce::String("Audio output bus active - load a reference WAV (") + synthNote + ")"
+                                   : juce::String::fromUTF8("Original \xE2\x86\x94 MIDI (") + synthNote + ")";
     if (balanceSlider_.isEnabled() != en) balanceSlider_.setEnabled(en);
     if (balanceLabel_.getText() != text) balanceLabel_.setText(text, juce::dontSendNotification);
     balanceLabel_.setColour(juce::Label::textColourId, en ? juce::Colours::white : juce::Colours::grey);
@@ -608,11 +639,12 @@ void LiveHostComponent::resized() {
 
     auto refRow = area.removeFromTop(26);                 // Original <-> MIDI preview (AIMT-M4)
     refBtn_.setBounds(refRow.removeFromLeft(140));
+    synthBtn_.setBounds(refRow.removeFromRight(150));
     refRow.removeFromLeft(8);
     refLabel_.setBounds(refRow);
     area.removeFromTop(2);
     auto balRow = area.removeFromTop(24);
-    balanceLabel_.setBounds(balRow.removeFromLeft(330));
+    balanceLabel_.setBounds(balRow.removeFromLeft(430));
     balanceSlider_.setBounds(balRow);
     area.removeFromTop(2);
     waveBounds_ = area.removeFromTop(32);

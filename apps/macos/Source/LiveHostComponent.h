@@ -69,8 +69,27 @@ public:
     void setAutoAttachAudioBus(bool a) { autoAttachBus_ = a; }
     void setAudioBusActiveForTest(double sampleRate, bool active);   // smoke hook: marks the bus active without a device
     void updateBalanceState();
+    // Internal GM synth (AIMT-M4C): the engine's outgoing MIDI is also rendered by Apple's DLSMusicDevice into the bus's MIDI input.
+    // Default ON; it sounds only while the bus is active. CoreMIDI output to an external synth is unchanged. Honest status in the label.
+    bool internalSynthActive() const { return busActive_.load() && synthWanted_.load() && synthBus_.ready(); }
+    bool internalSynthWanted() const { return synthWanted_.load(); }
+    void setInternalSynthWanted(bool on);
+    MidiSynthBus& synthBusForTest() { return synthBus_; }
+    TapMidiOutputProvider& synthTapForTest() { return driver_.synthTap(); }
+    // Test seams for the default-ON auto-attach: the default applies to hosts constructed afterwards; skipping the device open makes
+    // attachAudioBus() only count the request (headless smoke never opens real CoreAudio).
+    static void setDefaultAutoAttachForTest(bool a) { defaultAutoAttach().store(a); }
+    static void skipDeviceOpenForTest(bool s) { skipDeviceOpen().store(s); }
+    void engineOutputHookForTest(void (*fn)(void*, int), void* ctx) { driver_.setEngineOutputHookForTest(fn, ctx); }
+    int attachRequestsForTest() const { return attachRequests_; }
+    juce::String balanceLabelText() const { return balanceLabel_.getText(); }
+    juce::ToggleButton& synthToggle() { return synthBtn_; }
     // Test seams (smoke): engine transport state, a synthetic keyboard chord, and the device stop / start notifications.
     bool enginePlaying() { return driver_.facade().snapshot().playing; }
+    int enginePositionForTest() { return int(driver_.facade().snapshot().positionTicks); }
+    bool engineNoChordForTest() { return driver_.facade().snapshot().chordType == uint8_t(arranger::ChordType::NoChord); }
+    int engineChordRootForTest() { return driver_.facade().snapshot().chordRoot; }
+    bool scheduleEngineEventForTest(const uasf::MidiEvent& e) { return driver_.facade().session().scheduler().scheduleEvent(e); }   // tick thread paused only
     void injectMidiForTest(const midi::MidiInputMessage& m) { driver_.inputTap().enableTestInput(); driver_.inputTap().injectForTest(m); }
     bool isReferenceAudioGatedPlaying() const { const uint64_t g = refGateState_.load(std::memory_order_acquire); return (g & 3ULL) == kPhasePlaying; }
     void pauseEngineTickForTest(bool p) { driver_.pauseTickForTest(p); }
@@ -128,7 +147,7 @@ private:
     juce::Label   refLabel_, balanceLabel_;
     juce::TextButton refBtn_{"Reference Audio..."};
     ui::live::CrossfadePreviewEngine crossfade_;
-    // Audio-thread callback: stereo out = crossfade(silent MIDI bus, reference). No allocation, lock or syscall (ADR-013).
+    // Audio-thread callback: stereo out = crossfade(internal-synth MIDI bus, reference). No allocation, lock or syscall (ADR-013).
     struct BusCallback : juce::AudioIODeviceCallback {
         explicit BusCallback(LiveHostComponent& o) : owner(o) {}
         void audioDeviceAboutToStart(juce::AudioIODevice* d) override;
@@ -137,9 +156,11 @@ private:
         void audioDeviceIOCallbackWithContext(const float* const*, int, float* const* out, int nOut, int n,
                                               const juce::AudioIODeviceCallbackContext&) override;
         LiveHostComponent& owner;
-        std::array<float, 4096> zeros{};
     };
     BusCallback busCb_{*this};
+    MidiSynthBus synthBus_{driver_.synthTap().ring()};   // declared before adm_: the device (and its callback) dies first
+    std::atomic<bool> synthWanted_{true};
+    juce::ToggleButton synthBtn_{"Internal GM synth"};
     juce::AudioDeviceManager adm_;        // destroyed (callback stopped) before crossfade_, the loader state and the labels
     std::atomic<bool> busActive_{false}, busRateUnsupported_{false};
     // Reference transport gate: ONE word, so the audio callback and the sync code never see a torn state.
@@ -155,7 +176,10 @@ private:
     std::atomic<int> failStopsForTest_{0}, failStartsForTest_{0};
     std::atomic<bool> syncPausedForTest_{false};
     unsigned deviceNoteTicks_ = 0;        // message thread only
-    bool busAttached_ = false, autoAttachBus_ = true;   // message thread only
+    bool busAttached_ = false, autoAttachBus_ = defaultAutoAttach().load();   // message thread only
+    int attachRequests_ = 0;              // message thread only
+    static std::atomic<bool>& defaultAutoAttach() { static std::atomic<bool> a{true}; return a; }
+    static std::atomic<bool>& skipDeviceOpen() { static std::atomic<bool> s{false}; return s; }
     juce::File refFile_;                  // last requested reference: re-decoded (off-RT) when the bus sample rate changes
     std::vector<float> refPeaks_;         // message thread; precomputed off-RT, the strip only draws these
     juce::Rectangle<int> waveBounds_;
