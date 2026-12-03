@@ -53,29 +53,43 @@ public:
         in_.setSink(s ? MessageSink([this](const midi::MidiInputMessage& m) { buffer(m); }) : MessageSink{});   // nullptr must still reach CoreMidiIn: it waits for in-flight reads
     }
     // Tick thread (or the message thread while the timer is stopped): forward what is buffered to the facade's sink, at most
-    // kMaxForwardPerTick messages per call (the facade queue holds 255 and is emptied once per tick; the rest carries to the next tick).
-    // Returns the number forwarded. Overflow: the producer keeps ground-truth held-key / sustain state even for dropped messages. When
-    // it reports a drop, the stale backlog is discarded and the facade's view (consumer masks, i.e. what was actually forwarded) is
-    // reconciled to the producer's: Sustain-up first, then Note Off for every key forwarded-held but no longer held, Note On for a key held
-    // but never forwarded, then Sustain-down. (CC123 is NOT used: the engine turns it into a transport PANIC and it leaves held keys alone.)
+    // min(maxPush, kMaxForwardPerTick) messages per call; the rest carries to the next tick. The caller passes what is left of the facade's
+    // 255-slot adapter queue after this tick's commands (see LiveHostDriver::tickOnce), so commands + input never exceed it.
+    // Returns the number forwarded.
+    //
+    // Overflow protocol (same as MidiEventRing): every message gets seq = ++producerSeq_, is folded into the producer's InputState (held
+    // keys, pedal, newest CC123 seq), enqueued, the state is then published through a wait-free triple buffer, and ONLY THEN a drop raises
+    // overflowSeq_. The consumer reads overflowSeq_, then the snapshot (snap.seq >= overflowSeq_), then the ring tail; it discards exactly
+    // the queued messages with seq <= snap.seq and stages the delta between what the facade was told and the snapshot: CC123 first (if one
+    // is newer than the last forwarded), pedal up, Note Off / Note On, pedal down. Messages with seq > snap.seq stay queued in order and
+    // are forwarded after the staged delta is fully sent. (CC123 is the engine's PANIC: transport stop; it does not release held keys.)
     static constexpr uint32_t kMaxForwardPerTick = 128;
-    uint32_t drainToFacade() noexcept {
-        uint32_t budget = kMaxForwardPerTick;
-        const uint64_t ov = overflowSeq_.load(std::memory_order_acquire);           // BEFORE the tail and the masks
-        if (ov != recoveredOv_) {
-            qHead_.store(qTail_.load(std::memory_order_acquire), std::memory_order_release);   // stale backlog: the reconcile supersedes it
-            recoveredOv_ = ov; reconciling_ = true;
+    uint32_t drainToFacade(uint32_t maxPush = kMaxForwardPerTick) noexcept {
+        uint32_t budget = std::min(maxPush, kMaxForwardPerTick);
+        const uint32_t total = budget;
+        const uint64_t ov = overflowSeq_.load(std::memory_order_acquire);           // 1: overflow seq
+        if (ov > recoveredOv_) {
+            if (stateMid_.load(std::memory_order_relaxed) & kFresh) stateRead_ = uint8_t(stateMid_.exchange(stateRead_, std::memory_order_acq_rel) & 3);   // 2: snapshot
+            target_ = stateSlots_[stateRead_];
+            const uint32_t tail = qTail_.load(std::memory_order_acquire);            // 3: tail
+            uint32_t h = qHead_.load(std::memory_order_relaxed);
+            while (h != tail && q_[h % kQ].seq <= target_.seq) ++h;                  // covered by the snapshot
+            qHead_.store(h, std::memory_order_release);
+            recoveredOv_ = std::max(target_.seq, ov); reconciling_ = true;
+            if (auto f = reconcileHook_.load(std::memory_order_acquire)) f(reconcileHookCtx_.load(std::memory_order_relaxed));   // test seam
         }
-        if (reconciling_ && !reconcile(budget)) return kMaxForwardPerTick - budget;   // out of budget: continue next tick
+        if (reconciling_ && !reconcile(budget)) return total - budget;              // out of budget: continue next tick
         const uint32_t tail = qTail_.load(std::memory_order_acquire);                // one tail snapshot: a refilling producer cannot stretch this call
         for (uint32_t h = qHead_.load(std::memory_order_relaxed); budget && h != tail; ++h, --budget) {
-            const midi::MidiInputMessage m = q_[h % kQ];
+            const Entry e = q_[h % kQ];
             qHead_.store(h + 1, std::memory_order_release);
-            forward(m);
+            forward(e.m, e.seq);
         }
-        return kMaxForwardPerTick - budget;
+        return total - budget;
     }
     uint32_t overflowCountForTest() const noexcept { return uint32_t(overflowSeq_.load(std::memory_order_acquire)); }
+    // Test seam: runs right after the overflow discard, before the staged delta is sent (set only while no producer thread runs).
+    void setReconcileHookForTest(void (*fn)(void*), void* ctx) noexcept { reconcileHookCtx_.store(ctx, std::memory_order_relaxed); reconcileHook_.store(fn, std::memory_order_release); }
     std::vector<midi::MidiSourceInfo> enumerateSources() const noexcept override { return in_.enumerateSources(); }
     int  sourceCount() const noexcept override { return in_.sourceCount(); }
     bool selectSource(int i) noexcept override {
@@ -109,52 +123,63 @@ public:
     }
 private:
     static constexpr uint32_t kQ = 256;
-    // single producer: the CoreMIDI read thread, or injectForTest under mu_. The ground truth is updated BEFORE the enqueue attempt and the
-    // drop is published (overflowSeq_) AFTER it, so a consumer that sees the drop also sees the state that includes the dropped message.
+    struct Entry { midi::MidiInputMessage m; uint64_t seq = 0; };
+    struct InputState { uint64_t seq = 0, heldLo = 0, heldHi = 0; bool sustain = false; uint64_t cc123Seq = 0; };
+    // single producer: the CoreMIDI read thread, or injectForTest under mu_. Order: seq, state, enqueue, publish, THEN the drop is reported.
     void buffer(const midi::MidiInputMessage& m) noexcept {
-        track(m);
+        const uint64_t seq = ++producerSeq_;
+        const auto bit = [&](uint8_t n, bool on) { uint64_t& w = (n & 64) ? prod_.heldHi : prod_.heldLo; const uint64_t b = 1ULL << (n & 63); w = on ? (w | b) : (w & ~b); };
+        if (m.type == midi::MidiInMsgType::NoteOn) bit(m.data1 & 0x7F, true);
+        else if (m.type == midi::MidiInMsgType::NoteOff) bit(m.data1 & 0x7F, false);
+        else if (m.type == midi::MidiInMsgType::ControlChange) {
+            if (m.data1 == midi::kCcSustain) prod_.sustain = m.data2 >= 64;
+            else if (m.data1 == midi::kCcAllNotesOff) prod_.cc123Seq = seq;
+        }
+        prod_.seq = seq;
         const uint32_t t = qTail_.load(std::memory_order_relaxed);
-        if (t - qHead_.load(std::memory_order_acquire) >= kQ) { overflowSeq_.store(++dropCount_, std::memory_order_release); return; }
-        q_[t % kQ] = m;
-        qTail_.store(t + 1, std::memory_order_release);
+        const bool pushed = t - qHead_.load(std::memory_order_acquire) < kQ;
+        if (pushed) { q_[t % kQ] = {m, seq}; qTail_.store(t + 1, std::memory_order_release); }
+        stateSlots_[stateWrite_] = prod_;                              // publish: wait-free triple buffer
+        stateWrite_ = uint8_t(stateMid_.exchange(uint8_t(stateWrite_ | kFresh), std::memory_order_acq_rel) & 3);
+        if (!pushed) overflowSeq_.store(seq, std::memory_order_release);
     }
-    void track(const midi::MidiInputMessage& m) noexcept {            // producer only: plain read-modify-write, published with release
-        const auto bit = [&](uint8_t n, bool on) {
-            auto& w = heldP_[(n >> 6) & 1]; const uint64_t b = 1ULL << (n & 63);
-            w.store(on ? (w.load(std::memory_order_relaxed) | b) : (w.load(std::memory_order_relaxed) & ~b), std::memory_order_release);
-        };
+    void forward(const midi::MidiInputMessage& m, uint64_t seq) noexcept {   // consumer: hand to the facade and remember what it has been told
+        const auto bit = [&](uint8_t n, bool on) { uint64_t& w = (n & 64) ? heldCHi_ : heldCLo_; const uint64_t b = 1ULL << (n & 63); w = on ? (w | b) : (w & ~b); };
         if (m.type == midi::MidiInMsgType::NoteOn) bit(m.data1 & 0x7F, true);
         else if (m.type == midi::MidiInMsgType::NoteOff) bit(m.data1 & 0x7F, false);
-        else if (m.type == midi::MidiInMsgType::ControlChange && m.data1 == midi::kCcSustain) sustainP_.store(m.data2 >= 64, std::memory_order_release);
-    }
-    void forward(const midi::MidiInputMessage& m) noexcept {         // consumer: hand to the facade and remember what it has been told
-        const auto bit = [&](uint8_t n, bool on) { uint64_t& w = heldC_[(n >> 6) & 1]; const uint64_t b = 1ULL << (n & 63); w = on ? (w | b) : (w & ~b); };
-        if (m.type == midi::MidiInMsgType::NoteOn) bit(m.data1 & 0x7F, true);
-        else if (m.type == midi::MidiInMsgType::NoteOff) bit(m.data1 & 0x7F, false);
-        else if (m.type == midi::MidiInMsgType::ControlChange && m.data1 == midi::kCcSustain) sustainC_ = m.data2 >= 64;
+        else if (m.type == midi::MidiInMsgType::ControlChange) {
+            if (m.data1 == midi::kCcSustain) sustainC_ = m.data2 >= 64;
+            else if (m.data1 == midi::kCcAllNotesOff) lastCc123_ = std::max(lastCc123_, seq);
+        }
         if (sink_) sink_(m);
     }
-    // true = reconciled (nothing left to send); false = budget exhausted
+    // true = the staged snapshot is fully delivered; false = budget exhausted
     bool reconcile(uint32_t& budget) noexcept {
-        const uint64_t pm[2] = {heldP_[0].load(std::memory_order_acquire), heldP_[1].load(std::memory_order_acquire)};
-        const bool ps = sustainP_.load(std::memory_order_acquire);
-        const auto send = [&](midi::MidiInMsgType t, uint8_t d1, uint8_t d2) { if (!budget) return false; midi::MidiInputMessage m; m.type = t; m.data1 = d1; m.data2 = d2; forward(m); --budget; return true; };
-        if (sustainC_ && !ps && !send(midi::MidiInMsgType::ControlChange, midi::kCcSustain, 0)) return false;
+        const auto send = [&](midi::MidiInMsgType t, uint8_t d1, uint8_t d2, uint64_t seq = 0) { if (!budget) return false; midi::MidiInputMessage m; m.type = t; m.data1 = d1; m.data2 = d2; forward(m, seq); --budget; return true; };
+        if (target_.cc123Seq > lastCc123_ && !send(midi::MidiInMsgType::ControlChange, midi::kCcAllNotesOff, 0, target_.cc123Seq)) return false;
+        if (sustainC_ && !target_.sustain && !send(midi::MidiInMsgType::ControlChange, midi::kCcSustain, 0)) return false;
+        const uint64_t tm[2] = {target_.heldLo, target_.heldHi}, cm[2] = {heldCLo_, heldCHi_};
         for (int w = 0; w < 2; ++w) {
-            for (uint64_t x = heldC_[w] & ~pm[w]; x; x &= x - 1) if (!send(midi::MidiInMsgType::NoteOff, uint8_t(w * 64 + __builtin_ctzll(x)), 0)) return false;
-            for (uint64_t x = pm[w] & ~heldC_[w]; x; x &= x - 1) if (!send(midi::MidiInMsgType::NoteOn, uint8_t(w * 64 + __builtin_ctzll(x)), 100)) return false;
+            for (uint64_t x = cm[w] & ~tm[w]; x; x &= x - 1) if (!send(midi::MidiInMsgType::NoteOff, uint8_t(w * 64 + __builtin_ctzll(x)), 0)) return false;
+            for (uint64_t x = tm[w] & ~cm[w]; x; x &= x - 1) if (!send(midi::MidiInMsgType::NoteOn, uint8_t(w * 64 + __builtin_ctzll(x)), 100)) return false;
         }
-        if (!sustainC_ && ps && !send(midi::MidiInMsgType::ControlChange, midi::kCcSustain, 127)) return false;
+        if (!sustainC_ && target_.sustain && !send(midi::MidiInMsgType::ControlChange, midi::kCcSustain, 127)) return false;
         reconciling_ = false;
         return true;
     }
-    std::array<std::atomic<uint64_t>, 2> heldP_{};                    // producer: keys currently held (ground truth, includes dropped messages)
-    std::atomic<bool> sustainP_{false};
+    static constexpr uint8_t kFresh = 0x80;
+    InputState prod_{};                                               // producer only
+    std::array<InputState, 3> stateSlots_{};                          // triple buffer: stateWrite_ (producer), stateMid_ (hand-over), stateRead_ (consumer)
+    std::atomic<uint8_t> stateMid_{1};
+    uint8_t stateWrite_ = 0, stateRead_ = 2;
+    uint64_t producerSeq_ = 0;
     std::atomic<uint64_t> overflowSeq_{0};
-    uint64_t dropCount_ = 0;                                          // producer only
-    uint64_t heldC_[2] = {0, 0}; bool sustainC_ = false;              // consumer: what the facade has been told
+    uint64_t heldCLo_ = 0, heldCHi_ = 0, lastCc123_ = 0; bool sustainC_ = false;   // consumer: what the facade has been told
+    InputState target_{};                                             // consumer: the staged snapshot
     uint64_t recoveredOv_ = 0; bool reconciling_ = false;
-    std::array<midi::MidiInputMessage, kQ> q_{};
+    std::atomic<void (*)(void*)> reconcileHook_{nullptr};
+    std::atomic<void*> reconcileHookCtx_{nullptr};
+    std::array<Entry, kQ> q_{};
     std::atomic<uint32_t> qHead_{0}, qTail_{0};
     midi::CoreMidiIn& in_;
     mutable std::mutex mu_;
@@ -353,6 +378,8 @@ private:
     // At most 128 commands per tick: the facade's command queue (256) and the adapter queue (255) are both emptied by one tick, so
     // every command accepted here is EXECUTED in this same tick (nothing carries over, so the published sequence is exact).
     static constexpr int kMaxDrain = 128;
+    // The facade's adapter queue has 255 slots and takes both the commands and the input of one tick; tick() adds nothing else (read-only check).
+    static constexpr uint32_t kFacadeAdapterBudget = 250;
 
     bool apply(const Command& c) noexcept {
         switch (c.cmd) {
@@ -382,6 +409,7 @@ private:
         if (auto h = urgentHook_.exchange(nullptr, std::memory_order_acq_rel)) h(urgentHookCtx_.load(std::memory_order_relaxed));   // test seam: a request lands mid-tick
         const uint64_t tail2 = tail_.load(std::memory_order_acquire);
         bool sawStop = false, sawStart = false, markerPending = false, restarted = false;
+        uint32_t cmdsSinceTick = 0;                              // commands handed to the facade since its last tick
         for (int n = 0; n < kMaxDrain; ++n) {
             const bool haveP = head < tail2, haveU = uh < urgentTail;
             if (!haveP && !haveU) break;
@@ -398,14 +426,14 @@ private:
             if (markerPending) {
                 const Cmd cmd = s.cmd.cmd;
                 if (cmd == Cmd::Start || cmd == Cmd::Intro || cmd == Cmd::SyncStart) {
-                    facade_.tick(0);
+                    facade_.tick(0); cmdsSinceTick = 0;
                     if (auto h = outputHook_.load(std::memory_order_acquire)) h(outputHookCtx_.load(std::memory_order_relaxed), kHookStopFlush);
                     dropStaleScheduled();
                     tap_.pushSilence(); markerPending = false; restarted = true;
                 }
             }
             if (!apply(s.cmd)) break;                            // facade full: leave it at the head for the next tick
-            drainedSeq_ = s.seq;
+            drainedSeq_ = s.seq; ++cmdsSinceTick;
             sawStop  = sawStop  || s.cmd.cmd == Cmd::Stop || s.cmd.cmd == Cmd::Panic;   // PANIC stops the transport too
             if (s.cmd.cmd == Cmd::Stop || s.cmd.cmd == Cmd::Panic) markerPending = true;
             sawStart = sawStart || s.cmd.cmd == Cmd::Start;
@@ -413,7 +441,8 @@ private:
         }
         head_.store(head, std::memory_order_release);
         urgentHead_.store(uh, std::memory_order_release);
-        input_tap_.drainToFacade();                              // the chord goes in AFTER the transport commands of this tick
+        // Commands and input share the facade's 255-slot adapter queue and one tick empties it: stay under it so nothing carries or drops.
+        input_tap_.drainToFacade(cmdsSinceTick < kFacadeAdapterBudget ? kFacadeAdapterBudget - cmdsSinceTick : 0);   // the chord goes in AFTER the transport commands
         facade_.tick(samples);
         // The engine's real Stop / PANIC emit Note Offs and CCs, never a Stop MIDI event. The internal synth's silence marker goes in AFTER
         // the tick that executed it (this thread is the tap's only producer): FIFO behind every note that tick emitted, e.g. a swing-delayed

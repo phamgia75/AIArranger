@@ -765,6 +765,58 @@ static void run() {
             tap.disableTestInput();
         }
     }
+    {   // round 6: InputTap overflow recovery is sequence-bound, keeps CC123 (PANIC), and shares the facade's adapter-queue budget
+        const auto key = [](bool on, int n) { ai_arranger::midi::MidiInputMessage m; m.type = on ? ai_arranger::midi::MidiInMsgType::NoteOn : ai_arranger::midi::MidiInMsgType::NoteOff; m.data1 = uint8_t(n); m.data2 = on ? 100 : 0; return m; };
+        const auto cc = [](int num, int v) { ai_arranger::midi::MidiInputMessage m; m.type = ai_arranger::midi::MidiInMsgType::ControlChange; m.data1 = uint8_t(num); m.data2 = uint8_t(v); return m; };
+        {   // P1-1: Note On 60, Note Off 60, Sustain ON arrive right after the overflow discard
+            midi::CoreMidiIn in; app::InputTap tap(in);
+            std::set<int> held; bool sus = false; std::vector<int> order;
+            tap.setSink([&](const ai_arranger::midi::MidiInputMessage& m) { if (m.type == ai_arranger::midi::MidiInMsgType::NoteOn) { held.insert(m.data1); order.push_back(m.data1); } else if (m.type == ai_arranger::midi::MidiInMsgType::NoteOff) { if (!sus) held.erase(m.data1); order.push_back(-m.data1); } else if (m.type == ai_arranger::midi::MidiInMsgType::ControlChange && m.data1 == 64) { sus = m.data2 >= 64; order.push_back(1000); } });   // like the engine: a Note Off under the pedal is deferred (the key stays held)
+            tap.enableTestInput();
+            struct Ctx { app::InputTap* t; decltype(key)* k; decltype(cc)* c; bool done = false; } c{&tap, &key, &cc};
+            tap.setReconcileHookForTest([](void* p) { auto* x = static_cast<Ctx*>(p); if (x->done) return; x->done = true; x->t->injectForTest((*x->k)(true, 60)); x->t->injectForTest((*x->k)(false, 60)); x->t->injectForTest((*x->c)(64, 127)); }, &c);
+            for (int i = 0; i < 300; ++i) tap.injectForTest(key(true, 100));
+            for (int i = 0; i < 6; ++i) tap.drainToFacade();
+            tap.setReconcileHookForTest(nullptr, nullptr);
+            long on = -1, off = -1, sp = -1; for (long i = 0; i < long(order.size()); ++i) { if (order[i] == 60 && on < 0) on = i; if (order[i] == -60 && off < 0) off = i; if (order[i] == 1000 && sp < 0) sp = i; }
+            TEST("M4C R6 P1-1: Note On 60, Note Off 60, Sustain ON queued after the overflow discard reach the facade in that order: key 60 not held, pedal down",
+                 on >= 0 && off > on && sp > off && held.count(60) == 0 && sus);
+            tap.disableTestInput();
+        }
+        for (const bool dropped : {false, true}) {   // P1-2: an external CC123 (PANIC) survives the overflow, whether it was queued or dropped
+            auto host = std::make_unique<app::LiveHostComponent>(); pump(50);
+            auto waitFor = [&](auto pred) { for (int i = 0; i < 500 && !pred(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2)); return pred(); };
+            find<juce::Button>(*host, "Start")->onClick(); waitFor([&] { return host->enginePlaying(); });
+            host->pauseEngineTickForTest(true);
+            if (dropped) { for (int i = 0; i < 256; ++i) host->injectMidiForTest(key(i & 1 ? false : true, 100)); host->injectMidiForTest(cc(123, 0)); }
+            else { host->injectMidiForTest(cc(123, 0)); for (int i = 0; i < 300; ++i) host->injectMidiForTest(key(i & 1 ? false : true, 100)); }
+            for (int i = 0; i < 20; ++i) host->stepEngineTickForTest();
+            const juce::String t = juce::String("M4C R6 P1-2: CC123 (PANIC) ") + (dropped ? "dropped by a full tap ring" : "queued in the backlog of an overflowing tap") + " still stops the transport";
+            TEST(t.toRawUTF8(), !host->enginePlaying());
+            host->pauseEngineTickForTest(false);
+        }
+        {   // P1-3: 300 ticks of 128 commands + 128 input messages each: the facade's 255-slot adapter queue never overflows, no release is lost
+            auto host = std::make_unique<app::LiveHostComponent>(); pump(50);
+            auto waitFor = [&](auto pred) { for (int i = 0; i < 500 && !pred(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2)); return pred(); };
+            find<juce::Button>(*host, "Start")->onClick(); waitFor([&] { return host->enginePlaying(); });
+            host->pauseEngineTickForTest(true);
+            bool posted = true;
+            for (int tick = 0; tick < 300; ++tick) {
+                for (int i = 0; i < 128; ++i) posted = host->pushVariationForTest(i & 3) && posted;
+                for (int i = 0; i < 128; ++i) {
+                    if (tick == 0 && i < 3) host->injectMidiForTest(key(true, i == 0 ? 45 : i == 1 ? 48 : 52));
+                    else if (tick == 299 && i >= 125) host->injectMidiForTest(key(false, i == 125 ? 52 : i == 126 ? 48 : 45));
+                    else host->injectMidiForTest(key(i & 1 ? false : true, 100));
+                }
+                host->stepEngineTickForTest();
+            }
+            for (int i = 0; i < 80; ++i) host->stepEngineTickForTest();
+            for (int n : {50, 53, 57}) host->injectMidiForTest(key(true, n));
+            for (int i = 0; i < 4; ++i) host->stepEngineTickForTest();
+            TEST("M4C R6 P1-3: 300 ticks of 128 commands + 128 inputs: every command accepted, the final releases arrive, a following chord is detected alone", posted && host->engineChordRootForTest() == 50);
+            host->pauseEngineTickForTest(false);
+        }
+    }
     {   // round 1, P1-1: the default-ON synth opens the audio output without a reference; headless/auto-attach-off stays detached
         app::LiveHostComponent::skipDeviceOpenForTest(true);
         app::LiveHostComponent::setDefaultAutoAttachForTest(true);
