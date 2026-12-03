@@ -817,6 +817,61 @@ static void run() {
             host->pauseEngineTickForTest(false);
         }
     }
+    {   // round 7: the pedal and the keys it keeps alive survive an InputTap overflow
+        const auto key = [](bool on, int n) { ai_arranger::midi::MidiInputMessage m; m.type = on ? ai_arranger::midi::MidiInMsgType::NoteOn : ai_arranger::midi::MidiInMsgType::NoteOff; m.data1 = uint8_t(n); m.data2 = on ? 100 : 0; return m; };
+        const auto cc = [](int num, int v) { ai_arranger::midi::MidiInputMessage m; m.type = ai_arranger::midi::MidiInMsgType::ControlChange; m.data1 = uint8_t(num); m.data2 = uint8_t(v); return m; };
+        // the engine's PerformerAdapter held / sustained / pedal logic (read from src/engine/integration/performer_adapter.cpp)
+        struct Eng {
+            std::set<int> held, sustained; bool sus = false; std::vector<int> pedal;
+            void feed(const ai_arranger::midi::MidiInputMessage& m) {
+                using T = ai_arranger::midi::MidiInMsgType;
+                if (m.type == T::NoteOn) { sustained.erase(m.data1); held.insert(m.data1); }
+                else if (m.type == T::NoteOff) { if (sus) { if (held.count(m.data1)) sustained.insert(m.data1); } else held.erase(m.data1); }
+                else if (m.type == T::ControlChange && m.data1 == 64) { pedal.push_back(m.data2); const bool on = m.data2 >= 64; if (on != sus) { sus = on; if (!on) { for (int n : sustained) held.erase(n); sustained.clear(); } } }
+            }
+        };
+        const auto fill = [&](auto&& inj) { for (int i = 0; i < 256; ++i) inj(cc(20, i & 0x7F)); };   // controller noise: fills the ring, changes no key state
+        {   // dropped pedal cycle: Note 60 sustained, then pedal up + pedal down are dropped
+            midi::CoreMidiIn in; app::InputTap tap(in); Eng e;
+            tap.setSink([&](const ai_arranger::midi::MidiInputMessage& m) { e.feed(m); }); tap.enableTestInput();
+            tap.injectForTest(cc(64, 127)); tap.injectForTest(key(true, 60)); tap.injectForTest(key(false, 60)); for (int i = 0; i < 4; ++i) tap.drainToFacade();
+            const bool before = e.sustained.count(60) == 1; e.pedal.clear();
+            fill([&](const auto& m) { tap.injectForTest(m); }); tap.injectForTest(cc(64, 0)); tap.injectForTest(cc(64, 127));
+            for (int i = 0; i < 10; ++i) tap.drainToFacade();
+            TEST("M4C R7 dropped pedal cycle: the recovery sends pedal up then pedal down; the old sustained note 60 is gone, pedal down, nothing held",
+                 before && e.pedal.size() >= 2 && e.pedal[0] == 0 && e.pedal.back() == 127 && e.sus && e.sustained.empty() && e.held.empty());
+            tap.disableTestInput();
+        }
+        {   // a note pressed and released entirely under the pedal while the ring is full
+            midi::CoreMidiIn in; app::InputTap tap(in); Eng e;
+            tap.setSink([&](const ai_arranger::midi::MidiInputMessage& m) { e.feed(m); }); tap.enableTestInput();
+            tap.injectForTest(cc(64, 127)); for (int i = 0; i < 2; ++i) tap.drainToFacade();
+            fill([&](const auto& m) { tap.injectForTest(m); }); tap.injectForTest(key(true, 64)); tap.injectForTest(key(false, 64));
+            for (int i = 0; i < 10; ++i) tap.drainToFacade();
+            const bool kept = e.sus && e.sustained == std::set<int>{64} && e.held == std::set<int>{64};
+            tap.injectForTest(cc(64, 0)); for (int i = 0; i < 4; ++i) tap.drainToFacade();
+            TEST("M4C R7 pressed and released under the pedal during overflow: note 64 is kept as sustained, and pedal up releases it", kept && e.held.empty() && e.sustained.empty());
+            tap.disableTestInput();
+        }
+        for (const int variant : {0, 1}) {   // the same two cases in the real engine, observed through the detected chord
+            auto host = std::make_unique<app::LiveHostComponent>(); pump(50);
+            auto waitFor = [&](auto pred) { for (int i = 0; i < 500 && !pred(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2)); return pred(); };
+            find<juce::Button>(*host, "Start")->onClick(); waitFor([&] { return host->enginePlaying(); });
+            host->pauseEngineTickForTest(true);
+            auto inj = [&](const ai_arranger::midi::MidiInputMessage& m) { host->injectMidiForTest(m); };
+            auto steps = [&](int n) { for (int i = 0; i < n; ++i) host->stepEngineTickForTest(); };
+            inj(cc(64, 127));
+            if (variant == 0) { for (int n : {45, 48, 52}) { inj(key(true, n)); } for (int n : {45, 48, 52}) { inj(key(false, n)); } steps(3); }
+            fill(inj);
+            if (variant == 0) { inj(cc(64, 0)); inj(cc(64, 127)); } else { for (int n : {45, 48, 52}) inj(key(true, n)); for (int n : {45, 48, 52}) inj(key(false, n)); }
+            steps(20);
+            if (variant == 0) { for (int n : {50, 53, 57}) inj(key(true, n)); steps(4); }
+            const juce::String t = variant == 0 ? "M4C R7 real engine, dropped pedal cycle: the chord kept by the old pedal is released (a new chord is detected alone)"
+                                                : "M4C R7 real engine, chord played and released under the pedal during overflow: it is kept (root A2)";
+            TEST(t.toRawUTF8(), host->engineChordRootForTest() == (variant == 0 ? 50 : 45));
+            host->pauseEngineTickForTest(false);
+        }
+    }
     {   // round 1, P1-1: the default-ON synth opens the audio output without a reference; headless/auto-attach-off stays detached
         app::LiveHostComponent::skipDeviceOpenForTest(true);
         app::LiveHostComponent::setDefaultAutoAttachForTest(true);

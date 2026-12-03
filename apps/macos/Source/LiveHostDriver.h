@@ -124,17 +124,23 @@ public:
 private:
     static constexpr uint32_t kQ = 256;
     struct Entry { midi::MidiInputMessage m; uint64_t seq = 0; };
-    struct InputState { uint64_t seq = 0, heldLo = 0, heldHi = 0; bool sustain = false; uint64_t cc123Seq = 0; };
+    // What the engine's PerformerAdapter keeps: keys physically held, keys kept alive by the pedal ("sustained"), the pedal. Read-only check of
+    // the engine: Note On forgets a sustained key and holds it; Note Off under the pedal remembers a HELD key as sustained; pedal up releases
+    // every sustained key; CC123 (PANIC) touches none of it. Producer and consumer fold the same messages through the same function.
+    struct InputState {
+        uint64_t seq = 0, held[2] = {0, 0}, sust[2] = {0, 0}, cc123Seq = 0; bool sustain = false;
+        void apply(const midi::MidiInputMessage& m) noexcept {
+            const uint8_t n = m.data1 & 0x7F; uint64_t& h = held[(n >> 6) & 1]; uint64_t& u = sust[(n >> 6) & 1]; const uint64_t b = 1ULL << (n & 63);
+            if (m.type == midi::MidiInMsgType::NoteOn) { h |= b; u &= ~b; }
+            else if (m.type == midi::MidiInMsgType::NoteOff) { if (h & b) { h &= ~b; if (sustain) u |= b; } }
+            else if (m.type == midi::MidiInMsgType::ControlChange && m.data1 == midi::kCcSustain) { sustain = m.data2 >= 64; if (!sustain) sust[0] = sust[1] = 0; }
+        }
+    };
     // single producer: the CoreMIDI read thread, or injectForTest under mu_. Order: seq, state, enqueue, publish, THEN the drop is reported.
     void buffer(const midi::MidiInputMessage& m) noexcept {
         const uint64_t seq = ++producerSeq_;
-        const auto bit = [&](uint8_t n, bool on) { uint64_t& w = (n & 64) ? prod_.heldHi : prod_.heldLo; const uint64_t b = 1ULL << (n & 63); w = on ? (w | b) : (w & ~b); };
-        if (m.type == midi::MidiInMsgType::NoteOn) bit(m.data1 & 0x7F, true);
-        else if (m.type == midi::MidiInMsgType::NoteOff) bit(m.data1 & 0x7F, false);
-        else if (m.type == midi::MidiInMsgType::ControlChange) {
-            if (m.data1 == midi::kCcSustain) prod_.sustain = m.data2 >= 64;
-            else if (m.data1 == midi::kCcAllNotesOff) prod_.cc123Seq = seq;
-        }
+        prod_.apply(m);
+        if (m.type == midi::MidiInMsgType::ControlChange && m.data1 == midi::kCcAllNotesOff) prod_.cc123Seq = seq;
         prod_.seq = seq;
         const uint32_t t = qTail_.load(std::memory_order_relaxed);
         const bool pushed = t - qHead_.load(std::memory_order_acquire) < kQ;
@@ -144,28 +150,34 @@ private:
         if (!pushed) overflowSeq_.store(seq, std::memory_order_release);
     }
     void forward(const midi::MidiInputMessage& m, uint64_t seq) noexcept {   // consumer: hand to the facade and remember what it has been told
-        const auto bit = [&](uint8_t n, bool on) { uint64_t& w = (n & 64) ? heldCHi_ : heldCLo_; const uint64_t b = 1ULL << (n & 63); w = on ? (w | b) : (w & ~b); };
-        if (m.type == midi::MidiInMsgType::NoteOn) bit(m.data1 & 0x7F, true);
-        else if (m.type == midi::MidiInMsgType::NoteOff) bit(m.data1 & 0x7F, false);
-        else if (m.type == midi::MidiInMsgType::ControlChange) {
-            if (m.data1 == midi::kCcSustain) sustainC_ = m.data2 >= 64;
-            else if (m.data1 == midi::kCcAllNotesOff) lastCc123_ = std::max(lastCc123_, seq);
-        }
+        cons_.apply(m);
+        if (m.type == midi::MidiInMsgType::ControlChange && m.data1 == midi::kCcAllNotesOff) lastCc123_ = std::max(lastCc123_, seq);
         if (sink_) sink_(m);
     }
-    // true = the staged snapshot is fully delivered; false = budget exhausted
+    // true = the staged snapshot is fully delivered; false = budget exhausted. Each step is recomputed from what was actually forwarded:
+    // CC123; pedal up if stale sustained / stale held keys would otherwise be kept; Note Off for stale held keys; pedal down + Note On/Off to
+    // rebuild missing sustained keys; Note On for missing held keys; final pedal. Ends with cons_ == target_ (held, sustained, pedal, CC123).
     bool reconcile(uint32_t& budget) noexcept {
-        const auto send = [&](midi::MidiInMsgType t, uint8_t d1, uint8_t d2, uint64_t seq = 0) { if (!budget) return false; midi::MidiInputMessage m; m.type = t; m.data1 = d1; m.data2 = d2; forward(m, seq); --budget; return true; };
-        if (target_.cc123Seq > lastCc123_ && !send(midi::MidiInMsgType::ControlChange, midi::kCcAllNotesOff, 0, target_.cc123Seq)) return false;
-        if (sustainC_ && !target_.sustain && !send(midi::MidiInMsgType::ControlChange, midi::kCcSustain, 0)) return false;
-        const uint64_t tm[2] = {target_.heldLo, target_.heldHi}, cm[2] = {heldCLo_, heldCHi_};
-        for (int w = 0; w < 2; ++w) {
-            for (uint64_t x = cm[w] & ~tm[w]; x; x &= x - 1) if (!send(midi::MidiInMsgType::NoteOff, uint8_t(w * 64 + __builtin_ctzll(x)), 0)) return false;
-            for (uint64_t x = tm[w] & ~cm[w]; x; x &= x - 1) if (!send(midi::MidiInMsgType::NoteOn, uint8_t(w * 64 + __builtin_ctzll(x)), 100)) return false;
+        const InputState& t = target_; const InputState& c = cons_;
+        for (;;) {
+            midi::MidiInMsgType type = midi::MidiInMsgType::ControlChange; uint8_t d1 = 0, d2 = 0; uint64_t seq = 0;
+            const auto lowest = [](const uint64_t x[2]) { return x[0] ? uint8_t(__builtin_ctzll(x[0])) : uint8_t(64 + __builtin_ctzll(x[1])); };
+            const uint64_t stale[2] = {c.held[0] & ~t.held[0], c.held[1] & ~t.held[1]};
+            const uint64_t miss[2] = {t.sust[0] & ~c.sust[0], t.sust[1] & ~c.sust[1]};
+            const uint64_t need[2] = {t.held[0] & ~c.held[0], t.held[1] & ~c.held[1]};
+            if (t.cc123Seq > lastCc123_) { d1 = midi::kCcAllNotesOff; seq = t.cc123Seq; }
+            else if (c.sustain && (!t.sustain || (c.sust[0] & ~t.sust[0]) || (c.sust[1] & ~t.sust[1]) || (stale[0] & ~t.sust[0]) || (stale[1] & ~t.sust[1]))) { d1 = midi::kCcSustain; d2 = 0; }
+            else if (stale[0] | stale[1]) { type = midi::MidiInMsgType::NoteOff; d1 = lowest(stale); }
+            else if (miss[0] | miss[1]) {
+                if (!c.sustain) { d1 = midi::kCcSustain; d2 = 127; }
+                else { d1 = lowest(miss); const bool held = (c.held[(d1 >> 6) & 1] >> (d1 & 63)) & 1; type = held ? midi::MidiInMsgType::NoteOff : midi::MidiInMsgType::NoteOn; d2 = held ? 0 : 100; }
+            }
+            else if (need[0] | need[1]) { type = midi::MidiInMsgType::NoteOn; d1 = lowest(need); d2 = 100; }
+            else if (c.sustain != t.sustain) { d1 = midi::kCcSustain; d2 = t.sustain ? 127 : 0; }
+            else { reconciling_ = false; return true; }
+            if (!budget) return false;
+            midi::MidiInputMessage m; m.type = type; m.data1 = d1; m.data2 = d2; forward(m, seq); --budget;
         }
-        if (!sustainC_ && target_.sustain && !send(midi::MidiInMsgType::ControlChange, midi::kCcSustain, 127)) return false;
-        reconciling_ = false;
-        return true;
     }
     static constexpr uint8_t kFresh = 0x80;
     InputState prod_{};                                               // producer only
@@ -174,7 +186,7 @@ private:
     uint8_t stateWrite_ = 0, stateRead_ = 2;
     uint64_t producerSeq_ = 0;
     std::atomic<uint64_t> overflowSeq_{0};
-    uint64_t heldCLo_ = 0, heldCHi_ = 0, lastCc123_ = 0; bool sustainC_ = false;   // consumer: what the facade has been told
+    InputState cons_{}; uint64_t lastCc123_ = 0;                      // consumer: what the facade has been told
     InputState target_{};                                             // consumer: the staged snapshot
     uint64_t recoveredOv_ = 0; bool reconciling_ = false;
     std::atomic<void (*)(void*)> reconcileHook_{nullptr};
