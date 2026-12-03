@@ -223,6 +223,23 @@ int main() {
             auto v16 = ext(1, 16, 12, 22, -1, {0x34, 0x12});   r = ReferenceAudioBuffer::fromWavBytes(v16.data(), v16.size(), e);   // 12-in-16: 0x1234 >> 4 = 0x123
             CHECK(r && r->left[0] == float(0x123) / 2048.f);
         }
+        {   // the WHOLE declared container is walked: a malformed chunk after fmt/data is still a malformed file
+            auto withTail = [&](const std::vector<uint8_t>& tail) { auto v = good; v.insert(v.end(), tail.begin(), tail.end()); return setRiff(v, uint32_t(v.size() - 8)); };
+            auto junk = [](uint32_t sz, std::size_t payload_bytes) {
+                std::vector<uint8_t> c{'J', 'U', 'N', 'K', uint8_t(sz), uint8_t(sz >> 8), uint8_t(sz >> 16), uint8_t(sz >> 24)};
+                c.insert(c.end(), payload_bytes, 0x7E);
+                return c;
+            };
+            auto a = withTail(junk(1, 1));                                         CHECK(!ReferenceAudioBuffer::fromWavBytes(a.data(), a.size(), e));   // 1-byte payload, no pad
+            auto b = withTail({1, 2, 3, 4});                                       CHECK(!ReferenceAudioBuffer::fromWavBytes(b.data(), b.size(), e));   // < 8 bytes left: no chunk header
+            auto c = withTail(junk(1, 2));                                         CHECK(ReferenceAudioBuffer::fromWavBytes(c.data(), c.size(), e));    // padded: reaches container_end exactly
+            auto d = withTail(junk(0, 0));                                         CHECK(ReferenceAudioBuffer::fromWavBytes(d.data(), d.size(), e));    // empty chunk
+            auto f = withTail(junk(100, 10));                                      CHECK(!ReferenceAudioBuffer::fromWavBytes(f.data(), f.size(), e));   // declares more than the container holds
+            std::vector<uint8_t> dupd{'d', 'a', 't', 'a', 2, 0, 0, 0, 0, 0};
+            auto g = withTail(dupd);                                               CHECK(!ReferenceAudioBuffer::fromWavBytes(g.data(), g.size(), e));   // duplicate data chunk
+            auto h = good; h.insert(h.begin() + 12, {'f', 'm', 't', ' ', 0, 0, 0, 0});   // duplicate (empty) fmt chunk before the real one
+            h = setRiff(h, uint32_t(h.size() - 8));                                CHECK(!ReferenceAudioBuffer::fromWavBytes(h.data(), h.size(), e));
+        }
         {   // RIFF odd-length chunks need their pad byte inside the container
             const std::vector<uint8_t> three{0x00, 0x00, 0x40};
             auto nopad = wav(1, 1, 8000, 24, three);                              CHECK(!ReferenceAudioBuffer::fromWavBytes(nopad.data(), nopad.size(), e));   // data chunk last, pad missing

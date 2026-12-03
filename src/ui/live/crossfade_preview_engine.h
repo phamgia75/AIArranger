@@ -91,10 +91,12 @@ struct ReferenceAudioBuffer {
         uint32_t tag = 0, ch = 0, rate = 0, align = 0, bits = 0, valid = 0;
         std::size_t doff = 0, dlen = 0;
         bool fmt = false, data = false;
-        for (std::size_t pos = 12; pos + 8 <= end && !(fmt && data);) {
+        for (std::size_t pos = 12; pos < end;) {                    // walk the WHOLE declared container, then pos == end
+            if (end - pos < 8) { err = "truncated chunk header inside the RIFF container"; return std::nullopt; }
             const std::size_t csz = u32(pos + 4), body = pos + 8;
             if (uint64_t{body} + csz + (csz & 1u) > end) { err = "chunk (with its RIFF pad byte) exceeds the container"; return std::nullopt; }
             if (std::memcmp(d + pos, "fmt ", 4) == 0) {
+                if (fmt) { err = "duplicate fmt chunk"; return std::nullopt; }
                 if (csz < 16) { err = "short fmt chunk"; return std::nullopt; }
                 tag = u16(body); ch = u16(body + 2); rate = u32(body + 4); align = u16(body + 12); bits = u16(body + 14); fmt = true;
                 valid = bits;
@@ -110,7 +112,10 @@ struct ReferenceAudioBuffer {
                     // PCM: 1..container bits (left-aligned, e.g. 24 in 32); float: exactly 32
                     if (valid < 1 || valid > bits || (tag == 3 && valid != 32)) { err = "bad wValidBitsPerSample"; return std::nullopt; }
                 }
-            } else if (std::memcmp(d + pos, "data", 4) == 0) { doff = body; dlen = csz; data = true; }
+            } else if (std::memcmp(d + pos, "data", 4) == 0) {
+                if (data) { err = "duplicate data chunk"; return std::nullopt; }
+                doff = body; dlen = csz; data = true;
+            }
             pos = body + csz + (csz & 1u);
         }
         if (!fmt || !data) { err = "missing fmt or data chunk"; return std::nullopt; }
