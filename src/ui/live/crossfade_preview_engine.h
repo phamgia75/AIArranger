@@ -28,6 +28,7 @@ namespace ai_arranger::ui::live {
 inline constexpr std::size_t kPeakBins = 512;
 inline constexpr std::size_t kMaxReferenceFileBytes = 64u * 1024u * 1024u;
 inline constexpr double kMaxReferenceSeconds = 600.0;
+inline constexpr uint64_t kMaxResampledFrames = 32u * 1000u * 1000u;   // 256 MB of stereo float: caps e.g. a 4 kHz -> 192 kHz upsample
 
 // Plain value type: build it anywhere, then hand it BY VALUE to CrossfadePreviewEngine::publishBuffer(), which validates it
 // and copies it into an immutable snapshot that only the engine owns. `peaks` is recomputed by the engine, never trusted.
@@ -63,6 +64,31 @@ struct ReferenceAudioBuffer {
             mx = std::max(mx, p);
         }
         if (mx > 0.f) for (auto& p : b.peaks) p /= mx;
+    }
+
+    // Off-RT linear-interpolation resample to `dst_rate` (so the RT callback never resamples, allocates or changes pitch).
+    // Duration is preserved (frames = round(n*dst/src)); refused if the result would exceed kMaxResampledFrames.
+    // shortcut: linear (not sinc) interpolation, mild HF roll-off on upsample/alias on downsample; fine for an A/B preview, upgrade if judged by ear.
+    static std::optional<ReferenceAudioBuffer> resampled(const ReferenceAudioBuffer& b, uint32_t dst_rate, std::string& err,
+                                                         const std::atomic<bool>* cancel = nullptr) {
+        err = validate(b, cancel);
+        if (!err.empty()) return std::nullopt;
+        if (dst_rate < 4000 || dst_rate > 192000) { err = "target sample rate outside [4000,192000]"; return std::nullopt; }
+        if (b.sample_rate == dst_rate) return b;
+        const double ratio = double(b.sample_rate) / double(dst_rate);
+        const double outd = std::floor(double(b.num_frames) / ratio + 0.5);
+        if (outd < 1.0 || outd > double(kMaxResampledFrames)) { err = "resampled audio exceeds the frame cap"; return std::nullopt; }
+        const std::size_t m = std::size_t(outd), n = b.left.size();
+        std::vector<float> l(m), r(m);
+        for (std::size_t i = 0; i < m; ++i) {
+            if ((i & 0xFFFF) == 0 && cancel && cancel->load()) { err = "cancelled"; return std::nullopt; }
+            const double pos = double(i) * ratio;
+            const std::size_t i0 = std::min(n - 1, std::size_t(pos)), i1 = std::min(n - 1, i0 + 1);
+            const float f = float(pos - double(i0));
+            l[i] = std::min(1.f, std::max(-1.f, b.left[i0] + (b.left[i1] - b.left[i0]) * f));
+            r[i] = std::min(1.f, std::max(-1.f, b.right[i0] + (b.right[i1] - b.right[i0]) * f));
+        }
+        return fromPcm(dst_rate, std::move(l), std::move(r), err, cancel);
     }
 
     static std::optional<ReferenceAudioBuffer> fromPcm(uint32_t rate, std::vector<float> l, std::vector<float> r, std::string& err,
@@ -199,7 +225,14 @@ public:
     uint64_t playheadFrame() const noexcept { return playheadFrame_.load(); }
 
     // ── off-RT (UI / loader threads; serialised by an internal mutex that renderBlock never touches) ──
-    void setSampleRate(double sr) noexcept { if (sr >= 4000 && sr <= 192000) sampleRate_.store(sr); }
+    static bool isSupportedRate(double sr) noexcept { return std::isfinite(sr) && sr >= 4000.0 && sr <= 192000.0; }
+    void setSampleRate(double sr) noexcept { if (isSupportedRate(sr)) sampleRate_.store(sr); }
+    double sampleRate() const noexcept { return sampleRate_.load(); }
+    // Transport sync: the reference only sounds while playing; every call restarts it from frame 0 (consumed by the RT thread,
+    // so the audio thread stays the only writer of the playhead). Default true = standalone engine behaves as before.
+    void resetPlayhead() noexcept { resetPending_.store(true); }
+    void setPlaying(bool p) noexcept { playing_.store(p); resetPlayhead(); }
+    bool playing() const noexcept { return playing_.load(); }
     // nullptr clears the reference (MIDI-only passthrough). The playhead restarts at 0.
     // Validates strictly (see ReferenceAudioBuffer::validate); an invalid buffer is NOT published and `err` says why.
     // The engine copies it into a fresh immutable snapshot with its own generation, so the caller keeps no handle to
@@ -228,13 +261,22 @@ public:
         return latest_ ? latest_->buffer.peaks : std::vector<float>{};
     }
     bool hasReference() const noexcept { return current_.load() != nullptr; }
+    uint32_t referenceRate() const {                         // 0 when none (off-RT)
+        std::lock_guard<std::mutex> lk(mu_);
+        return latest_ ? latest_->buffer.sample_rate : 0u;
+    }
 
     // ── RT audio thread ──────────────────────────────────────────────
     // midiL/midiR: the engine's MIDI-rendered bus. out* may alias midi*. n <= 0 is a no-op.
     void renderBlock(const float* midiL, const float* midiR, float* outL, float* outR, int n) noexcept {
+        renderBlock(midiL, midiR, outL, outR, n, playing_.load());
+    }
+    // `playing` comes from the caller (the host's single-word transport gate); the engine's own playing_ flag is not consulted.
+    void renderBlock(const float* midiL, const float* midiR, float* outL, float* outR, int n, bool playing) noexcept {
         if (n <= 0) return;
         const float target = balance_.load();
-        const PublishedSnapshot* snap = acquire();
+        if (resetPending_.exchange(false)) playheadFrame_.store(0);
+        const PublishedSnapshot* snap = playing ? acquire() : nullptr;   // stopped: Original bus silent, MIDI bus unchanged
         if (!snap || snap->buffer.num_frames == 0 || snap->buffer.sample_rate != uint32_t(sampleRate_.load() + 0.5)) {   // no/mismatched reference: Phase 7.1 MIDI-only passthrough
             for (int i = 0; i < n; ++i) {
                 const float a = midiL[i], b = midiR[i];
@@ -296,6 +338,7 @@ private:
 
     std::atomic<float> balance_{1.0f};                       // 0 = Original, 1 = MIDI (default: MIDI only)
     std::atomic<uint64_t> playheadFrame_{0};
+    std::atomic<bool> playing_{true}, resetPending_{false};
     std::atomic<double> sampleRate_{48000.0};
     std::atomic<const PublishedSnapshot*> current_{nullptr}, hazard_{nullptr};
     mutable std::mutex mu_;                                  // publishers/UI only

@@ -18,6 +18,11 @@
 // No malloc / lock / ObjC in the timer callback or the CoreMIDI read callback. The
 // tick's snapshot publish is a lock-free seqlock (session/seqlock_snapshot.h).
 
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include <juce_core/juce_core.h>
 #include "session/live_engine_facade.h"
 #include "engine/midi/coremidi_in.h"
@@ -26,9 +31,61 @@
 
 namespace ai_arranger::app {
 
+// Forwards everything to the real CoreMidiIn and keeps a copy of the facade's sink so a test can deliver a synthetic message to
+// it. The facade's input queue is SPSC, so there must never be two producers: test input is a MODE. enableTestInput() disconnects
+// the hardware source and detaches the hardware sink (setSink(nullptr) waits for an in-flight read callback), after which only
+// injectForTest() can reach the sink; selectSource(>=0) is refused while the mode is on, and injectForTest() is refused while it is
+// off. apps/macos only; src/engine is untouched.
+class InputTap final : public midi::IMidiInputSource {
+public:
+    explicit InputTap(midi::CoreMidiIn& in) : in_(in) {}
+    void setSink(MessageSink s) noexcept override {
+        std::lock_guard<std::mutex> lk(mu_);
+        sink_ = s;
+        if (testMode_) return;                                    // hardware stays detached while test input is on
+        in_.setSink(std::move(s));
+    }
+    std::vector<midi::MidiSourceInfo> enumerateSources() const noexcept override { return in_.enumerateSources(); }
+    int  sourceCount() const noexcept override { return in_.sourceCount(); }
+    bool selectSource(int i) noexcept override {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (testMode_ && i >= 0) return false;                    // a second producer is refused
+        return in_.selectSource(i);
+    }
+    int  selectedSource() const noexcept override { return in_.selectedSource(); }
+    bool hasLiveSource() const noexcept override { return in_.hasLiveSource(); }
+    uint64_t receivedCount() const noexcept override { return in_.receivedCount(); }
+    bool enableTestInput() {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (testMode_) return true;
+        in_.selectSource(-1);                                     // disconnect the hardware source
+        in_.setSink(nullptr);                                     // quiesce: no read callback can still be inside the sink after this
+        testMode_ = true;
+        return !in_.hasLiveSource();
+    }
+    void disableTestInput() {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!testMode_) return;
+        testMode_ = false;
+        if (sink_) in_.setSink(sink_);
+    }
+    bool testInputEnabled() const { std::lock_guard<std::mutex> lk(mu_); return testMode_; }
+    bool injectForTest(const midi::MidiInputMessage& m) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!testMode_ || !sink_) return false;
+        sink_(m);
+        return true;
+    }
+private:
+    midi::CoreMidiIn& in_;
+    mutable std::mutex mu_;
+    MessageSink sink_;
+    bool testMode_ = false;
+};
+
 class LiveHostDriver : private juce::HighResolutionTimer {
 public:
-    LiveHostDriver() : facade_(&midi_in_, &midi_out_) {}
+    LiveHostDriver() : facade_(&input_tap_, &midi_out_) {}
     ~LiveHostDriver() override { stop(); }
 
     void start() {
@@ -49,8 +106,7 @@ public:
         // queue now (with the tick thread stopped, enqueuing Stop alone would never
         // be pumped). CoreMidiOut::shutdown() then drains that queue before joining,
         // so the CC120 reaches the endpoint before the port is disposed.
-        facade_.panic();
-        facade_.tick(0);
+        postAndWaitDrained({Cmd::Panic});   // best effort: shutdown proceeds even if it times out
         // N1 (review #27): disconnect the CoreMIDI source BEFORE the facade clears
         // the input sink (the sink teardown itself now also drains in-flight reads).
         midi_in_.selectSource(-1);
@@ -70,19 +126,19 @@ public:
     // always restarted (RAII, even if the swap throws), and the transport is left
     // stopped — the UI must press Start again. Caller passes an already-parsed
     // style, so a bad file never reaches here and the old style is untouched.
-    void reloadStyle(const uasf::StyleDefinition& style) {
+    // Returns false (style NOT loaded, old style untouched) when the Stop could not be executed in time.
+    bool reloadStyle(const uasf::StyleDefinition& style) {
         if (!running_) {                 // no tick thread yet: nothing to race
             facade_.loadStyle(style);
-            return;
+            return true;
         }
         stopTimer();                     // quiesce: waits for the in-flight tick
         // Restart the tick on every exit path (normal return or exception).
         struct TickGuard { LiveHostDriver* d; ~TickGuard() { d->restartTick(); } } guard{this};
         // The engine is now single-threaded on this (message) thread.
-        facade_.transportStop();         // enqueue Stop …
-        facade_.tick(0);                 // … and drain it now: flush notes + pump, no time advance
+        if (!postAndWaitDrained({Cmd::Stop})) return false;   // Stop must REALLY have run (a backlog may sit ahead of it)
         facade_.loadStyle(style);        // safe swap: no concurrent reader, clock stopped
-        // transport left stopped; tick restarts via guard.
+        return true;                     // transport left stopped; tick restarts via guard.
     }
 
     // Switch the MIDI output safely while the engine may be running. Quiesce the
@@ -91,17 +147,17 @@ public:
     // transport, then repoint the output — selectDestination() silences the OLD
     // device synchronously first, so its all-notes-off never leaks to the new one.
     // Transport is left stopped after the switch (press Start to resume).
-    void switchOutput(int index) {
+    // Returns false (output NOT switched) when the Panic could not be executed in time.
+    bool switchOutput(int index) {
         if (!running_) {                 // no tick thread yet: plain select
             facade_.selectMidiOutput(index);
-            return;
+            return true;
         }
         stopTimer();                     // quiesce: waits for the in-flight tick
         struct TickGuard { LiveHostDriver* d; ~TickGuard() { d->restartTick(); } } guard{this};
-        facade_.panic();                 // stop + all-sound-off + clear active notes …
-        facade_.tick(0);                 // … applied now on the quiesced engine
+        if (!postAndWaitDrained({Cmd::Panic})) return false;   // stop + all-sound-off must REALLY have run before the old device is released
         facade_.selectMidiOutput(index); // silences old device, then attaches new
-        // transport left stopped; tick restarts via guard.
+        return true;                     // transport left stopped; tick restarts via guard.
     }
 
     // Re-attempt a failed CoreMIDI init (#23) — manual (Refresh), never a loop.
@@ -127,10 +183,149 @@ public:
     session::LiveEngineFacade&    facade()  noexcept { return facade_; }
     midi::CoreMidiIn&             midiIn()  noexcept { return midi_in_; }
     midi::CoreMidiOutputProvider& midiOut() noexcept { return midi_out_; }
+    InputTap&                     inputTap() noexcept { return input_tap_; }
+    // Returning from pauseTickForTest(true) guarantees no timer tick is running or will start (test thread only, never the tick thread).
+    void pauseTickForTest(bool p) noexcept {
+        tickPaused_.store(p, std::memory_order_seq_cst);
+        if (p) while (inTick_.load(std::memory_order_seq_cst)) std::this_thread::yield();
+    }
+
+    // ── Command posting (message thread / stop submitter) ───────────────
+    // Commands go through a bounded SPSC ring: post() callers are serialised by postMu_ (never taken by the tick thread), the tick
+    // thread is the only consumer and takes no lock and never spins. A full ring REJECTS the command ({false,0}); an unread slot is
+    // never overwritten. seq numbers (>= 1) follow ring order.
+    enum class Cmd : uint8_t { Start, Stop, SyncStart, Panic, Intro, Fill, Break, Ending, Variation };
+    struct Command { Cmd cmd; int arg = 0; };
+    struct PostResult { bool ok; uint64_t seq; };
+    PostResult post(Command c) noexcept {
+        std::lock_guard<std::mutex> lk(postMu_);
+        if (urgentUsed() >= kUrgent - kUrgentReserve) return {false, 0};   // keep the last urgent slots for Stop / PANIC: no normal command (Start!) while near full
+        return postLocked(c);
+    }
+    PostResult postLocked(Command c) noexcept {
+        const uint64_t tail = tail_.load(std::memory_order_relaxed);
+        if (tail - head_.load(std::memory_order_acquire) >= kRing) return {false, 0};
+        const uint64_t seq = ++nextSeq_;
+        ring_[tail % kRing] = {c, seq};
+        tail_.store(tail + 1, std::memory_order_release);
+        return {true, seq};
+    }
+    // A user Stop / PANIC must never be lost. With room in the ring it is an ordinary FIFO command. Only on a 100%-full ring does it go
+    // into the small urgentRing_ with a fresh seq (greater than every queued command); the tick thread merges both rings by seq, so EVERY
+    // urgent request keeps its exact global FIFO position. Same-type requests with no command posted in between are coalesced (idempotent).
+    void requestUrgentStop() noexcept  { requestUrgent(Cmd::Stop); }
+    void requestUrgentPanic() noexcept { requestUrgent(Cmd::Panic); }
+    // Urgent-ring capacity proof (kUrgent = 64, kUrgentReserve = 2): entries are only added to a NEW boundary (a normal command was posted
+    // since the newest urgent entry) and a boundary needs at most 2 slots (Stop, then Panic; a repeat of the same type, or a Stop after a
+    // Panic, is idempotent and coalesces without touching any slot). A new boundary can only start while urgentUsed < 62, because post()
+    // and the room-in-ring path below are both refused at >= 62, so the used count never exceeds 62 + 2 = 64 and no Stop / PANIC is ever dropped.
+    void requestUrgent(Cmd c) noexcept {
+        std::lock_guard<std::mutex> lk(postMu_);
+        if (urgentUsed() < kUrgent - kUrgentReserve && postLocked({c}).ok) return;   // room in the ring: plain FIFO
+        const uint64_t ut = urgentTail_.load(std::memory_order_relaxed), uh = urgentHead_.load(std::memory_order_acquire);
+        if (ut != uh) {                                                  // same boundary (nothing posted since): Panic dominates Stop
+            const Slot& n = urgentRing_[(ut - 1) % kUrgent];
+            if (n.seq == nextSeq_ && (n.cmd.cmd == c || n.cmd.cmd == Cmd::Panic)) return;
+        }
+        if (ut - uh >= kUrgent) return;                                   // unreachable by the proof above; never overwrite an unread slot
+        urgentRing_[ut % kUrgent] = {{c}, ++nextSeq_};
+        urgentTail_.store(ut + 1, std::memory_order_release);
+    }
+    uint64_t urgentUsed() const noexcept { return urgentTail_.load(std::memory_order_relaxed) - urgentHead_.load(std::memory_order_acquire); }   // caller holds postMu_ (sole producer)
+    // Test seams: put a raw urgent entry into the ring (no coalescing) to reach the backpressure watermark.
+    void pushUrgentRawForTest(Cmd c) noexcept { std::lock_guard<std::mutex> lk(postMu_); const uint64_t ut = urgentTail_.load(std::memory_order_relaxed); if (ut - urgentHead_.load(std::memory_order_acquire) < kUrgent) { urgentRing_[ut % kUrgent] = {{c}, ++nextSeq_}; urgentTail_.store(ut + 1, std::memory_order_release); } }
+    uint64_t urgentUsedForTest() noexcept { std::lock_guard<std::mutex> lk(postMu_); return urgentUsed(); }
+    bool urgentPending() const noexcept { return urgentHead_.load(std::memory_order_acquire) != urgentTail_.load(std::memory_order_acquire); }
+    // Post and wait until the engine has EXECUTED the command. Only while the timer is stopped (this thread is then the sole consumer).
+    // Bounded: 64 ticks x 128 commands is far more than the 512-slot ring; false = timed out / rejected, the caller must fail closed.
+    bool postAndWaitDrained(Command c) noexcept {
+        constexpr int kWaitTicks = 64;
+        PostResult r{false, 0};
+        for (int i = 0; i < kWaitTicks && !(r = post(c)).ok; ++i) tickOnce(0);   // full ring: drain some first
+        for (int i = 0; r.ok && i < kWaitTicks && drainedSeq_ < r.seq; ++i) tickOnce(0);
+        return r.ok && drainedSeq_ >= r.seq;
+    }
+    // ONE word published by the tick thread after every tick (release) and read with ONE acquire load, so playing, the restart
+    // generation and the executed-command sequence are always mutually consistent:
+    //   bit 0 = engine playing after the tick, bits 1..15 = restart generation, bits 16.. = seq of the last command the engine executed.
+    uint64_t publishedTransportState() const noexcept { return published_.load(std::memory_order_acquire); }
+    static bool tsPlaying(uint64_t ts) noexcept { return (ts & 1ULL) != 0; }
+    static uint32_t tsRestartGen(uint64_t ts) noexcept { return uint32_t((ts >> 1) & 0x7FFFULL); }
+    static uint64_t tsDrainedSeq(uint64_t ts) noexcept { return ts >> 16; }
+    static uint64_t packTransportState(uint64_t drainedSeq, uint32_t gen, bool playing) noexcept {
+        return (drainedSeq << 16) | (uint64_t(gen & 0x7FFFU) << 1) | (playing ? 1ULL : 0ULL);
+    }
+    // One-shot: ctx is written before the pointer is released; set it only while the tick is paused (pauseTickForTest quiesces).
+    void setUrgentHookForTest(void (*fn)(void*), void* ctx) noexcept { urgentHookCtx_.store(ctx, std::memory_order_relaxed); urgentHook_.store(fn, std::memory_order_release); }
+    void stepTickForTest() noexcept { tickOnce(48); if (tickHook_) tickHook_(tickCtx_); }   // one engine tick + sync hook, for a paused timer
     bool isRunning() const noexcept { return running_; }
+    // Called on the engine tick thread right after every tick (atomics only, no allocation or lock). Set before start().
+    void setTickHook(void (*fn)(void*), void* ctx) noexcept { tickHook_ = fn; tickCtx_ = ctx; }
 
 private:
-    void hiResTimerCallback() override { facade_.tick(48 /* ~1 ms @ 48 kHz */); }
+    static constexpr uint64_t kRing = 512, kUrgent = 64, kUrgentReserve = 2;
+    // At most 128 commands per tick: the facade's command queue (256) and the adapter queue (255) are both emptied by one tick, so
+    // every command accepted here is EXECUTED in this same tick (nothing carries over, so the published sequence is exact).
+    static constexpr int kMaxDrain = 128;
+
+    bool apply(const Command& c) noexcept {
+        switch (c.cmd) {
+            case Cmd::Start:     return facade_.transportStart();
+            case Cmd::Stop:      return facade_.transportStop();
+            case Cmd::SyncStart: return facade_.syncStart();
+            case Cmd::Panic:     return facade_.panic();
+            case Cmd::Intro:     return facade_.intro(c.arg);
+            case Cmd::Fill:      return facade_.fill();
+            case Cmd::Break:     return facade_.breakSection();
+            case Cmd::Ending:    return facade_.ending(c.arg);
+            case Cmd::Variation: return facade_.setVariation(c.arg);
+        }
+        return false;
+    }
+
+    // One engine tick (tick thread, or the message thread while the timer is stopped). Lock-free, no spin.
+    void tickOnce(uint32_t samples) noexcept {
+        // Two rings, one global FIFO by seq (producers serialise under postMu_). tail1 is read FIRST: a newer ring entry seen in it implies its
+        // older urgent entry is visible in the urgentTail load below, so nothing can overtake an urgent request. tail2 is read LAST: an entry
+        // older than a seen urgent entry is visible in it, so the urgent entry never runs before an older queued command. Pending entries are
+        // popped only below tail1; urgent entries only when no older pending entry (up to tail2) exists.
+        uint64_t head = head_.load(std::memory_order_relaxed);
+        uint64_t uh = urgentHead_.load(std::memory_order_relaxed);
+        const uint64_t tail1 = tail_.load(std::memory_order_acquire);
+        const uint64_t urgentTail = urgentTail_.load(std::memory_order_acquire);
+        if (auto h = urgentHook_.exchange(nullptr, std::memory_order_acq_rel)) h(urgentHookCtx_.load(std::memory_order_relaxed));   // test seam: a request lands mid-tick
+        const uint64_t tail2 = tail_.load(std::memory_order_acquire);
+        bool sawStop = false, sawStart = false;
+        for (int n = 0; n < kMaxDrain; ++n) {
+            const bool haveP = head < tail2, haveU = uh < urgentTail;
+            if (!haveP && !haveU) break;
+            const uint64_t pSeq = haveP ? ring_[head % kRing].seq : UINT64_MAX, uSeq = haveU ? urgentRing_[uh % kUrgent].seq : UINT64_MAX;
+            const bool fromPending = pSeq < uSeq;
+            if (fromPending && head >= tail1) break;             // seen only through tail2: its urgent predecessors may not be visible yet
+            const Slot& s = fromPending ? ring_[head % kRing] : urgentRing_[uh % kUrgent];
+            if (!apply(s.cmd)) break;                            // facade full: leave it at the head for the next tick
+            drainedSeq_ = s.seq;
+            sawStop  = sawStop  || s.cmd.cmd == Cmd::Stop || s.cmd.cmd == Cmd::Panic;   // PANIC stops the transport too
+            sawStart = sawStart || s.cmd.cmd == Cmd::Start;
+            if (fromPending) ++head; else ++uh;
+        }
+        head_.store(head, std::memory_order_release);
+        urgentHead_.store(uh, std::memory_order_release);
+        facade_.tick(samples);
+        const auto snap = facade_.snapshot();
+        // A restart is invisible in `playing` alone (Stop+Start or Stop+Sync-Start chord in one tick, position 0 before and after).
+        if (snap.playing && (!prevPlaying_ || sawStop || sawStart || snap.positionTicks < prevPos_)) ++restartGen_;
+        prevPlaying_ = snap.playing;
+        prevPos_ = snap.positionTicks;
+        published_.store(packTransportState(drainedSeq_, restartGen_, snap.playing), std::memory_order_release);
+    }
+
+    void hiResTimerCallback() override {
+        struct InTick { std::atomic<bool>& f; explicit InTick(std::atomic<bool>& x) : f(x) { f.store(true, std::memory_order_seq_cst); } ~InTick() { f.store(false, std::memory_order_seq_cst); } } guard{inTick_};
+        if (tickPaused_.load(std::memory_order_seq_cst)) return;   // paired with pauseTickForTest(): either we see the pause or it sees inTick_
+        tickOnce(48 /* ~1 ms @ 48 kHz */);
+        if (tickHook_) tickHook_(tickCtx_);
+    }
 
     void initMidi() {
         midi_in_ok_  = midi_in_.initialize("AI Arranger");
@@ -144,8 +339,27 @@ private:
     // Declared before facade_: the facade constructor captures &midi_in_/&midi_out_.
     midi::CoreMidiIn             midi_in_;
     midi::CoreMidiOutputProvider midi_out_;
+    InputTap                     input_tap_{midi_in_};
     chord::FingeredDetector      detector_;
     session::LiveEngineFacade    facade_;
+    struct Slot { Command cmd{Cmd::Panic}; uint64_t seq = 0; };
+    std::array<Slot, 512> ring_{};
+    std::atomic<uint64_t> head_{0}, tail_{0};          // consumer / producer counters (slot = counter % kRing)
+    std::mutex postMu_;                                // post() callers only; never the tick thread
+    uint64_t nextSeq_ = 0;                             // under postMu_
+    uint64_t drainedSeq_ = 0;
+    int64_t  prevPos_ = 0;            // tick thread only
+    uint32_t restartGen_ = 0;                          // tick thread only
+    bool prevPlaying_ = false;
+    std::atomic<uint64_t> published_{0};
+    std::array<Slot, 64> urgentRing_{};                // used only while ring_ is completely full; SPSC like ring_ (postMu_ / tick thread)
+    std::atomic<uint64_t> urgentHead_{0}, urgentTail_{0};
+    std::atomic<void (*)(void*)> urgentHook_{nullptr};
+    std::atomic<void*> urgentHookCtx_{nullptr};
+    std::atomic<bool> inTick_{false};
+    std::atomic<bool> tickPaused_{false};   // test seam: lets a test queue several commands that then drain in ONE tick
+    void (*tickHook_)(void*) = nullptr;
+    void* tickCtx_ = nullptr;
     bool                         running_{false};
     bool                         midi_in_ok_{false};    // message thread only
     bool                         midi_out_ok_{false};

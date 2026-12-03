@@ -395,6 +395,151 @@ int main() {
         std::error_code ec; fs::remove_all(dir, ec);
     }
 
+    // ── AIMT-M4B: off-RT resampling (44.1 kHz -> 48 kHz), frequency/duration preserved, caps ──
+    {
+        const uint32_t src = 44100;
+        const auto in = sine(src, src, 0.8f);                       // 1 s of 220 Hz
+        std::string e;
+        const auto out = ReferenceAudioBuffer::resampled(in, 48000, e);
+        CHECK(out && out->sample_rate == 48000 && out->num_frames == 48000 && out->peaks.size() == kPeakBins);
+        if (out) {
+            int zc = 0; bool fin = true;
+            for (std::size_t i = 1; i < out->left.size(); ++i) {
+                zc += (out->left[i - 1] < 0.f) != (out->left[i] < 0.f);
+                fin = fin && std::isfinite(out->left[i]) && std::fabs(out->left[i]) <= 1.f;
+            }
+            CHECK(fin && zc >= 438 && zc <= 442);                   // 220 Hz * 1 s * 2 crossings, unchanged after resampling
+        }
+        const auto same = ReferenceAudioBuffer::resampled(in, src, e);  CHECK(same && same->left == in.left);   // equal rate: untouched
+        CHECK(!ReferenceAudioBuffer::resampled(in, 100, e));            // target outside [4000,192000]
+        // extreme upsample 4 kHz -> 192 kHz: 1 s ok (192000 frames), but 30 s would be 5.76 M frames (ok) and 700 s is refused earlier; the frame cap is
+        // exercised with a 4 kHz buffer of 700000 frames (175 s) -> 33.6 M frames > kMaxResampledFrames
+        const auto small = sine(4000, 4000, 1.0f);
+        const auto up = ReferenceAudioBuffer::resampled(small, 192000, e);
+        CHECK(up && up->num_frames == 192000);
+        const auto big = sine(4000, 700000, 1.0f);
+        CHECK(!ReferenceAudioBuffer::resampled(big, 192000, e) && e == "resampled audio exceeds the frame cap");
+        std::atomic<bool> cancel{true};
+        CHECK(!ReferenceAudioBuffer::resampled(in, 48000, e, &cancel) && e == "cancelled");
+        const auto down = ReferenceAudioBuffer::resampled(sine(96000, 96000, 1.0f), 44100, e);   // downsample, full-scale stays within [-1,1]
+        CHECK(down && down->num_frames == 44100);
+    }
+
+    // ── AIMT-M4B round 2: unsupported / non-finite device rates are rejected, never half-applied ──
+    {
+        CHECK(CrossfadePreviewEngine::isSupportedRate(48000) && CrossfadePreviewEngine::isSupportedRate(4000) && CrossfadePreviewEngine::isSupportedRate(192000));
+        for (double r : {384000.0, 0.0, -48000.0, 3999.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()})
+            CHECK(!CrossfadePreviewEngine::isSupportedRate(r));
+        CrossfadePreviewEngine e;
+        e.setSampleRate(44100);
+        e.setSampleRate(384000); e.setSampleRate(std::numeric_limits<double>::quiet_NaN());
+        CHECK(e.sampleRate() == 44100.0);                          // nothing silently applied, so the host must treat these rates as "bus inactive"
+        e.publishBuffer(sine(48000, 1000, 0.5f));                   // reference rate != engine rate: pass-through (muted Original), never wrong-speed playback
+        std::vector<float> mL(64, 0.25f), mR(64, 0.25f), oL(64), oR(64);
+        e.setBalance(0.f);
+        for (int k = 0; k < 3; ++k) e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), 64);
+        CHECK(oL[63] == 0.25f);
+        e.resetPlayhead();                                          // public, atomic
+    }
+
+    // ── AIMT-M4B round 4: the host's gate is passed per block; the engine's own playing_ flag is not consulted ──
+    {
+        CrossfadePreviewEngine e;
+        e.setSampleRate(48000);
+        e.publishBuffer(sine(48000, 4800, 0.5f));
+        e.setBalance(0.f);
+        std::vector<float> mL(256, 0.25f), mR(256, 0.25f), oL(256), oR(256);
+        e.setPlaying(true);                                        // engine flag says playing...
+        e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), 256, false);   // ...but the gate says no: bit-exact MIDI bus
+        bool pass = true;
+        for (int i = 0; i < 256; ++i) pass = pass && oL[i] == 0.25f && oR[i] == 0.25f;
+        CHECK(pass);
+        e.setPlaying(false);
+        e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), 256, true);    // gate allows: reference sounds even though the flag is false
+        CHECK(std::fabs(oL[255]) > 0.f && oL[255] != 0.25f);
+        t_allocs = 0; t_count = true;
+        for (int k = 0; k < 100; ++k) e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), 256, k & 1);
+        t_count = false;
+        CHECK(t_allocs == 0);
+    }
+
+    // ── AIMT-M4B: production mix callback: balance law, transport gate, zero allocation ──
+    {
+        CrossfadePreviewEngine e;
+        e.setSampleRate(48000);
+        const auto ref = sine(48000, 4800, 0.5f);
+        e.publishBuffer(ref);
+        constexpr int N = 480;
+        std::vector<float> mL(N, 0.25f), mR(N, -0.25f), oL(N), oR(N);
+        auto settle = [&](float b) { e.setBalance(b); for (int k = 0; k < 3; ++k) e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), N); };
+        // stopped transport: MIDI passes bit-exact, Original silent
+        e.setPlaying(false);
+        settle(0.f);
+        bool exact = true;
+        for (int i = 0; i < N; ++i) exact = exact && oL[i] == 0.25f && oR[i] == -0.25f;
+        CHECK(exact);
+        // Play restarts the reference from frame 0
+        e.setPlaying(true);
+        e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), N);        // balance already settled at 0 -> Original only
+        CHECK(e.playheadFrame() == uint64_t(N));
+        bool orig = true;
+        for (int i = 0; i < N; ++i) orig = orig && std::fabs(oL[i] - ref.left[std::size_t(i)]) < 1e-5f && std::fabs(oR[i] - ref.right[std::size_t(i)]) < 1e-5f;
+        CHECK(orig);                                                        // balance 0 = Original WAV only, from frame 0
+        settle(1.f);
+        bool midi = true;
+        for (int i = 0; i < N; ++i) midi = midi && std::fabs(oL[i] - 0.25f) < 1e-5f && std::fabs(oR[i] + 0.25f) < 1e-5f;
+        CHECK(midi);                                                        // balance 1 = MIDI bus only
+        // balance 0.5: out = (orig + midi) * sin(pi/4) (equal power)
+        settle(0.5f);
+        e.setPlayheadFrame(0);
+        e.setBalance(0.5f);
+        e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), N);
+        const std::size_t ph0 = std::size_t((e.playheadFrame() + 4800 - N) % 4800);
+        const float g = float(std::sqrt(0.5));
+        bool eq = true;
+        for (int i = 0; i < N; ++i) eq = eq && std::fabs(oL[i] - (ref.left[(ph0 + std::size_t(i)) % 4800] + 0.25f) * g) < 1e-4f;
+        CHECK(eq);
+        // stop mid-play: back to bit-exact MIDI; new Play restarts at 0
+        e.setPlaying(false);
+        e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), N);
+        CHECK(oL[0] == 0.25f && oL[N - 1] == 0.25f && e.playheadFrame() == 0);
+        e.setPlaying(true);
+        e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), N);
+        CHECK(e.playheadFrame() == uint64_t(N));
+        // zero allocations through play/stop/balance/rate-mismatch transitions
+        t_allocs = 0; t_count = true;
+        for (int k = 0; k < 200; ++k) {
+            e.setPlaying(k % 7 != 0); e.setBalance(float(k % 11) / 10.f); e.setSampleRate(k % 50 == 49 ? 44100 : 48000);
+            e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), N);
+        }
+        t_count = false;
+        CHECK(t_allocs == 0);
+    }
+
+    // ── AIMT-M4B TSan: concurrent transport, balance, sample-rate, re-publication and RT mix ──
+    {
+        CrossfadePreviewEngine e;
+        e.setSampleRate(48000);
+        e.publishBuffer(sine(48000, 2000, 0.5f));
+        std::atomic<bool> stop{false};
+        std::vector<std::thread> ts;
+        ts.emplace_back([&] { for (int i = 0; !stop.load(); ++i) e.setPlaying(i & 1); });
+        ts.emplace_back([&] { for (int i = 0; !stop.load(); ++i) e.setBalance(float(i % 101) / 100.f); });
+        ts.emplace_back([&] { for (int i = 0; !stop.load(); ++i) e.setSampleRate(i % 5 ? 48000 : 44100); });
+        ts.emplace_back([&] {
+            for (int i = 0; i < 300 && !stop.load(); ++i) { if (i % 10 == 9) e.clearReference(); else e.publishBuffer(sine(i & 1 ? 44100 : 48000, 1500, 0.4f)); }
+        });
+        std::vector<float> mL(256, 0.1f), mR(256, 0.1f), oL(256), oR(256);
+        bool fin = true;
+        for (int b = 0; b < 4000; ++b) {
+            e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), 256);
+            for (int i = 0; i < 256; ++i) fin = fin && std::isfinite(oL[i]) && std::isfinite(oR[i]);
+        }
+        stop = true;
+        for (auto& t : ts) t.join();
+        CHECK(fin);
+    }
+
     std::printf(g_fail ? "FAILED (%d)\n" : "OK\n", g_fail);
     return g_fail ? 1 : 0;
 }
