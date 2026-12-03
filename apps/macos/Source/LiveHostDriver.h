@@ -18,6 +18,8 @@
 // No malloc / lock / ObjC in the timer callback or the CoreMIDI read callback. The
 // tick's snapshot publish is a lock-free seqlock (session/seqlock_snapshot.h).
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <mutex>
 #include <juce_core/juce_core.h>
@@ -103,8 +105,8 @@ public:
         // queue now (with the tick thread stopped, enqueuing Stop alone would never
         // be pumped). CoreMidiOut::shutdown() then drains that queue before joining,
         // so the CC120 reaches the endpoint before the port is disposed.
-        facade_.panic();
-        facade_.tick(0);
+        post([](session::LiveEngineFacade& f) { return f.panic(); });
+        tickCounted(0);
         // N1 (review #27): disconnect the CoreMIDI source BEFORE the facade clears
         // the input sink (the sink teardown itself now also drains in-flight reads).
         midi_in_.selectSource(-1);
@@ -133,8 +135,8 @@ public:
         // Restart the tick on every exit path (normal return or exception).
         struct TickGuard { LiveHostDriver* d; ~TickGuard() { d->restartTick(); } } guard{this};
         // The engine is now single-threaded on this (message) thread.
-        facade_.transportStop();         // enqueue Stop …
-        facade_.tick(0);                 // … and drain it now: flush notes + pump, no time advance
+        post([](session::LiveEngineFacade& f) { return f.transportStop(); });   // enqueue Stop …
+        tickCounted(0);                 // … and drain it now: flush notes + pump, no time advance
         facade_.loadStyle(style);        // safe swap: no concurrent reader, clock stopped
         // transport left stopped; tick restarts via guard.
     }
@@ -152,8 +154,8 @@ public:
         }
         stopTimer();                     // quiesce: waits for the in-flight tick
         struct TickGuard { LiveHostDriver* d; ~TickGuard() { d->restartTick(); } } guard{this};
-        facade_.panic();                 // stop + all-sound-off + clear active notes …
-        facade_.tick(0);                 // … applied now on the quiesced engine
+        post([](session::LiveEngineFacade& f) { return f.panic(); });           // stop + all-sound-off + clear active notes …
+        tickCounted(0);                 // … applied now on the quiesced engine
         facade_.selectMidiOutput(index); // silences old device, then attaches new
         // transport left stopped; tick restarts via guard.
     }
@@ -183,12 +185,48 @@ public:
     midi::CoreMidiOutputProvider& midiOut() noexcept { return midi_out_; }
     InputTap&                     inputTap() noexcept { return input_tap_; }
     void pauseTickForTest(bool p) noexcept { tickPaused_.store(p); }
+
+    // ── Counted command posting ─────────────────────────────────────────
+    // Every command must go through post() so the driver knows exactly which ones the engine has consumed. Sequence numbers are
+    // assigned under a tiny spin lock (one wait-free try_push inside), so seq order == queue order. Returns the command's seq
+    // (>= 1), or 0 when the facade's command queue rejected it.
+    template <class F> uint64_t post(F&& f, bool isStart = false) noexcept {
+        while (cmdLock_.test_and_set(std::memory_order_acquire)) {}
+        uint64_t seq = 0;
+        if (f(facade_)) {
+            seq = commandsPushed_.load(std::memory_order_relaxed) + 1;
+            startFlag_[seq & 255].store(isStart ? 1 : 0, std::memory_order_relaxed);
+            commandsPushed_.store(seq, std::memory_order_release);
+        }
+        cmdLock_.clear(std::memory_order_release);
+        return seq;
+    }
+    // Commands the engine has CONSUMED, as a lower bound, updated after the tick that drained them has published its snapshot.
+    uint64_t commandsDrained() const noexcept { return commandsDrained_.load(std::memory_order_acquire); }
+    // Number of Start commands the engine has executed (same bound).
+    uint64_t transportStartSeq() const noexcept { return transportStartSeq_.load(std::memory_order_acquire); }
+    void stepTickForTest() noexcept { tickCounted(48); if (tickHook_) tickHook_(tickCtx_); }   // one engine tick + sync hook, for a paused timer
     bool isRunning() const noexcept { return running_; }
     // Called on the engine tick thread right after every tick (atomics only, no allocation or lock). Set before start().
     void setTickHook(void (*fn)(void*), void* ctx) noexcept { tickHook_ = fn; tickCtx_ = ctx; }
 
 private:
-    void hiResTimerCallback() override { if (tickPaused_.load()) return; facade_.tick(48 /* ~1 ms @ 48 kHz */); if (tickHook_) tickHook_(tickCtx_); }
+    // One engine tick plus the drain bookkeeping. cmd_q_ (256) is drained FIRST into the adapter queue (255 usable), which the tick
+    // then empties, so a tick consumes exactly min(255, outstanding) commands; the rest carry to the next tick. Only commands already
+    // counted before the tick are credited, so the count never runs ahead of the engine (it can lag by a tick, which is safe).
+    void tickCounted(uint32_t samples) noexcept {
+        constexpr uint64_t kPerTick = 255;
+        const uint64_t pushed = commandsPushed_.load(std::memory_order_acquire);
+        const uint64_t drained = commandsDrained_.load(std::memory_order_relaxed);
+        const uint64_t n = pushed > drained ? std::min<uint64_t>(kPerTick, pushed - drained) : 0;
+        uint64_t starts = 0;
+        for (uint64_t q = drained + 1; q <= drained + n; ++q) starts += startFlag_[q & 255].load(std::memory_order_relaxed);   // read BEFORE the tick frees the slots
+        facade_.tick(samples);
+        transportStartSeq_.store(transportStartSeq_.load(std::memory_order_relaxed) + starts, std::memory_order_release);
+        commandsDrained_.store(drained + n, std::memory_order_release);
+    }
+
+    void hiResTimerCallback() override { if (tickPaused_.load()) return; tickCounted(48 /* ~1 ms @ 48 kHz */); if (tickHook_) tickHook_(tickCtx_); }
 
     void initMidi() {
         midi_in_ok_  = midi_in_.initialize("AI Arranger");
@@ -205,6 +243,9 @@ private:
     InputTap                     input_tap_{midi_in_};
     chord::FingeredDetector      detector_;
     session::LiveEngineFacade    facade_;
+    std::atomic_flag cmdLock_ = ATOMIC_FLAG_INIT;
+    std::atomic<uint64_t> commandsPushed_{0}, commandsDrained_{0}, transportStartSeq_{0};
+    std::array<std::atomic<uint8_t>, 256> startFlag_{};
     std::atomic<bool> tickPaused_{false};   // test seam: lets a test queue several commands that then drain in ONE tick
     void (*tickHook_)(void*) = nullptr;
     void* tickCtx_ = nullptr;

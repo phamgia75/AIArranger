@@ -74,6 +74,11 @@ public:
     void injectMidiForTest(const midi::MidiInputMessage& m) { driver_.inputTap().enableTestInput(); driver_.inputTap().injectForTest(m); }
     bool isReferenceAudioGatedPlaying() const { const uint64_t g = refGateState_.load(std::memory_order_acquire); return (g & 3ULL) == kPhasePlaying; }
     void pauseEngineTickForTest(bool p) { driver_.pauseTickForTest(p); }
+    void stepEngineTickForTest() { driver_.stepTickForTest(); }
+    void pushVariationForTest(int i) { driver_.post([i](session::LiveEngineFacade& f) { return f.setVariation(i); }); }
+    uint64_t stopAckSeqForTest() const { return stopAckSeq_.load(); }
+    uint64_t commandsDrainedForTest() { return driver_.commandsDrained(); }
+    void syncNowForTest() { syncReferenceTransportNow(); }
     uint64_t gateForTest() const { return refGateState_.load(std::memory_order_acquire); }
     void syncStepForTest(uint64_t g, bool snapPlaying, int64_t pos = 0) { syncStep(g, snapPlaying, pos); }   // a tick thread that read `g` earlier and was paused
     void pauseSyncForTest(bool p) { syncPausedForTest_.store(p); }                       // the tick hook / timer stop calling syncReferenceTransportNow()
@@ -136,6 +141,7 @@ private:
     std::atomic_flag syncBusy_ = ATOMIC_FLAG_INIT;             // serialises sync so snapshots are consumed in order (no spurious position 'rewind')
     std::atomic<unsigned> heldTicks_{0};
     std::atomic<int64_t> lastPosTicks_{0};
+    std::atomic<uint64_t> stopAckSeq_{0}, lastStartSeq_{0};   // seq of the accepted Stop / Start executions already accounted for
     std::atomic<int> failStopsForTest_{0}, failStartsForTest_{0};
     std::atomic<bool> syncPausedForTest_{false};
     unsigned deviceNoteTicks_ = 0;        // message thread only
