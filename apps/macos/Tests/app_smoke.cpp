@@ -2939,6 +2939,77 @@ int main() {
                             waitFor([&] { return !lv->enginePlaying(); });
                             pump(100);
                         }
+                        {   // Round-7 P1-1: style load / output switch must wait until their Stop / Panic has REALLY executed (backlog > 128)
+                            using L = app::LiveHostComponent;
+                            waitFor([&] { return !lv->enginePlaying() && L::phaseOf(lv->gateForTest()) < L::kPhaseHoldNeedsStop; });
+                            auto backlog = [&] {
+                                lv->pauseEngineTickForTest(true);
+                                bool ok = lv->postStartForTest();
+                                for (int i = 0; i < 500; ++i) ok = lv->pushVariationForTest(i % 4) && ok;
+                                return ok;
+                            };
+                            const bool b1 = backlog();                                              // Start (#1) first, 500 variations behind it
+                            const uint64_t before = lv->drainedSeqForTest();
+                            lv->loadStyleFile(juce::File((convOut / "SYNTH_WALTZ_68.mid").string()));   // posts Stop #502 behind the backlog
+                            const bool styleWaited = !lv->enginePlaying() && lv->drainedSeqForTest() >= before + 502;
+                            lv->pauseEngineTickForTest(false);
+                            pump(100);
+                            const bool b2 = backlog();
+                            const uint64_t before2 = lv->drainedSeqForTest();
+                            lv->switchOutputForTest(-1);                                            // posts Panic behind the backlog
+                            const bool outWaited = !lv->enginePlaying() && lv->drainedSeqForTest() >= before2 + 502;
+                            lv->pauseEngineTickForTest(false);
+                            pump(100);
+                            TEST("M4B-R7 P1-1: Style load and output switch run only after their Stop / Panic executed behind a 500-command backlog",
+                                 b1 && b2 && styleWaited && outWaited);
+                        }
+                        {   // Round-7 P1-2: Stop and Panic buttons are never dropped on a completely full ring
+                            using L = app::LiveHostComponent;
+                            auto* startB = find<juce::Button>(*lv, "Start");
+                            auto* stopB = find<juce::Button>(*lv, "Stop");
+                            auto* panicB = find<juce::Button>(*lv, "PANIC");
+                            auto saturate = [&] { int n = 0; while (lv->pushVariationForTest(n % 4)) ++n; return n; };
+                            bool ok = true;
+                            for (int which = 0; which < 2; ++which) {
+                                waitFor([&] { return !lv->enginePlaying() && L::phaseOf(lv->gateForTest()) < L::kPhaseHoldNeedsStop; });
+                                startB->onClick();
+                                ok = ok && waitFor([&] { return lv->enginePlaying(); });
+                                lv->pauseEngineTickForTest(true);
+                                ok = ok && saturate() > 0 && !lv->pushVariationForTest(0);          // ring completely full
+                                (which == 0 ? stopB : panicB)->onClick();
+                                lv->pauseEngineTickForTest(false);
+                                ok = ok && waitFor([&] { return !lv->enginePlaying(); });
+                                pump(100);
+                            }
+                            TEST("M4B-R7 P1-2: Stop and PANIC clicked on a 100%-full command ring still stop playback", ok);
+                        }
+                        {   // Round-7 P2: PANIC + Sync Start arm + chord in one tick at position 0 restarts the reference like Stop does
+                            auto* startB = find<juce::Button>(*lv, "Start");
+                            auto* panicB = find<juce::Button>(*lv, "PANIC");
+                            auto* syncB = find<juce::Button>(*lv, "Sync Start");
+                            lv->setAudioBusActiveForTest(48000.0, true);
+                            waitFor([&] { return !lv->enginePlaying(); });
+                            lv->pauseEngineTickForTest(true);
+                            startB->onClick();
+                            lv->stepEngineTickForTest();                                            // playing, position 0
+                            for (int k = 0; k < 4; ++k) lv->renderBusForTest(bl.data(), br.data(), 480);
+                            const bool advanced = lv->crossfade().playheadFrame() == 4 * 480;
+                            const uint32_t gen0 = lv->restartGenForTest();
+                            panicB->onClick();
+                            syncB->onClick();
+                            chord();
+                            lv->stepEngineTickForTest();
+                            const bool genBumped = lv->restartGenForTest() != gen0;
+                            const bool still = lv->enginePlaying();
+                            lv->renderBusForTest(bl.data(), br.data(), 480);
+                            const bool reset = lv->crossfade().playheadFrame() == 480;
+                            lv->pauseEngineTickForTest(false);
+                            TEST("M4B-R7 P2: PANIC + Sync-Start chord in one tick at position 0 bumps the restart generation and resets the playhead",
+                                 advanced && still && genBumped && reset);
+                            find<juce::Button>(*lv, "Stop")->onClick();
+                            waitFor([&] { return !lv->enginePlaying(); });
+                            pump(100);
+                        }
                         {   // Round-2 P1-2a: device rate changes after the worker decoded at the old rate, before its result is published
                             lv->crossfade().clearReference();
                             lv->loadReferenceAudioAsync(juce::File(wavp.string()));

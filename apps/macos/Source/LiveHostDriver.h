@@ -105,8 +105,7 @@ public:
         // queue now (with the tick thread stopped, enqueuing Stop alone would never
         // be pumped). CoreMidiOut::shutdown() then drains that queue before joining,
         // so the CC120 reaches the endpoint before the port is disposed.
-        post({Cmd::Panic});
-        tickOnce(0);
+        postAndWaitDrained({Cmd::Panic});   // best effort: shutdown proceeds even if it times out
         // N1 (review #27): disconnect the CoreMIDI source BEFORE the facade clears
         // the input sink (the sink teardown itself now also drains in-flight reads).
         midi_in_.selectSource(-1);
@@ -126,19 +125,19 @@ public:
     // always restarted (RAII, even if the swap throws), and the transport is left
     // stopped — the UI must press Start again. Caller passes an already-parsed
     // style, so a bad file never reaches here and the old style is untouched.
-    void reloadStyle(const uasf::StyleDefinition& style) {
+    // Returns false (style NOT loaded, old style untouched) when the Stop could not be executed in time.
+    bool reloadStyle(const uasf::StyleDefinition& style) {
         if (!running_) {                 // no tick thread yet: nothing to race
             facade_.loadStyle(style);
-            return;
+            return true;
         }
         stopTimer();                     // quiesce: waits for the in-flight tick
         // Restart the tick on every exit path (normal return or exception).
         struct TickGuard { LiveHostDriver* d; ~TickGuard() { d->restartTick(); } } guard{this};
         // The engine is now single-threaded on this (message) thread.
-        post({Cmd::Stop});               // enqueue Stop …
-        tickOnce(0);                    // … and drain it now: flush notes + pump, no time advance
+        if (!postAndWaitDrained({Cmd::Stop})) return false;   // Stop must REALLY have run (a backlog may sit ahead of it)
         facade_.loadStyle(style);        // safe swap: no concurrent reader, clock stopped
-        // transport left stopped; tick restarts via guard.
+        return true;                     // transport left stopped; tick restarts via guard.
     }
 
     // Switch the MIDI output safely while the engine may be running. Quiesce the
@@ -147,17 +146,17 @@ public:
     // transport, then repoint the output — selectDestination() silences the OLD
     // device synchronously first, so its all-notes-off never leaks to the new one.
     // Transport is left stopped after the switch (press Start to resume).
-    void switchOutput(int index) {
+    // Returns false (output NOT switched) when the Panic could not be executed in time.
+    bool switchOutput(int index) {
         if (!running_) {                 // no tick thread yet: plain select
             facade_.selectMidiOutput(index);
-            return;
+            return true;
         }
         stopTimer();                     // quiesce: waits for the in-flight tick
         struct TickGuard { LiveHostDriver* d; ~TickGuard() { d->restartTick(); } } guard{this};
-        post({Cmd::Panic});                                                     // stop + all-sound-off + clear active notes …
-        tickOnce(0);                    // … applied now on the quiesced engine
+        if (!postAndWaitDrained({Cmd::Panic})) return false;   // stop + all-sound-off must REALLY have run before the old device is released
         facade_.selectMidiOutput(index); // silences old device, then attaches new
-        // transport left stopped; tick restarts via guard.
+        return true;                     // transport left stopped; tick restarts via guard.
     }
 
     // Re-attempt a failed CoreMIDI init (#23) — manual (Refresh), never a loop.
@@ -201,6 +200,19 @@ public:
         ring_[tail % kRing] = {c, seq};
         tail_.store(tail + 1, std::memory_order_release);
         return {true, seq};
+    }
+    // A user Stop / PANIC that found the ring full must never be lost: the tick thread executes these flags (lock-free) and clears each
+    // one only when the facade accepted the command.
+    void requestUrgentStop() noexcept  { urgentStop_.store(true, std::memory_order_release); }
+    void requestUrgentPanic() noexcept { urgentPanic_.store(true, std::memory_order_release); }
+    // Post and wait until the engine has EXECUTED the command. Only while the timer is stopped (this thread is then the sole consumer).
+    // Bounded: 64 ticks x 128 commands is far more than the 512-slot ring; false = timed out / rejected, the caller must fail closed.
+    bool postAndWaitDrained(Command c) noexcept {
+        constexpr int kWaitTicks = 64;
+        PostResult r{false, 0};
+        for (int i = 0; i < kWaitTicks && !(r = post(c)).ok; ++i) tickOnce(0);   // full ring: drain some first
+        for (int i = 0; r.ok && i < kWaitTicks && drainedSeq_ < r.seq; ++i) tickOnce(0);
+        return r.ok && drainedSeq_ >= r.seq;
     }
     // ONE word published by the tick thread after every tick (release) and read with ONE acquire load, so playing, the restart
     // generation and the executed-command sequence are always mutually consistent:
@@ -247,11 +259,13 @@ private:
             const Slot& s = ring_[head % kRing];
             if (!apply(s.cmd)) break;                            // facade full: leave it at the head for the next tick
             drainedSeq_ = s.seq;
-            sawStop  = sawStop  || s.cmd.cmd == Cmd::Stop;
+            sawStop  = sawStop  || s.cmd.cmd == Cmd::Stop || s.cmd.cmd == Cmd::Panic;   // PANIC stops the transport too
             sawStart = sawStart || s.cmd.cmd == Cmd::Start;
             ++head;
         }
         head_.store(head, std::memory_order_release);
+        if (urgentStop_.load(std::memory_order_acquire) && facade_.transportStop()) { urgentStop_.store(false, std::memory_order_release); sawStop = true; }
+        if (urgentPanic_.load(std::memory_order_acquire) && facade_.panic()) { urgentPanic_.store(false, std::memory_order_release); sawStop = true; }
         facade_.tick(samples);
         const auto snap = facade_.snapshot();
         // A restart is invisible in `playing` alone (Stop+Start or Stop+Sync-Start chord in one tick, position 0 before and after).
@@ -288,6 +302,7 @@ private:
     uint32_t restartGen_ = 0;                          // tick thread only
     bool prevPlaying_ = false;
     std::atomic<uint64_t> published_{0};
+    std::atomic<bool> urgentStop_{false}, urgentPanic_{false};
     std::atomic<bool> tickPaused_{false};   // test seam: lets a test queue several commands that then drain in ONE tick
     void (*tickHook_)(void*) = nullptr;
     void* tickCtx_ = nullptr;

@@ -75,7 +75,7 @@ LiveHostComponent::LiveHostComponent() {
         const int id = outputBox_.getSelectedId();
         // Route through the driver: it silences the old device and stops the
         // transport before repointing, so a switch never leaves hanging notes.
-        driver_.switchOutput(id == 1 ? -1 : id - 2);
+        if (!driver_.switchOutput(id == 1 ? -1 : id - 2)) statusLabel_.setText("Output NOT switched: the engine did not stop in time", juce::dontSendNotification);
     };
 
     // Engine range (20..400). The timer keeps the slider on the engine's tempo
@@ -93,7 +93,7 @@ LiveHostComponent::LiveHostComponent() {
     // The engine's playing flag is driven at every transition (not by the 30 Hz timer, which can miss Stop/Start pairs).
     // Sync Start only ARMS the engine: the reference starts when the engine really plays (first chord), see syncReferenceTransportNow().
     startBtn_.onClick  = [this] { if (failStartsForTest_.load() > 0) { failStartsForTest_.fetch_sub(1); return; } driver_.post({LiveHostDriver::Cmd::Start}); };   // the reference starts only when the engine confirms it is playing
-    stopBtn_.onClick   = [this] { driver_.post({LiveHostDriver::Cmd::Stop}); syncReferenceTransportNow(); };
+    stopBtn_.onClick   = [this] { if (!driver_.post({LiveHostDriver::Cmd::Stop}).ok) driver_.requestUrgentStop(); syncReferenceTransportNow(); };   // a full ring never drops a user Stop
     syncBtn_.onClick   = [this] { driver_.post({LiveHostDriver::Cmd::SyncStart}); syncReferenceTransportNow(); };
     introBtn_.onClick  = [this] { driver_.post({LiveHostDriver::Cmd::Intro, 1}); };
     intro2Btn_.onClick = [this] { driver_.post({LiveHostDriver::Cmd::Intro, 2}); };
@@ -107,7 +107,7 @@ LiveHostComponent::LiveHostComponent() {
     endingBtn_.onClick = [this] { driver_.post({LiveHostDriver::Cmd::Ending, 1}); };
     ending2Btn_.onClick = [this] { driver_.post({LiveHostDriver::Cmd::Ending, 2}); };
     ending3Btn_.onClick = [this] { driver_.post({LiveHostDriver::Cmd::Ending, 3}); };
-    panicBtn_.onClick  = [this] { driver_.post({LiveHostDriver::Cmd::Panic}); syncReferenceTransportNow(); };
+    panicBtn_.onClick  = [this] { if (!driver_.post({LiveHostDriver::Cmd::Panic}).ok) driver_.requestUrgentPanic(); syncReferenceTransportNow(); };   // a full ring never drops a PANIC
     autoFillBtn_.setToggleState(driver_.facade().autoFill(), juce::dontSendNotification);
     autoFillBtn_.onClick = [this] { driver_.facade().setAutoFill(autoFillBtn_.getToggleState()); };
     addAndMakeVisible(autoFillBtn_);
@@ -232,10 +232,11 @@ static bool parseStyleFile(const juce::File& f, uasf::StyleDefinition& style, ju
 // Message thread only. Parse + map succeeded, so the old style is only replaced by a valid one.
 // reloadStyle() quiesces the engine tick thread (stopTimer blocks until the in-flight callback returns)
 // before swapping, so the load never races tick(). Transport is left stopped: press Start to play.
-void LiveHostComponent::applyLoadedStyle(const uasf::StyleDefinition& style, const juce::File& f) {
-    driver_.reloadStyle(style);          // leaves the transport stopped
+bool LiveHostComponent::applyLoadedStyle(const uasf::StyleDefinition& style, const juce::File& f) {
+    const bool loaded = driver_.reloadStyle(style);          // leaves the transport stopped; false = Stop did not execute, old style kept
     syncReferenceTransportNow();
-    styleLabel(styleLabel_, "Style: " + f.getFileNameWithoutExtension());
+    styleLabel(styleLabel_, loaded ? "Style: " + f.getFileNameWithoutExtension() : juce::String("Style NOT loaded: the engine did not stop in time"));
+    return loaded;
 }
 
 bool LiveHostComponent::loadStyleFile(const juce::File& f) {
@@ -244,9 +245,9 @@ bool LiveHostComponent::loadStyleFile(const juce::File& f) {
     uasf::StyleDefinition style;
     juce::String err;
     if (!parseStyleFile(f, style, err)) { styleLabel(styleLabel_, err); return false; }
-    applyLoadedStyle(style, f);
+    const bool loaded = applyLoadedStyle(style, f);
     busChanged();
-    return true;
+    return loaded;
 }
 
 void LiveHostComponent::reapLoadWorkers() {
@@ -270,7 +271,7 @@ void LiveHostComponent::loadStyleFileAsync(const juce::File& f) {
             if (self == nullptr) return;
             self->reapLoadWorkers();
             if (self->loadGen_.load() != gen) return;
-            if (ok) self->applyLoadedStyle(*style, f);
+            if (ok) (void)self->applyLoadedStyle(*style, f);
             else styleLabel(self->styleLabel_, err);
             self->loadPending_ = false;
             self->busChanged();          // a device-rate change during the style load is reconciled now

@@ -79,6 +79,7 @@ public:
     uint64_t stopAckSeqForTest() const { return stopAckSeq_.load(); }
     uint64_t drainedSeqForTest() const { return LiveHostDriver::tsDrainedSeq(driver_.publishedTransportState()); }
     uint32_t restartGenForTest() const { return LiveHostDriver::tsRestartGen(driver_.publishedTransportState()); }
+    void switchOutputForTest(int i) { driver_.switchOutput(i); }
     bool postStartForTest() { return driver_.post({LiveHostDriver::Cmd::Start}).ok; }
     void syncNowForTest() { syncReferenceTransportNow(); }
     uint64_t gateForTest() const { return refGateState_.load(std::memory_order_acquire); }
@@ -110,7 +111,7 @@ private:
     void onDeviceStopped();
     void loadStyleDialog();
     void loadReferenceDialog();
-    void applyLoadedStyle(const uasf::StyleDefinition& style, const juce::File& f);
+    bool applyLoadedStyle(const uasf::StyleDefinition& style, const juce::File& f);
 
     LiveHostDriver driver_;
 
