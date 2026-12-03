@@ -28,6 +28,7 @@
 #include "engine/midi/coremidi_in.h"
 #include "engine/chord/fingered_detector.h"
 #include "midi/coremidi/coremidi_output_provider.h"
+#include "MidiSynthBus.h"
 
 namespace ai_arranger::app {
 
@@ -85,7 +86,7 @@ private:
 
 class LiveHostDriver : private juce::HighResolutionTimer {
 public:
-    LiveHostDriver() : facade_(&input_tap_, &midi_out_) {}
+    LiveHostDriver() : facade_(&input_tap_, &tap_) {}   // the engine sends through the tap: CoreMIDI first, then the internal-synth ring (AIMT-M4C)
     ~LiveHostDriver() override { stop(); }
 
     void start() {
@@ -184,6 +185,7 @@ public:
     midi::CoreMidiIn&             midiIn()  noexcept { return midi_in_; }
     midi::CoreMidiOutputProvider& midiOut() noexcept { return midi_out_; }
     InputTap&                     inputTap() noexcept { return input_tap_; }
+    TapMidiOutputProvider&        synthTap() noexcept { return tap_; }
     // Returning from pauseTickForTest(true) guarantees no timer tick is running or will start (test thread only, never the tick thread).
     void pauseTickForTest(bool p) noexcept {
         tickPaused_.store(p, std::memory_order_seq_cst);
@@ -339,6 +341,7 @@ private:
     // Declared before facade_: the facade constructor captures &midi_in_/&midi_out_.
     midi::CoreMidiIn             midi_in_;
     midi::CoreMidiOutputProvider midi_out_;
+    TapMidiOutputProvider        tap_{midi_out_};
     InputTap                     input_tap_{midi_in_};
     chord::FingeredDetector      detector_;
     session::LiveEngineFacade    facade_;

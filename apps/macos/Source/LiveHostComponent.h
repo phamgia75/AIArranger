@@ -69,6 +69,15 @@ public:
     void setAutoAttachAudioBus(bool a) { autoAttachBus_ = a; }
     void setAudioBusActiveForTest(double sampleRate, bool active);   // smoke hook: marks the bus active without a device
     void updateBalanceState();
+    // Internal GM synth (AIMT-M4C): the engine's outgoing MIDI is also rendered by Apple's DLSMusicDevice into the bus's MIDI input.
+    // Default ON; it sounds only while the bus is active. CoreMIDI output to an external synth is unchanged. Honest status in the label.
+    bool internalSynthActive() const { return busActive_.load() && synthWanted_.load() && synthBus_.ready(); }
+    bool internalSynthWanted() const { return synthWanted_.load(); }
+    void setInternalSynthWanted(bool on);
+    MidiSynthBus& synthBusForTest() { return synthBus_; }
+    TapMidiOutputProvider& synthTapForTest() { return driver_.synthTap(); }
+    juce::String balanceLabelText() const { return balanceLabel_.getText(); }
+    juce::ToggleButton& synthToggle() { return synthBtn_; }
     // Test seams (smoke): engine transport state, a synthetic keyboard chord, and the device stop / start notifications.
     bool enginePlaying() { return driver_.facade().snapshot().playing; }
     void injectMidiForTest(const midi::MidiInputMessage& m) { driver_.inputTap().enableTestInput(); driver_.inputTap().injectForTest(m); }
@@ -128,18 +137,21 @@ private:
     juce::Label   refLabel_, balanceLabel_;
     juce::TextButton refBtn_{"Reference Audio..."};
     ui::live::CrossfadePreviewEngine crossfade_;
-    // Audio-thread callback: stereo out = crossfade(silent MIDI bus, reference). No allocation, lock or syscall (ADR-013).
+    // Audio-thread callback: stereo out = crossfade(internal-synth MIDI bus, reference). No allocation, lock or syscall (ADR-013).
     struct BusCallback : juce::AudioIODeviceCallback {
         explicit BusCallback(LiveHostComponent& o) : owner(o) {}
         void audioDeviceAboutToStart(juce::AudioIODevice* d) override;
         void audioDeviceStopped() override { owner.deviceStoppedGate(); }
-        void audioDeviceError(const juce::String&) override { owner.busActive_.store(false); }
+        void audioDeviceError(const juce::String&) override { owner.busActive_.store(false); owner.updateSynthTap(); }
         void audioDeviceIOCallbackWithContext(const float* const*, int, float* const* out, int nOut, int n,
                                               const juce::AudioIODeviceCallbackContext&) override;
         LiveHostComponent& owner;
-        std::array<float, 4096> zeros{};
     };
     BusCallback busCb_{*this};
+    MidiSynthBus synthBus_{driver_.synthTap().ring()};   // declared before adm_: the device (and its callback) dies first
+    std::atomic<bool> synthWanted_{true};
+    void updateSynthTap() noexcept;
+    juce::ToggleButton synthBtn_{"Internal GM synth"};
     juce::AudioDeviceManager adm_;        // destroyed (callback stopped) before crossfade_, the loader state and the labels
     std::atomic<bool> busActive_{false}, busRateUnsupported_{false};
     // Reference transport gate: ONE word, so the audio callback and the sync code never see a torn state.
