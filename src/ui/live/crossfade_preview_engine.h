@@ -225,11 +225,13 @@ public:
     uint64_t playheadFrame() const noexcept { return playheadFrame_.load(); }
 
     // ── off-RT (UI / loader threads; serialised by an internal mutex that renderBlock never touches) ──
-    void setSampleRate(double sr) noexcept { if (sr >= 4000 && sr <= 192000) sampleRate_.store(sr); }
+    static bool isSupportedRate(double sr) noexcept { return std::isfinite(sr) && sr >= 4000.0 && sr <= 192000.0; }
+    void setSampleRate(double sr) noexcept { if (isSupportedRate(sr)) sampleRate_.store(sr); }
     double sampleRate() const noexcept { return sampleRate_.load(); }
     // Transport sync: the reference only sounds while playing; every call restarts it from frame 0 (consumed by the RT thread,
     // so the audio thread stays the only writer of the playhead). Default true = standalone engine behaves as before.
-    void setPlaying(bool p) noexcept { playing_.store(p); resetPending_.store(true); }
+    void resetPlayhead() noexcept { resetPending_.store(true); }
+    void setPlaying(bool p) noexcept { playing_.store(p); resetPlayhead(); }
     bool playing() const noexcept { return playing_.load(); }
     // nullptr clears the reference (MIDI-only passthrough). The playhead restarts at 0.
     // Validates strictly (see ReferenceAudioBuffer::validate); an invalid buffer is NOT published and `err` says why.

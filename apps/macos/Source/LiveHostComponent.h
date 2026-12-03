@@ -65,6 +65,7 @@ public:
     void attachAudioBus();
     void detachAudioBus();
     bool audioBusActive() const { return busActive_.load(); }
+    bool applyBusRate(double rate);       // validates + applies a device rate; false = unsupported (bus inactive, engine rate untouched)
     void setAutoAttachAudioBus(bool a) { autoAttachBus_ = a; }
     void setAudioBusActiveForTest(double sampleRate, bool active);   // smoke hook: marks the bus active without a device
     void updateBalanceState();
@@ -93,7 +94,7 @@ private:
     struct BusCallback : juce::AudioIODeviceCallback {
         explicit BusCallback(LiveHostComponent& o) : owner(o) {}
         void audioDeviceAboutToStart(juce::AudioIODevice* d) override;
-        void audioDeviceStopped() override { owner.busActive_.store(false); }
+        void audioDeviceStopped() override { owner.busActive_.store(false); owner.crossfade_.setPlaying(false); }
         void audioDeviceError(const juce::String&) override { owner.busActive_.store(false); }
         void audioDeviceIOCallbackWithContext(const float* const*, int, float* const* out, int nOut, int n,
                                               const juce::AudioIODeviceCallbackContext&) override;
@@ -102,7 +103,8 @@ private:
     };
     BusCallback busCb_{*this};
     juce::AudioDeviceManager adm_;        // destroyed (callback stopped) before crossfade_, the loader state and the labels
-    std::atomic<bool> busActive_{false};
+    std::atomic<bool> busActive_{false}, busRateUnsupported_{false};
+    unsigned playMismatchTicks_ = 0;      // message thread only
     bool busAttached_ = false, autoAttachBus_ = true, lastPlaying_ = false;   // message thread only
     juce::File refFile_;                  // last requested reference: re-decoded (off-RT) when the bus sample rate changes
     std::vector<float> refPeaks_;         // message thread; precomputed off-RT, the strip only draws these

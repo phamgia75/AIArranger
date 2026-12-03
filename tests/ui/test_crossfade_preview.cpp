@@ -425,6 +425,23 @@ int main() {
         CHECK(down && down->num_frames == 44100);
     }
 
+    // ── AIMT-M4B round 2: unsupported / non-finite device rates are rejected, never half-applied ──
+    {
+        CHECK(CrossfadePreviewEngine::isSupportedRate(48000) && CrossfadePreviewEngine::isSupportedRate(4000) && CrossfadePreviewEngine::isSupportedRate(192000));
+        for (double r : {384000.0, 0.0, -48000.0, 3999.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()})
+            CHECK(!CrossfadePreviewEngine::isSupportedRate(r));
+        CrossfadePreviewEngine e;
+        e.setSampleRate(44100);
+        e.setSampleRate(384000); e.setSampleRate(std::numeric_limits<double>::quiet_NaN());
+        CHECK(e.sampleRate() == 44100.0);                          // nothing silently applied, so the host must treat these rates as "bus inactive"
+        e.publishBuffer(sine(48000, 1000, 0.5f));                   // reference rate != engine rate: pass-through (muted Original), never wrong-speed playback
+        std::vector<float> mL(64, 0.25f), mR(64, 0.25f), oL(64), oR(64);
+        e.setBalance(0.f);
+        for (int k = 0; k < 3; ++k) e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), 64);
+        CHECK(oL[63] == 0.25f);
+        e.resetPlayhead();                                          // public, atomic
+    }
+
     // ── AIMT-M4B: production mix callback: balance law, transport gate, zero allocation ──
     {
         CrossfadePreviewEngine e;

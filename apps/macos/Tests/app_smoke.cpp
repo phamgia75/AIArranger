@@ -2643,6 +2643,66 @@ int main() {
                         for (int i = 0; i < 100 && lv->crossfade().referenceRate() != 48000; ++i) pump(20);
                         pump(100);
                         TEST("M4B bus: and back to 48 kHz; loader threads reaped", lv->crossfade().referenceRate() == 48000 && lv->loaderThreadCount() == 0);
+                        auto backTo48k = [&] {
+                            lv->setAudioBusActiveForTest(48000.0, true);
+                            for (int i = 0; i < 150 && lv->crossfade().referenceRate() != 48000; ++i) pump(20);
+                            pump(100);
+                        };
+                        {   // Round-2 P1-1: transport transitions drive the engine directly, not via the 30 Hz timer
+                            auto* startB = find<juce::Button>(*lv, "Start");
+                            auto* stopB = find<juce::Button>(*lv, "Stop");
+                            std::vector<float> z(480, 0.f), o1(480), o2(480);
+                            // onClick() runs the handler synchronously (triggerClick() is posted to the message loop)
+                            const bool found = startB != nullptr && stopB != nullptr;
+                            if (found) {
+                                startB->onClick(); stopB->onClick();
+                                const bool stoppedNow = !lv->crossfade().playing();
+                                startB->onClick();
+                                const bool playingNow = lv->crossfade().playing();
+                                lv->crossfade().renderBlock(z.data(), z.data(), o1.data(), o2.data(), 480);   // audio thread consumes the pending reset
+                                lv->crossfade().setPlayheadFrame(5000);
+                                stopB->onClick(); startB->onClick();                                  // Stop -> Start with no timer tick between
+                                lv->crossfade().renderBlock(z.data(), z.data(), o1.data(), o2.data(), 480);
+                                const bool restarted = lv->crossfade().playheadFrame() == 480;
+                                stopB->onClick();
+                                TEST("M4B-R2 P1-1: Start/Stop/Start reach the engine immediately (no timer) and every Start restarts the playhead",
+                                     stoppedNow && playingNow && restarted && !lv->crossfade().playing());
+                            } else TEST("M4B-R2 P1-1: Start/Stop buttons exist", false);
+                            pump(200);
+                            TEST("M4B-R2 P1-1: the timer reconciles with the engine (stopped transport -> engine stopped)", !lv->crossfade().playing());
+                        }
+                        {   // Round-2 P1-2a: device rate changes after the worker decoded at the old rate, before its result is published
+                            lv->crossfade().clearReference();
+                            lv->loadReferenceAudioAsync(juce::File(wavp.string()));
+                            for (int i = 0; i < 500 && lv->loaderThreadCount() > 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));   // decoded + queued, NOT yet published
+                            lv->crossfade().setSampleRate(44100.0);
+                            for (int i = 0; i < 150 && lv->crossfade().referenceRate() != 44100; ++i) pump(20);
+                            pump(100);
+                            TEST("M4B-R2 P1-2a: a stale-rate result is rejected and reloaded at the new device rate",
+                                 lv->crossfade().hasReference() && lv->crossfade().referenceRate() == 44100 && lv->loaderThreadCount() == 0);
+                            backTo48k();
+                        }
+                        {   // Round-2 P1-2b: device rate changes while a Style load is pending
+                            lv->loadStyleFileAsync(juce::File((convOut / "SYNTH_WALTZ_68.mid").string()));
+                            lv->setAudioBusActiveForTest(44100.0, true);
+                            for (int i = 0; i < 150 && (lv->loadPending() || lv->crossfade().referenceRate() != 44100); ++i) pump(20);
+                            pump(100);
+                            TEST("M4B-R2 P1-2b: a rate change during a Style load is reconciled (reference not left muted)",
+                                 !lv->loadPending() && lv->crossfade().referenceRate() == 44100 && lv->balanceSlider().isEnabled());
+                            backTo48k();
+                        }
+                        {   // Round-2 P2: unsupported / non-finite device rates keep the bus inactive and the engine rate untouched
+                            bool allOk = true;
+                            for (double r : {384000.0, 0.0, 1000.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+                                lv->setAudioBusActiveForTest(r, true);
+                                allOk = allOk && !lv->audioBusActive() && !lv->balanceSlider().isEnabled() &&
+                                        lv->crossfade().sampleRate() == 48000.0 &&
+                                        find<juce::Label>(*lv, "Unsupported audio device sample rate") != nullptr;
+                            }
+                            TEST("M4B-R2 P2: 384 kHz / 0 / 1 kHz / NaN / Inf device rates -> bus inactive, slider disabled, honest label, engine rate unchanged", allOk);
+                            backTo48k();
+                            TEST("M4B-R2 P2: a valid rate afterwards recovers the bus", lv->audioBusActive() && lv->balanceSlider().isEnabled());
+                        }
                         {   // rapid repeated requests coalesce onto ONE worker; the newest wins; everything is reaped
                             lv->crossfade().clearReference();
                             size_t peak = 0;

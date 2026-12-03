@@ -90,9 +90,10 @@ LiveHostComponent::LiveHostComponent() {
     addAndMakeVisible(tempoSlider_);
 
     // Transport + section controls: each posts a lock-free facade command.
-    startBtn_.onClick  = [this] { driver_.facade().transportStart(); };
-    stopBtn_.onClick   = [this] { driver_.facade().transportStop(); };
-    syncBtn_.onClick   = [this] { driver_.facade().syncStart(); };
+    // The engine's playing flag is driven at every transition (not by the 30 Hz timer, which can miss Stop/Start pairs).
+    startBtn_.onClick  = [this] { crossfade_.setPlaying(true); driver_.facade().transportStart(); };
+    stopBtn_.onClick   = [this] { crossfade_.setPlaying(false); driver_.facade().transportStop(); };
+    syncBtn_.onClick   = [this] { crossfade_.setPlaying(true); driver_.facade().syncStart(); };
     introBtn_.onClick  = [this] { driver_.facade().intro(1); };
     intro2Btn_.onClick = [this] { driver_.facade().intro(2); };
     intro3Btn_.onClick = [this] { driver_.facade().intro(3); };
@@ -105,7 +106,7 @@ LiveHostComponent::LiveHostComponent() {
     endingBtn_.onClick = [this] { driver_.facade().ending(1); };
     ending2Btn_.onClick = [this] { driver_.facade().ending(2); };
     ending3Btn_.onClick = [this] { driver_.facade().ending(3); };
-    panicBtn_.onClick  = [this] { driver_.facade().panic(); };
+    panicBtn_.onClick  = [this] { crossfade_.setPlaying(false); driver_.facade().panic(); };
     autoFillBtn_.setToggleState(driver_.facade().autoFill(), juce::dontSendNotification);
     autoFillBtn_.onClick = [this] { driver_.facade().setAutoFill(autoFillBtn_.getToggleState()); };
     addAndMakeVisible(autoFillBtn_);
@@ -231,7 +232,8 @@ static bool parseStyleFile(const juce::File& f, uasf::StyleDefinition& style, ju
 // reloadStyle() quiesces the engine tick thread (stopTimer blocks until the in-flight callback returns)
 // before swapping, so the load never races tick(). Transport is left stopped: press Start to play.
 void LiveHostComponent::applyLoadedStyle(const uasf::StyleDefinition& style, const juce::File& f) {
-    driver_.reloadStyle(style);
+    driver_.reloadStyle(style);          // leaves the transport stopped
+    crossfade_.setPlaying(false);
     styleLabel(styleLabel_, "Style: " + f.getFileNameWithoutExtension());
 }
 
@@ -242,6 +244,7 @@ bool LiveHostComponent::loadStyleFile(const juce::File& f) {
     juce::String err;
     if (!parseStyleFile(f, style, err)) { styleLabel(styleLabel_, err); return false; }
     applyLoadedStyle(style, f);
+    busChanged();
     return true;
 }
 
@@ -269,6 +272,7 @@ void LiveHostComponent::loadStyleFileAsync(const juce::File& f) {
             if (ok) self->applyLoadedStyle(*style, f);
             else styleLabel(self->styleLabel_, err);
             self->loadPending_ = false;
+            self->busChanged();          // a device-rate change during the style load is reconciled now
         });
         done->store(true);
     }), done});
@@ -281,19 +285,25 @@ size_t LiveHostComponent::loaderThreadCount() const {
 }
 
 void LiveHostComponent::BusCallback::audioDeviceAboutToStart(juce::AudioIODevice* d) {
-    if (d == nullptr || d->getActiveOutputChannels().countNumberOfSetBits() < 2 || d->getCurrentSampleRate() < 4000.0) {
+    if (d == nullptr || d->getActiveOutputChannels().countNumberOfSetBits() < 2 || !owner.applyBusRate(d->getCurrentSampleRate())) {
         owner.busActive_.store(false);
         return;
     }
-    owner.crossfade_.setSampleRate(d->getCurrentSampleRate());
-    owner.busActive_.store(true);
     juce::MessageManager::callAsync([self = juce::Component::SafePointer<LiveHostComponent>(&owner)] { if (self != nullptr) self->busChanged(); });
+}
+
+bool LiveHostComponent::applyBusRate(double rate) {
+    const bool ok = ui::live::CrossfadePreviewEngine::isSupportedRate(rate);
+    busRateUnsupported_.store(!ok);
+    if (ok) { crossfade_.setSampleRate(rate); busActive_.store(true); }
+    else busActive_.store(false);
+    return ok;
 }
 
 void LiveHostComponent::BusCallback::audioDeviceIOCallbackWithContext(const float* const*, int, float* const* out, int nOut, int n,
                                                                       const juce::AudioIODeviceCallbackContext&) {
     for (int ch = 0; ch < nOut; ++ch) if (out[ch] != nullptr) juce::FloatVectorOperations::clear(out[ch], n);
-    if (nOut < 2 || out[0] == nullptr || out[1] == nullptr) return;
+    if (!owner.busActive_.load() || nOut < 2 || out[0] == nullptr || out[1] == nullptr) return;
     for (int done = 0; done < n;) {
         const int c = std::min<int>(n - done, int(zeros.size()));
         owner.crossfade_.renderBlock(zeros.data(), zeros.data(), out[0] + done, out[1] + done, c);
@@ -314,18 +324,19 @@ void LiveHostComponent::detachAudioBus() {
     adm_.removeAudioCallback(&busCb_);        // blocks until a running callback has returned
     adm_.closeAudioDevice();
     busActive_.store(false);
+    crossfade_.setPlaying(false);
     busAttached_ = false;
 }
 
 void LiveHostComponent::setAudioBusActiveForTest(double sampleRate, bool active) {
-    if (active) crossfade_.setSampleRate(sampleRate);
-    busActive_.store(active);
+    if (active) applyBusRate(sampleRate);
+    else { busRateUnsupported_.store(false); busActive_.store(false); }
     busChanged();
 }
 
 // Bus (re)started or its rate changed: the published reference must match the device rate, so decode + resample it again off-RT.
 void LiveHostComponent::busChanged() {
-    if (busActive_.load() && refFile_ != juce::File{} && !loadPending_) {
+    if (busActive_.load() && refFile_ != juce::File{}) {
         const auto want = uint32_t(crossfade_.sampleRate() + 0.5);
         if (crossfade_.referenceRate() != want) loadReferenceAudioAsync(refFile_);
     }
@@ -335,7 +346,8 @@ void LiveHostComponent::busChanged() {
 void LiveHostComponent::updateBalanceState() {
     const bool bus = busActive_.load(), ref = crossfade_.hasReference();
     const bool en = bus && ref;
-    const juce::String text = !bus ? "Audio output bus inactive (no audio output device)"
+    const juce::String text = busRateUnsupported_.load() ? "Unsupported audio device sample rate"
+                            : !bus ? "Audio output bus inactive (no audio output device)"
                             : !ref ? "Audio output bus active - load a reference WAV"
                                    : juce::String::fromUTF8("Original \xE2\x86\x94 MIDI (MIDI side is external, silent on this bus)");
     if (balanceSlider_.isEnabled() != en) balanceSlider_.setEnabled(en);
@@ -391,6 +403,10 @@ void LiveHostComponent::refWorkerMain() {
             if (self == nullptr) return;
             self->reapRefWorker();
             if (self->refGen_.load() != req.gen) return;
+            if (*buf && (*buf)->sample_rate != uint32_t(self->crossfade_.sampleRate() + 0.5)) {   // device rate moved while decoding
+                self->loadReferenceAudioAsync(req.file);                                          // coalesced reload at the current rate
+                return;
+            }
             std::string perr = err;
             if (*buf && self->crossfade_.publishBuffer(std::move(**buf), &perr)) {
                 self->refPeaks_ = self->crossfade_.peaksSnapshot();
@@ -429,7 +445,11 @@ void LiveHostComponent::loadStyleDialog() {
 void LiveHostComponent::timerCallback() {
     reapLoadWorkers();
     const auto s = driver_.facade().snapshot();
-    if (s.playing != lastPlaying_) { lastPlaying_ = s.playing; crossfade_.setPlaying(s.playing); }
+    // Reconciliation only (buttons drive the engine directly): follow the facade on a real transition, or when a disagreement
+    // outlasts ~200 ms (e.g. a Start the facade rejected, or a MIDI-driven transport change).
+    if (s.playing != lastPlaying_) { lastPlaying_ = s.playing; if (crossfade_.playing() != s.playing) crossfade_.setPlaying(s.playing); }
+    playMismatchTicks_ = crossfade_.playing() == s.playing ? 0u : playMismatchTicks_ + 1u;
+    if (playMismatchTicks_ > 6u) { crossfade_.setPlaying(s.playing); playMismatchTicks_ = 0u; }
     updateBalanceState();
 
     chordLabel_.setText(formatChord(s), juce::dontSendNotification);
