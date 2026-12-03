@@ -79,6 +79,9 @@ public:
     uint64_t stopAckSeqForTest() const { return stopAckSeq_.load(); }
     uint64_t drainedSeqForTest() const { return LiveHostDriver::tsDrainedSeq(driver_.publishedTransportState()); }
     uint32_t restartGenForTest() const { return LiveHostDriver::tsRestartGen(driver_.publishedTransportState()); }
+    void requestUrgentStopForTest() { driver_.requestUrgentStop(); }
+    void requestUrgentPanicForTest() { driver_.requestUrgentPanic(); }
+    bool urgentPendingForTest() const { return driver_.urgentPending(); }
     void switchOutputForTest(int i) { driver_.switchOutput(i); }
     bool postStartForTest() { return driver_.post({LiveHostDriver::Cmd::Start}).ok; }
     void syncNowForTest() { syncReferenceTransportNow(); }

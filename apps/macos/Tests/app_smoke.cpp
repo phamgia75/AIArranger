@@ -3010,6 +3010,45 @@ int main() {
                             waitFor([&] { return !lv->enginePlaying(); });
                             pump(100);
                         }
+                        {   // Round-8 P1: an urgent Stop / PANIC runs AFTER every command queued before it, even a Start sitting behind >128 commands
+                            using L = app::LiveHostComponent;
+                            bool ok = true;
+                            for (int which = 0; which < 2; ++which) {
+                                waitFor([&] { return !lv->enginePlaying() && L::phaseOf(lv->gateForTest()) < L::kPhaseHoldNeedsStop; });
+                                lv->pauseEngineTickForTest(true);
+                                for (int i = 0; i < 150; ++i) ok = lv->pushVariationForTest(i % 4) && ok;
+                                ok = lv->postStartForTest() && ok;                                  // queued Start at ring position 151
+                                (which == 0 ? lv->requestUrgentStopForTest() : lv->requestUrgentPanicForTest());
+                                for (int t = 0; t < 6; ++t) lv->stepEngineTickForTest();            // ring + urgent request fully drained
+                                const bool stoppedAtEnd = !lv->enginePlaying();
+                                for (int t = 0; t < 3; ++t) lv->stepEngineTickForTest();
+                                ok = ok && stoppedAtEnd && !lv->enginePlaying();                    // and it never restarts afterwards
+                                lv->pauseEngineTickForTest(false);
+                                pump(100);
+                            }
+                            TEST("M4B-R8 P1: urgent Stop / PANIC behind a Start queued at position > 128 leaves playback STOPPED (no early stop, no restart)", ok);
+                        }
+                        {   // Round-8 P2: a second urgent request is never erased by the execution of an earlier one
+                            using L = app::LiveHostComponent;
+                            waitFor([&] { return !lv->enginePlaying() && L::phaseOf(lv->gateForTest()) < L::kPhaseHoldNeedsStop; });
+                            lv->pauseEngineTickForTest(true);
+                            bool ok = lv->postStartForTest();
+                            lv->stepEngineTickForTest();                                            // playing
+                            lv->requestUrgentStopForTest();                                         // #1
+                            ok = ok && lv->urgentPendingForTest();
+                            lv->stepEngineTickForTest();                                            // #1 executed
+                            ok = ok && !lv->urgentPendingForTest() && !lv->enginePlaying();
+                            ok = lv->postStartForTest() && ok;
+                            lv->stepEngineTickForTest();                                            // playing again
+                            lv->requestUrgentStopForTest();                                         // #2 arrives after #1 was executed: pending, not erased
+                            ok = ok && lv->enginePlaying() && lv->urgentPendingForTest();
+                            lv->requestUrgentPanicForTest();                                        // and a PANIC alongside it
+                            lv->stepEngineTickForTest();
+                            ok = ok && !lv->urgentPendingForTest() && !lv->enginePlaying();
+                            lv->pauseEngineTickForTest(false);
+                            pump(100);
+                            TEST("M4B-R8 P2: urgent requests use monotonic seq watermarks: a later request stays pending until executed, then clears", ok);
+                        }
                         {   // Round-2 P1-2a: device rate changes after the worker decoded at the old rate, before its result is published
                             lv->crossfade().clearReference();
                             lv->loadReferenceAudioAsync(juce::File(wavp.string()));
