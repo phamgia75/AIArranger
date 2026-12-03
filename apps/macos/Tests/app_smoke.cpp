@@ -2583,6 +2583,66 @@ int main() {
                     pump(200);
                     TEST("P7.1 live host: async Load Style publishes on the message thread; destruction mid-load is safe",
                          asyncOk && asyncBad);
+                    {   // AIMT-M4: Original <-> MIDI preview wiring; default state is the unchanged MIDI-only host
+                        auto lv = std::make_unique<app::LiveHostComponent>();
+                        TEST("M4 preview: default is MIDI-only (balance 1.0, no reference, no peaks)",
+                             lv->crossfade().balance() == 1.0f && !lv->crossfade().hasReference() && lv->referencePeakCount() == 0);
+                        const fs::path wavp = root / "ref_m4.wav";
+                        {   // 0.5 s mono 16-bit 48 kHz sine
+                            std::vector<int16_t> pcm(24000);
+                            for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = int16_t(12000.0 * std::sin(0.03 * double(i)));
+                            const uint32_t dbytes = uint32_t(pcm.size() * 2), rate = 48000, br = rate * 2, riff = 36 + dbytes;
+                            const uint16_t one = 1, two = 2, bits = 16;
+                            std::ofstream o(wavp, std::ios::binary);
+                            o.write("RIFF", 4); o.write(reinterpret_cast<const char*>(&riff), 4); o.write("WAVEfmt ", 8);
+                            const uint32_t fmtlen = 16; o.write(reinterpret_cast<const char*>(&fmtlen), 4);
+                            o.write(reinterpret_cast<const char*>(&one), 2); o.write(reinterpret_cast<const char*>(&one), 2);
+                            o.write(reinterpret_cast<const char*>(&rate), 4); o.write(reinterpret_cast<const char*>(&br), 4);
+                            o.write(reinterpret_cast<const char*>(&two), 2); o.write(reinterpret_cast<const char*>(&bits), 2);
+                            o.write("data", 4); o.write(reinterpret_cast<const char*>(&dbytes), 4);
+                            o.write(reinterpret_cast<const char*>(pcm.data()), std::streamsize(dbytes));
+                        }
+                        lv->loadReferenceAudioAsync(juce::File(junk.string()));          // garbage: refused, no reference
+                        for (int i = 0; i < 100 && lv->loaderThreadCount() > 0; ++i) pump(20);
+                        pump(100);
+                        TEST("M4 preview: a non-WAV reference is refused and says why",
+                             lv->referenceLabelText().startsWith("Reference load failed") && !lv->crossfade().hasReference());
+                        lv->loadReferenceAudioAsync(juce::File(wavp.string()));
+                        for (int i = 0; i < 100 && !lv->crossfade().hasReference(); ++i) pump(20);
+                        pump(100);
+                        TEST("M4 preview: a valid WAV publishes the engine buffer + 512 precomputed peaks; balance stays 1.0",
+                             lv->crossfade().hasReference() && lv->referencePeakCount() == 512 && lv->crossfade().balance() == 1.0f &&
+                             lv->referenceLabelText().contains("ref_m4.wav"));
+                        lv->balanceSlider().setValue(25.0, juce::sendNotificationSync);
+                        const bool moved = std::fabs(lv->crossfade().balance() - 0.25f) < 1e-6f;
+                        lv->balanceSlider().setValue(100.0, juce::sendNotificationSync);
+                        TEST("M4 preview: the Original <-> MIDI slider drives the engine balance", moved && lv->crossfade().balance() == 1.0f);
+                        TEST("M4 preview: completed reference loader threads are reaped", lv->loaderThreadCount() == 0 || (pump(100), lv->loaderThreadCount() == 0));
+                        TEST("M4 preview: the balance slider is disabled and labelled while no audio output is attached",
+                             !lv->balanceSlider().isEnabled() && lv->balanceSlider().getTooltip().contains("not connected to an audio output") &&
+                             find<juce::Label>(*lv, juce::String::fromUTF8("Original \xE2\x86\x94 MIDI (preview bus pending audio output)")) != nullptr);
+                        {   // rapid repeated requests coalesce onto ONE worker; the newest wins; everything is reaped
+                            lv->crossfade().clearReference();
+                            size_t peak = 0;
+                            for (int i = 0; i < 200; ++i) {
+                                lv->loadReferenceAudioAsync(juce::File((i % 2 ? junk : wavp).string()));
+                                peak = std::max(peak, lv->loaderThreadCount());
+                                if (i % 10 == 0) pump(1);
+                            }
+                            lv->loadReferenceAudioAsync(juce::File(wavp.string()));
+                            peak = std::max(peak, lv->loaderThreadCount());
+                            for (int i = 0; i < 200 && lv->loaderThreadCount() > 0; ++i) { pump(10); peak = std::max(peak, lv->loaderThreadCount()); }
+                            pump(100);
+                            TEST("M4 preview: 201 rapid reference requests never exceed one worker thread", peak <= 1);
+                            TEST("M4 preview: the newest of the rapid requests wins and the worker is gone afterwards",
+                                 lv->crossfade().hasReference() && lv->referenceLabelText().contains("ref_m4.wav") && lv->loaderThreadCount() == 0);
+                        }
+                        for (int i = 0; i < 50; ++i) lv->loadReferenceAudioAsync(juce::File(wavp.string()));
+                        lv->loadReferenceAudioAsync(juce::File(wavp.string()));
+                        lv.reset();                                                       // destruction mid-load cancels, joins and drops the result
+                        pump(200);
+                        TEST("M4 preview: destruction mid-reference-load (with a burst queued) is safe and joins its worker", true);
+                    }
                 }
             }
 

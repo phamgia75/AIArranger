@@ -3,6 +3,8 @@
 #include "dsp/beat_tracker.h"
 #include "dsp/report_json.h"
 #include "dsp/wav_reader.h"
+#include "ingest/groove_extractor.h"
+#include "ingest/reliability_calibrator.h"
 #include "ingest/style_ingester.h"
 #include "ingest/transcription_parser.h"
 int odr_tu2();

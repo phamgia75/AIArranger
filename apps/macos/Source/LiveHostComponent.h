@@ -10,10 +10,13 @@
 // is Gate 5).
 
 #include <atomic>
+#include <mutex>
+#include <optional>
 #include <thread>
 #include <vector>
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "LiveHostDriver.h"
+#include "ui/live/crossfade_preview_engine.h"
 #include "ui/tempo_control_model.h"
 
 namespace ai_arranger::app {
@@ -43,14 +46,24 @@ public:
     // (newest request wins; stale or post-destruction results are dropped). Used by the Load Style... dialog.
     void loadStyleFileAsync(const juce::File& f);
     bool loadPending() const { return loadPending_; }
-    size_t loaderThreadCount() const { return loadWorkers_.size(); }
+    size_t loaderThreadCount() const;   // style loaders + the reference worker while it is running (<= 1)
     juce::String styleLabelText() const { return styleLabel_.getText(); }
+    // Original <-> MIDI preview (AIMT-M4): the reference WAV is decoded + peak-analysed on ONE coalescing worker thread (a newer
+    // request supersedes and cancels the one in flight; destruction cancels and joins) and published to the lock-free engine on
+    // the message thread. Default (no reference) = MIDI only. The balance slider stays DISABLED until an audio output callback
+    // feeds the engine: moving it would change nothing audible.
+    void loadReferenceAudioAsync(const juce::File& f);
+    ui::live::CrossfadePreviewEngine& crossfade() { return crossfade_; }
+    juce::Slider& balanceSlider() { return balanceSlider_; }
+    juce::String referenceLabelText() const { return refLabel_.getText(); }
+    size_t referencePeakCount() const { return refPeaks_.size(); }
 
 private:
     void timerCallback() override;     // message thread: poll snapshot -> labels
     void refreshDevices();
     void reapLoadWorkers();
     void loadStyleDialog();
+    void loadReferenceDialog();
     void applyLoadedStyle(const uasf::StyleDefinition& style, const juce::File& f);
 
     LiveHostDriver driver_;
@@ -58,7 +71,23 @@ private:
     juce::Label   titleLabel_, inLabel_, outLabel_, styleLabel_, chordLabel_,
                   sectionLabel_, tempoLabel_, statusLabel_;
     juce::ComboBox inputBox_, outputBox_;
-    juce::Slider  tempoSlider_;
+    juce::Slider  tempoSlider_, balanceSlider_;   // balance: 0 = Original ... 100 = MIDI
+    juce::Label   refLabel_, balanceLabel_;
+    juce::TextButton refBtn_{"Reference Audio..."};
+    ui::live::CrossfadePreviewEngine crossfade_;
+    std::vector<float> refPeaks_;         // message thread; precomputed off-RT, the strip only draws these
+    juce::Rectangle<int> waveBounds_;
+    std::atomic<unsigned> refGen_{0};
+    // Reference loader: one worker slot. `refPending_` holds only the newest request; the worker exits when it is empty.
+    struct RefRequest { juce::File file; unsigned gen = 0; };
+    mutable std::mutex refMu_;
+    std::optional<RefRequest> refPending_;
+    bool refWorkerRunning_ = false;
+    bool refStop_ = false;
+    std::atomic<bool> refCancel_{false};
+    std::thread refThread_;
+    void refWorkerMain();
+    void reapRefWorker();
     ui::TempoControlModel tempoModel_;   // slider <-> engine tempo (Issue #7)
 
     juce::TextButton refreshBtn_{"Refresh"}, loadBtn_{"Load Style..."},

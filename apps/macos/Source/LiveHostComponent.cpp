@@ -147,12 +147,36 @@ LiveHostComponent::LiveHostComponent() {
 
     driver_.start();       // boot engine + open CoreMIDI (safe with 0 devices)
     refreshDevices();
+    balanceSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
+    balanceSlider_.setRange(0.0, 100.0, 1.0);
+    balanceSlider_.setValue(100.0, juce::dontSendNotification);
+    balanceSlider_.setTextValueSuffix("% MIDI");
+    balanceSlider_.setTooltip("Disabled: the Original <-> MIDI preview bus is not connected to an audio output yet, so moving this would change nothing you can hear.");
+    balanceSlider_.setEnabled(false);
+    balanceLabel_.setText(juce::String::fromUTF8("Original \xE2\x86\x94 MIDI (preview bus pending audio output)"), juce::dontSendNotification);
+    balanceLabel_.setColour(juce::Label::textColourId, juce::Colours::grey);
+    balanceSlider_.onValueChange = [this] { crossfade_.setBalance(float(balanceSlider_.getValue() / 100.0)); };
+    refLabel_.setText("Reference: none (MIDI only)", juce::dontSendNotification);
+    refLabel_.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+    refBtn_.onClick = [this] { loadReferenceDialog(); };
+    addAndMakeVisible(balanceSlider_);
+    addAndMakeVisible(refLabel_);
+    addAndMakeVisible(balanceLabel_);
+    addAndMakeVisible(refBtn_);
     startTimerHz(30);
     setSize(720, 500);
 }
 
 LiveHostComponent::~LiveHostComponent() {
     ++loadGen_;                                  // pending callAsync results become no-ops
+    ++refGen_;
+    {
+        std::lock_guard<std::mutex> lk(refMu_);
+        refStop_ = true;
+        refPending_.reset();
+        refCancel_.store(true);
+    }
+    if (refThread_.joinable()) refThread_.join();
     for (auto& worker : loadWorkers_) if (worker.thread.joinable()) worker.thread.join();
     stopTimer();
     driver_.stop();
@@ -251,6 +275,76 @@ void LiveHostComponent::loadStyleFileAsync(const juce::File& f) {
     loadPending_ = true;
 }
 
+size_t LiveHostComponent::loaderThreadCount() const {
+    std::lock_guard<std::mutex> lk(refMu_);
+    return loadWorkers_.size() + (refWorkerRunning_ ? 1u : 0u);
+}
+
+void LiveHostComponent::reapRefWorker() {
+    bool finished;
+    { std::lock_guard<std::mutex> lk(refMu_); finished = !refWorkerRunning_; }
+    if (finished && refThread_.joinable()) refThread_.join();    // not running: it is past its last lock, join cannot block on refMu_
+}
+
+// Newest request wins: it replaces any queued one and cancels the load in flight (the worker polls refCancel_ while reading and
+// decoding). At most ONE reference worker thread exists at any time; it exits when no request is left.
+void LiveHostComponent::loadReferenceAudioAsync(const juce::File& f) {
+    reapRefWorker();
+    const auto gen = ++refGen_;
+    bool start = false;
+    {
+        std::lock_guard<std::mutex> lk(refMu_);
+        if (refStop_) return;
+        refPending_ = RefRequest{f, gen};
+        refCancel_.store(true);
+        if (!refWorkerRunning_) { refWorkerRunning_ = true; start = true; }
+    }
+    if (start) {
+        if (refThread_.joinable()) refThread_.join();    // a previous worker that already left its loop: returns at once
+        refThread_ = std::thread([this] { refWorkerMain(); });
+    }
+}
+
+void LiveHostComponent::refWorkerMain() {
+    juce::Component::SafePointer<LiveHostComponent> self(this);
+    for (;;) {
+        RefRequest req;
+        {
+            std::lock_guard<std::mutex> lk(refMu_);
+            if (refStop_ || !refPending_) { refWorkerRunning_ = false; return; }
+            req = *refPending_;
+            refPending_.reset();
+            refCancel_.store(false);        // under the lock: a newer request sets it again after this point
+        }
+        std::string err;
+        auto buf = std::make_shared<std::optional<ui::live::ReferenceAudioBuffer>>(
+            ui::live::ReferenceAudioBuffer::loadWav(req.file.getFullPathName().toStdString(), err, &refCancel_));
+        if (err == "cancelled") continue;   // superseded: go straight to the newest request
+        juce::MessageManager::callAsync([self, req, buf, err] {
+            if (self == nullptr) return;
+            self->reapRefWorker();
+            if (self->refGen_.load() != req.gen) return;
+            std::string perr = err;
+            if (*buf && self->crossfade_.publishBuffer(std::move(**buf), &perr)) {
+                self->refPeaks_ = self->crossfade_.peaksSnapshot();
+                self->refLabel_.setText("Reference: " + req.file.getFileName(), juce::dontSendNotification);
+            } else {
+                self->refLabel_.setText("Reference load failed: " + juce::String(perr), juce::dontSendNotification);
+            }
+            self->repaint(self->waveBounds_);
+        });
+    }
+}
+
+void LiveHostComponent::loadReferenceDialog() {
+    chooser_ = std::make_unique<juce::FileChooser>("Select the original-recording WAV", juce::File{}, "*.wav;*.WAV");
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [self = juce::Component::SafePointer<LiveHostComponent>(this)](const juce::FileChooser& fc) {
+        const juce::File f = fc.getResult();
+        if (f != juce::File{} && self != nullptr) self->loadReferenceAudioAsync(f);
+    });
+}
+
 void LiveHostComponent::loadStyleDialog() {
     chooser_ = std::make_unique<juce::FileChooser>(
         "Select a Yamaha .sty style or a converted Korg Style .mid", juce::File{}, "*.sty;*.STY;*.mid;*.MID");
@@ -304,6 +398,16 @@ void LiveHostComponent::timerCallback() {
 
 void LiveHostComponent::paint(juce::Graphics& g) {
     g.fillAll(juce::Colour(0xff1e1e1e));
+    if (waveBounds_.isEmpty()) return;
+    g.setColour(juce::Colour(0xff2a2a2a));
+    g.fillRect(waveBounds_);
+    if (refPeaks_.empty()) return;
+    g.setColour(juce::Colour(0xff6fa8dc));
+    const float mid = float(waveBounds_.getCentreY()), half = float(waveBounds_.getHeight()) * 0.5f - 1.f;
+    for (int x = 0; x < waveBounds_.getWidth(); ++x) {   // UI thread: draws only the precomputed peak array
+        const float p = refPeaks_[size_t(x) * refPeaks_.size() / size_t(waveBounds_.getWidth())];
+        g.drawVerticalLine(waveBounds_.getX() + x, mid - p * half, mid + p * half);
+    }
 }
 
 void LiveHostComponent::resized() {
@@ -339,6 +443,18 @@ void LiveHostComponent::resized() {
     auto tempoRow = area.removeFromTop(28);
     tempoLabel_.setBounds(tempoRow.removeFromLeft(100));
     tempoSlider_.setBounds(tempoRow);
+    area.removeFromTop(6);
+
+    auto refRow = area.removeFromTop(26);                 // Original <-> MIDI preview (AIMT-M4)
+    refBtn_.setBounds(refRow.removeFromLeft(140));
+    refRow.removeFromLeft(8);
+    refLabel_.setBounds(refRow);
+    area.removeFromTop(2);
+    auto balRow = area.removeFromTop(24);
+    balanceLabel_.setBounds(balRow.removeFromLeft(330));
+    balanceSlider_.setBounds(balRow);
+    area.removeFromTop(2);
+    waveBounds_ = area.removeFromTop(32);
     area.removeFromTop(10);
 
     auto transportRow = area.removeFromTop(34);
