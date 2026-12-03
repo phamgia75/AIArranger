@@ -755,13 +755,21 @@ static void run() {
             midi::CoreMidiIn in; app::InputTap tap(in);
             std::atomic<int> got{0}; tap.setSink([&](const ai_arranger::midi::MidiInputMessage&) { ++got; });
             tap.enableTestInput();
-            std::atomic<bool> stop{false};
-            for (int i = 0; i < 256; ++i) tap.injectForTest(key(true, 100));      // start with a full ring
-            uint32_t worst = tap.drainToFacade(), over = 0; long sum = worst;                  // a full ring: exactly the per-call bound, deterministically
-            std::thread prod([&] { while (!stop.load()) tap.injectForTest(key(true, 100)); });
-            for (int i = 0; i < 2000000 && sum < 3000; ++i) { const uint32_t n = tap.drainToFacade(); over += n > app::InputTap::kMaxForwardPerTick; sum += n; if (n < 100) std::this_thread::yield(); }
+            std::atomic<bool> stop{false}, go{false};
+            std::atomic<long> postPrefillPushed{0};
+            const long prefill = 256, wantMore = 512;
+            for (int i = 0; i < prefill; ++i) tap.injectForTest(key(true, 100));  // start with a full ring
+            uint32_t worst = tap.drainToFacade(), over = 0; long sum = worst;     // a full ring: exactly the per-call bound, deterministically
+            std::thread prod([&] { while (!go.load()) std::this_thread::yield(); while (!stop.load()) { if (tap.injectForTest(key(true, 100))) ++postPrefillPushed; else std::this_thread::yield(); } });
+            go.store(true);
+            // drain until the producer demonstrably ran (>= 512 post-prefill pushes) and its events were forwarded; bounded, fail closed
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while ((postPrefillPushed.load() < wantMore || sum < prefill + wantMore) && std::chrono::steady_clock::now() < deadline) {
+                const uint32_t n = tap.drainToFacade(); over += n > app::InputTap::kMaxForwardPerTick; sum += n; if (n < 100) std::this_thread::yield();
+            }
             stop.store(true); prod.join();
-            TEST("M4C R5 P1-3: with a producer refilling the tap, every drainToFacade() forwards <= 128 messages (a full ring: exactly 128)", worst == app::InputTap::kMaxForwardPerTick && over == 0 && sum == got.load());
+            for (int i = 0; i < 4; ++i) { const uint32_t n = tap.drainToFacade(); over += n > app::InputTap::kMaxForwardPerTick; sum += n; }
+            TEST("M4C R5 P1-3: with a producer refilling the tap, every drainToFacade() forwards <= 128 messages (a full ring: exactly 128)", worst == app::InputTap::kMaxForwardPerTick && over == 0 && postPrefillPushed.load() >= wantMore && sum >= prefill + wantMore && sum == got.load());
             tap.disableTestInput();
         }
     }
