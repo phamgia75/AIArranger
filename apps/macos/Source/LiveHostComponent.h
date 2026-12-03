@@ -75,12 +75,15 @@ public:
     bool isReferenceAudioGatedPlaying() const { const uint64_t g = refGateState_.load(std::memory_order_acquire); return (g & 3ULL) == kPhasePlaying; }
     void pauseEngineTickForTest(bool p) { driver_.pauseTickForTest(p); }
     void stepEngineTickForTest() { driver_.stepTickForTest(); }
-    void pushVariationForTest(int i) { driver_.post([i](session::LiveEngineFacade& f) { return f.setVariation(i); }); }
+    bool pushVariationForTest(int i) { return driver_.post({LiveHostDriver::Cmd::Variation, i}).ok; }
     uint64_t stopAckSeqForTest() const { return stopAckSeq_.load(); }
-    uint64_t commandsDrainedForTest() { return driver_.commandsDrained(); }
+    uint64_t drainedSeqForTest() const { return LiveHostDriver::tsDrainedSeq(driver_.publishedTransportState()); }
+    uint32_t restartGenForTest() const { return LiveHostDriver::tsRestartGen(driver_.publishedTransportState()); }
+    bool postStartForTest() { return driver_.post({LiveHostDriver::Cmd::Start}).ok; }
     void syncNowForTest() { syncReferenceTransportNow(); }
     uint64_t gateForTest() const { return refGateState_.load(std::memory_order_acquire); }
-    void syncStepForTest(uint64_t g, bool snapPlaying, int64_t pos = 0) { syncStep(g, snapPlaying, pos); }   // a tick thread that read `g` earlier and was paused
+    // a tick thread that read `g` earlier and was paused, with a hand-built transport word (drained seq defaults to 'everything executed')
+    void syncStepForTest(uint64_t g, bool snapPlaying, uint64_t drained = 1ULL << 40) { syncStep(g, LiveHostDriver::packTransportState(drained, LiveHostDriver::tsRestartGen(driver_.publishedTransportState()), snapPlaying), true); }   // a tick thread that read `g` earlier and was paused
     void pauseSyncForTest(bool p) { syncPausedForTest_.store(p); }                       // the tick hook / timer stop calling syncReferenceTransportNow()
     void stopSubmitBusyForTest(bool b) { if (b) stopSubmitInFlight_.test_and_set(); else stopSubmitInFlight_.clear(); }
     static uint64_t phaseOf(uint64_t g) { return g & 3ULL; }
@@ -99,8 +102,8 @@ private:
     void refreshDevices();
     void reapLoadWorkers();
     void busChanged();
-    void syncReferenceTransportNow() noexcept;
-    void syncStep(uint64_t g, bool snapPlaying, int64_t posTicks) noexcept;
+    void syncReferenceTransportNow(bool allowPost = true) noexcept;
+    void syncStep(uint64_t g, uint64_t transportWord, bool allowPost) noexcept;
     bool tryTransportStop() noexcept;
     void deviceStoppedGate() noexcept;
     void renderBus(float* l, float* r, int n) noexcept;   // any thread, atomics only: engine transport -> reference playback
@@ -140,8 +143,8 @@ private:
     std::atomic_flag stopSubmitInFlight_ = ATOMIC_FLAG_INIT;   // one thread at a time submits the stop; the phase stays HoldNeedsStop meanwhile
     std::atomic_flag syncBusy_ = ATOMIC_FLAG_INIT;             // serialises sync so snapshots are consumed in order (no spurious position 'rewind')
     std::atomic<unsigned> heldTicks_{0};
-    std::atomic<int64_t> lastPosTicks_{0};
-    std::atomic<uint64_t> stopAckSeq_{0}, lastStartSeq_{0};   // seq of the accepted Stop / Start executions already accounted for
+    std::atomic<uint32_t> lastObservedRestartGen_{0};
+    std::atomic<uint64_t> stopAckSeq_{0};   // seq of the last accepted device-stop Stop
     std::atomic<int> failStopsForTest_{0}, failStartsForTest_{0};
     std::atomic<bool> syncPausedForTest_{false};
     unsigned deviceNoteTicks_ = 0;        // message thread only

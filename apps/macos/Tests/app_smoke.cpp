@@ -2773,6 +2773,7 @@ int main() {
                             const bool whileFull = lv->enginePlaying() && !lv->isReferenceAudioGatedPlaying() &&
                                                    app::LiveHostComponent::phaseOf(lv->gateForTest()) == app::LiveHostComponent::kPhaseHoldNeedsStop;
                             lv->failStopsForTest(0);                                                // the queue has room again
+                            for (int i = 0; i < 20; ++i) pump(10);                                  // the tick thread never posts: the message-thread timer retries the stop
                             const bool recovered = waitFor([&] { return !lv->enginePlaying() && app::LiveHostComponent::phaseOf(lv->gateForTest()) < app::LiveHostComponent::kPhaseHoldNeedsStop; });
                             TEST("M4B-R4 P1-4: while transportStop() is rejected the stop stays pending and the reference held; once accepted both stop",
                                  whileFull && recovered && !lv->isReferenceAudioGatedPlaying());
@@ -2822,7 +2823,7 @@ int main() {
                             ok = ok && L::phaseOf(g2) == L::kPhaseHoldWaitStopped;
                             lv->syncStepForTest(g2, true);                                          // engine still reports playing
                             ok = ok && L::phaseOf(lv->gateForTest()) == L::kPhaseHoldWaitStopped;
-                            waitFor([&] { return lv->commandsDrainedForTest() >= lv->stopAckSeqForTest(); });   // the accepted Stop has been executed
+                            waitFor([&] { return lv->drainedSeqForTest() >= lv->stopAckSeqForTest(); });   // the accepted Stop has been executed
                             lv->syncStepForTest(g2, false);                                         // a fresh snapshot shows stopped
                             ok = ok && L::phaseOf(lv->gateForTest()) == L::kPhaseIdle && !lv->isReferenceAudioGatedPlaying();
                             lv->pauseSyncForTest(false);
@@ -2866,24 +2867,76 @@ int main() {
                             waitFor([&] { return !lv->enginePlaying(); });
                             pump(100);
                         }
-                        {   // Round-6 P1: 254 queued commands + Start (#255) + an accepted device-stop Stop (#256) that carries to the next tick
+                        {   // Round-6 P1 (unified): ONE published word. Stop then Start run in the SAME tick -> the word shows playing, so the hold survives
                             using L = app::LiveHostComponent;
                             auto* startB = find<juce::Button>(*lv, "Start");
                             waitFor([&] { return !lv->enginePlaying() && L::phaseOf(lv->gateForTest()) < L::kPhaseHoldNeedsStop; });
                             lv->pauseEngineTickForTest(true);
-                            for (int i = 0; i < 254; ++i) lv->pushVariationForTest(i % 4);
-                            startB->onClick();                                                      // #255
-                            lv->deviceStoppedForTest();
-                            lv->syncNowForTest();                                                   // stop accepted as #256 (snapshot is still the stopped one)
-                            lv->syncNowForTest();                                                   // a stopped snapshot that PREDATES the Stop must not clear the hold
-                            const bool heldBeforeTick1 = L::phaseOf(lv->gateForTest()) == L::kPhaseHoldWaitStopped;
-                            lv->stepEngineTickForTest();                                            // tick 1: 254 variations + Start run; the Stop carries over
-                            const bool startedButMuted = lv->enginePlaying() && !lv->isReferenceAudioGatedPlaying();
-                            lv->stepEngineTickForTest();                                            // tick 2: the Stop runs
-                            const bool cleared = !lv->enginePlaying() && L::phaseOf(lv->gateForTest()) == L::kPhaseIdle && !lv->isReferenceAudioGatedPlaying();
+                            lv->pauseSyncForTest(true);
+                            startB->onClick();
+                            lv->stepEngineTickForTest();                                            // playing
+                            lv->deviceStoppedForTest();                                             // hold: NeedsStop
+                            lv->pauseSyncForTest(false);
+                            lv->syncNowForTest();                                                   // Stop accepted (seq S) -> WaitStopped
+                            const bool waiting = L::phaseOf(lv->gateForTest()) == L::kPhaseHoldWaitStopped;
+                            startB->onClick();                                                      // queued AFTER the Stop: both drain in one tick
+                            lv->stepEngineTickForTest();                                            // Stop ran, then Start: stopped never observable
+                            const uint64_t ts = lv->drainedSeqForTest();
+                            lv->syncNowForTest();
+                            const bool heldThroughRestart = ts >= lv->stopAckSeqForTest() && lv->enginePlaying() && L::phaseOf(lv->gateForTest()) == L::kPhaseHoldWaitStopped &&
+                                                            !lv->isReferenceAudioGatedPlaying();
                             lv->pauseEngineTickForTest(false);
-                            TEST("M4B-R6 P1: the hold survives a stopped snapshot that predates the accepted Stop; it clears only after the tick that drained it",
-                                 heldBeforeTick1 && startedButMuted && cleared);
+                            for (int i = 0; i < 40; ++i) pump(10);                                  // after 20 held ticks the engine is stopped again, then the hold clears
+                            const bool cleared = waitFor([&] { return !lv->enginePlaying() && L::phaseOf(lv->gateForTest()) == L::kPhaseIdle; });
+                            TEST("M4B-R6 P1: Stop+Start in one tick (drainedSeq >= stopAck, playing==true in the same word) never clears the hold; it clears after a genuine stop",
+                                 waiting && heldThroughRestart && cleared);
+                            pump(100);
+                        }
+                        {   // Round-6 P2-1: burst-post past the ring and past 256: backpressure, never overwritten, the Start is not lost
+                            using L = app::LiveHostComponent;
+                            auto* stopB = find<juce::Button>(*lv, "Stop");
+                            waitFor([&] { return !lv->enginePlaying(); });
+                            lv->pauseEngineTickForTest(true);
+                            int accepted = 0, rejected = 0;
+                            for (int i = 0; i < 600; ++i) (lv->pushVariationForTest(i % 4) ? accepted : rejected)++;
+                            const bool startRejectedWhileFull = !lv->postStartForTest();            // ring is full: rejected, nothing overwritten
+                            for (int t = 0; t < 8 && lv->drainedSeqForTest() < uint64_t(accepted); ++t) lv->stepEngineTickForTest();   // <=128 per tick
+                            const bool startAccepted = lv->postStartForTest();
+                            const uint32_t genBefore = lv->restartGenForTest();
+                            lv->stepEngineTickForTest();
+                            const bool startRan = lv->enginePlaying() && lv->restartGenForTest() != genBefore;
+                            lv->pauseEngineTickForTest(false);
+                            TEST("M4B-R6 P2-1: burst of 600 posts -> exactly 512 accepted, the rest rejected (no overwrite); a later Start is executed and bumps the restart generation",
+                                 accepted == 512 && rejected == 88 && startRejectedWhileFull && lv->drainedSeqForTest() >= 512 && startAccepted && startRan);
+                            stopB->onClick();
+                            waitFor([&] { return !lv->enginePlaying(); });
+                            pump(100);
+                        }
+                        {   // Round-6 P2-2: Stop + Sync Start arm + chord in ONE tick, positionTicks 0 before and after, playhead > 0
+                            auto* startB = find<juce::Button>(*lv, "Start");
+                            auto* stopB = find<juce::Button>(*lv, "Stop");
+                            auto* syncB = find<juce::Button>(*lv, "Sync Start");
+                            lv->setAudioBusActiveForTest(48000.0, true);
+                            waitFor([&] { return !lv->enginePlaying(); });
+                            lv->pauseEngineTickForTest(true);
+                            startB->onClick();
+                            lv->stepEngineTickForTest();                                            // playing, position 0
+                            for (int k = 0; k < 4; ++k) lv->renderBusForTest(bl.data(), br.data(), 480);
+                            const bool advanced = lv->crossfade().playheadFrame() == 4 * 480;
+                            const uint32_t gen0 = lv->restartGenForTest();
+                            stopB->onClick();
+                            syncB->onClick();
+                            chord();                                                                // chord is consumed AFTER the commands in the same tick
+                            lv->stepEngineTickForTest();
+                            const bool still = lv->enginePlaying() && lv->isReferenceAudioGatedPlaying();
+                            const bool genBumped = lv->restartGenForTest() != gen0;
+                            lv->renderBusForTest(bl.data(), br.data(), 480);
+                            const bool reset = lv->crossfade().playheadFrame() == 480;
+                            lv->pauseEngineTickForTest(false);
+                            TEST("M4B-R6 P2-2: Stop + Sync-Start chord in one tick at position 0 bumps the restart generation and resets the playhead",
+                                 advanced && still && genBumped && reset);
+                            stopB->onClick();
+                            waitFor([&] { return !lv->enginePlaying(); });
                             pump(100);
                         }
                         {   // Round-2 P1-2a: device rate changes after the worker decoded at the old rate, before its result is published

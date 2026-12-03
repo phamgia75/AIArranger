@@ -105,8 +105,8 @@ public:
         // queue now (with the tick thread stopped, enqueuing Stop alone would never
         // be pumped). CoreMidiOut::shutdown() then drains that queue before joining,
         // so the CC120 reaches the endpoint before the port is disposed.
-        post([](session::LiveEngineFacade& f) { return f.panic(); });
-        tickCounted(0);
+        post({Cmd::Panic});
+        tickOnce(0);
         // N1 (review #27): disconnect the CoreMIDI source BEFORE the facade clears
         // the input sink (the sink teardown itself now also drains in-flight reads).
         midi_in_.selectSource(-1);
@@ -135,8 +135,8 @@ public:
         // Restart the tick on every exit path (normal return or exception).
         struct TickGuard { LiveHostDriver* d; ~TickGuard() { d->restartTick(); } } guard{this};
         // The engine is now single-threaded on this (message) thread.
-        post([](session::LiveEngineFacade& f) { return f.transportStop(); });   // enqueue Stop …
-        tickCounted(0);                 // … and drain it now: flush notes + pump, no time advance
+        post({Cmd::Stop});               // enqueue Stop …
+        tickOnce(0);                    // … and drain it now: flush notes + pump, no time advance
         facade_.loadStyle(style);        // safe swap: no concurrent reader, clock stopped
         // transport left stopped; tick restarts via guard.
     }
@@ -154,8 +154,8 @@ public:
         }
         stopTimer();                     // quiesce: waits for the in-flight tick
         struct TickGuard { LiveHostDriver* d; ~TickGuard() { d->restartTick(); } } guard{this};
-        post([](session::LiveEngineFacade& f) { return f.panic(); });           // stop + all-sound-off + clear active notes …
-        tickCounted(0);                 // … applied now on the quiesced engine
+        post({Cmd::Panic});                                                     // stop + all-sound-off + clear active notes …
+        tickOnce(0);                    // … applied now on the quiesced engine
         facade_.selectMidiOutput(index); // silences old device, then attaches new
         // transport left stopped; tick restarts via guard.
     }
@@ -186,47 +186,82 @@ public:
     InputTap&                     inputTap() noexcept { return input_tap_; }
     void pauseTickForTest(bool p) noexcept { tickPaused_.store(p); }
 
-    // ── Counted command posting ─────────────────────────────────────────
-    // Every command must go through post() so the driver knows exactly which ones the engine has consumed. Sequence numbers are
-    // assigned under a tiny spin lock (one wait-free try_push inside), so seq order == queue order. Returns the command's seq
-    // (>= 1), or 0 when the facade's command queue rejected it.
-    template <class F> uint64_t post(F&& f, bool isStart = false) noexcept {
-        while (cmdLock_.test_and_set(std::memory_order_acquire)) {}
-        uint64_t seq = 0;
-        if (f(facade_)) {
-            seq = commandsPushed_.load(std::memory_order_relaxed) + 1;
-            startFlag_[seq & 255].store(isStart ? 1 : 0, std::memory_order_relaxed);
-            commandsPushed_.store(seq, std::memory_order_release);
-        }
-        cmdLock_.clear(std::memory_order_release);
-        return seq;
+    // ── Command posting (message thread / stop submitter) ───────────────
+    // Commands go through a bounded SPSC ring: post() callers are serialised by postMu_ (never taken by the tick thread), the tick
+    // thread is the only consumer and takes no lock and never spins. A full ring REJECTS the command ({false,0}); an unread slot is
+    // never overwritten. seq numbers (>= 1) follow ring order.
+    enum class Cmd : uint8_t { Start, Stop, SyncStart, Panic, Intro, Fill, Break, Ending, Variation };
+    struct Command { Cmd cmd; int arg = 0; };
+    struct PostResult { bool ok; uint64_t seq; };
+    PostResult post(Command c) noexcept {
+        std::lock_guard<std::mutex> lk(postMu_);
+        const uint64_t tail = tail_.load(std::memory_order_relaxed);
+        if (tail - head_.load(std::memory_order_acquire) >= kRing) return {false, 0};
+        const uint64_t seq = ++nextSeq_;
+        ring_[tail % kRing] = {c, seq};
+        tail_.store(tail + 1, std::memory_order_release);
+        return {true, seq};
     }
-    // Commands the engine has CONSUMED, as a lower bound, updated after the tick that drained them has published its snapshot.
-    uint64_t commandsDrained() const noexcept { return commandsDrained_.load(std::memory_order_acquire); }
-    // Number of Start commands the engine has executed (same bound).
-    uint64_t transportStartSeq() const noexcept { return transportStartSeq_.load(std::memory_order_acquire); }
-    void stepTickForTest() noexcept { tickCounted(48); if (tickHook_) tickHook_(tickCtx_); }   // one engine tick + sync hook, for a paused timer
+    // ONE word published by the tick thread after every tick (release) and read with ONE acquire load, so playing, the restart
+    // generation and the executed-command sequence are always mutually consistent:
+    //   bit 0 = engine playing after the tick, bits 1..15 = restart generation, bits 16.. = seq of the last command the engine executed.
+    uint64_t publishedTransportState() const noexcept { return published_.load(std::memory_order_acquire); }
+    static bool tsPlaying(uint64_t ts) noexcept { return (ts & 1ULL) != 0; }
+    static uint32_t tsRestartGen(uint64_t ts) noexcept { return uint32_t((ts >> 1) & 0x7FFFULL); }
+    static uint64_t tsDrainedSeq(uint64_t ts) noexcept { return ts >> 16; }
+    static uint64_t packTransportState(uint64_t drainedSeq, uint32_t gen, bool playing) noexcept {
+        return (drainedSeq << 16) | (uint64_t(gen & 0x7FFFU) << 1) | (playing ? 1ULL : 0ULL);
+    }
+    void stepTickForTest() noexcept { tickOnce(48); if (tickHook_) tickHook_(tickCtx_); }   // one engine tick + sync hook, for a paused timer
     bool isRunning() const noexcept { return running_; }
     // Called on the engine tick thread right after every tick (atomics only, no allocation or lock). Set before start().
     void setTickHook(void (*fn)(void*), void* ctx) noexcept { tickHook_ = fn; tickCtx_ = ctx; }
 
 private:
-    // One engine tick plus the drain bookkeeping. cmd_q_ (256) is drained FIRST into the adapter queue (255 usable), which the tick
-    // then empties, so a tick consumes exactly min(255, outstanding) commands; the rest carry to the next tick. Only commands already
-    // counted before the tick are credited, so the count never runs ahead of the engine (it can lag by a tick, which is safe).
-    void tickCounted(uint32_t samples) noexcept {
-        constexpr uint64_t kPerTick = 255;
-        const uint64_t pushed = commandsPushed_.load(std::memory_order_acquire);
-        const uint64_t drained = commandsDrained_.load(std::memory_order_relaxed);
-        const uint64_t n = pushed > drained ? std::min<uint64_t>(kPerTick, pushed - drained) : 0;
-        uint64_t starts = 0;
-        for (uint64_t q = drained + 1; q <= drained + n; ++q) starts += startFlag_[q & 255].load(std::memory_order_relaxed);   // read BEFORE the tick frees the slots
-        facade_.tick(samples);
-        transportStartSeq_.store(transportStartSeq_.load(std::memory_order_relaxed) + starts, std::memory_order_release);
-        commandsDrained_.store(drained + n, std::memory_order_release);
+    static constexpr uint64_t kRing = 512;
+    // At most 128 commands per tick: the facade's command queue (256) and the adapter queue (255) are both emptied by one tick, so
+    // every command accepted here is EXECUTED in this same tick (nothing carries over, so the published sequence is exact).
+    static constexpr int kMaxDrain = 128;
+
+    bool apply(const Command& c) noexcept {
+        switch (c.cmd) {
+            case Cmd::Start:     return facade_.transportStart();
+            case Cmd::Stop:      return facade_.transportStop();
+            case Cmd::SyncStart: return facade_.syncStart();
+            case Cmd::Panic:     return facade_.panic();
+            case Cmd::Intro:     return facade_.intro(c.arg);
+            case Cmd::Fill:      return facade_.fill();
+            case Cmd::Break:     return facade_.breakSection();
+            case Cmd::Ending:    return facade_.ending(c.arg);
+            case Cmd::Variation: return facade_.setVariation(c.arg);
+        }
+        return false;
     }
 
-    void hiResTimerCallback() override { if (tickPaused_.load()) return; tickCounted(48 /* ~1 ms @ 48 kHz */); if (tickHook_) tickHook_(tickCtx_); }
+    // One engine tick (tick thread, or the message thread while the timer is stopped). Lock-free, no spin.
+    void tickOnce(uint32_t samples) noexcept {
+        uint64_t head = head_.load(std::memory_order_relaxed);
+        const uint64_t tail = tail_.load(std::memory_order_acquire);
+        bool sawStop = false, sawStart = false;
+        for (int n = 0; head != tail && n < kMaxDrain; ++n) {
+            const Slot& s = ring_[head % kRing];
+            if (!apply(s.cmd)) break;                            // facade full: leave it at the head for the next tick
+            drainedSeq_ = s.seq;
+            sawStop  = sawStop  || s.cmd.cmd == Cmd::Stop;
+            sawStart = sawStart || s.cmd.cmd == Cmd::Start;
+            ++head;
+        }
+        head_.store(head, std::memory_order_release);
+        facade_.tick(samples);
+        const auto snap = facade_.snapshot();
+        // A restart is invisible in `playing` alone (Stop+Start or Stop+Sync-Start chord in one tick, position 0 before and after).
+        if (snap.playing && (!prevPlaying_ || sawStop || sawStart || snap.positionTicks < prevPos_)) ++restartGen_;
+        prevPlaying_ = snap.playing;
+        prevPos_ = snap.positionTicks;
+        published_.store(packTransportState(drainedSeq_, restartGen_, snap.playing), std::memory_order_release);
+    }
+
+    void hiResTimerCallback() override { if (tickPaused_.load()) return; tickOnce(48 /* ~1 ms @ 48 kHz */); if (tickHook_) tickHook_(tickCtx_); }
 
     void initMidi() {
         midi_in_ok_  = midi_in_.initialize("AI Arranger");
@@ -243,9 +278,16 @@ private:
     InputTap                     input_tap_{midi_in_};
     chord::FingeredDetector      detector_;
     session::LiveEngineFacade    facade_;
-    std::atomic_flag cmdLock_ = ATOMIC_FLAG_INIT;
-    std::atomic<uint64_t> commandsPushed_{0}, commandsDrained_{0}, transportStartSeq_{0};
-    std::array<std::atomic<uint8_t>, 256> startFlag_{};
+    struct Slot { Command cmd{Cmd::Panic}; uint64_t seq = 0; };
+    std::array<Slot, 512> ring_{};
+    std::atomic<uint64_t> head_{0}, tail_{0};          // consumer / producer counters (slot = counter % kRing)
+    std::mutex postMu_;                                // post() callers only; never the tick thread
+    uint64_t nextSeq_ = 0;                             // under postMu_
+    uint64_t drainedSeq_ = 0;
+    int64_t  prevPos_ = 0;            // tick thread only
+    uint32_t restartGen_ = 0;                          // tick thread only
+    bool prevPlaying_ = false;
+    std::atomic<uint64_t> published_{0};
     std::atomic<bool> tickPaused_{false};   // test seam: lets a test queue several commands that then drain in ONE tick
     void (*tickHook_)(void*) = nullptr;
     void* tickCtx_ = nullptr;

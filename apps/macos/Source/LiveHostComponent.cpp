@@ -92,22 +92,22 @@ LiveHostComponent::LiveHostComponent() {
     // Transport + section controls: each posts a lock-free facade command.
     // The engine's playing flag is driven at every transition (not by the 30 Hz timer, which can miss Stop/Start pairs).
     // Sync Start only ARMS the engine: the reference starts when the engine really plays (first chord), see syncReferenceTransportNow().
-    startBtn_.onClick  = [this] { if (failStartsForTest_.load() > 0) { failStartsForTest_.fetch_sub(1); return; } driver_.post([](session::LiveEngineFacade& f) { return f.transportStart(); }, true); };   // the reference starts only when the engine confirms it is playing
-    stopBtn_.onClick   = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.transportStop(); }); syncReferenceTransportNow(); };
-    syncBtn_.onClick   = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.syncStart(); }); syncReferenceTransportNow(); };
-    introBtn_.onClick  = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.intro(1); }); };
-    intro2Btn_.onClick = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.intro(2); }); };
-    intro3Btn_.onClick = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.intro(3); }); };
-    varA_.onClick      = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.setVariation(0); }); };
-    varB_.onClick      = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.setVariation(1); }); };
-    varC_.onClick      = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.setVariation(2); }); };
-    varD_.onClick      = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.setVariation(3); }); };
-    fillBtn_.onClick   = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.fill(); }); };
-    breakBtn_.onClick  = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.breakSection(); }); };
-    endingBtn_.onClick = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.ending(1); }); };
-    ending2Btn_.onClick = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.ending(2); }); };
-    ending3Btn_.onClick = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.ending(3); }); };
-    panicBtn_.onClick  = [this] { driver_.post([](session::LiveEngineFacade& f) { return f.panic(); }); syncReferenceTransportNow(); };
+    startBtn_.onClick  = [this] { if (failStartsForTest_.load() > 0) { failStartsForTest_.fetch_sub(1); return; } driver_.post({LiveHostDriver::Cmd::Start}); };   // the reference starts only when the engine confirms it is playing
+    stopBtn_.onClick   = [this] { driver_.post({LiveHostDriver::Cmd::Stop}); syncReferenceTransportNow(); };
+    syncBtn_.onClick   = [this] { driver_.post({LiveHostDriver::Cmd::SyncStart}); syncReferenceTransportNow(); };
+    introBtn_.onClick  = [this] { driver_.post({LiveHostDriver::Cmd::Intro, 1}); };
+    intro2Btn_.onClick = [this] { driver_.post({LiveHostDriver::Cmd::Intro, 2}); };
+    intro3Btn_.onClick = [this] { driver_.post({LiveHostDriver::Cmd::Intro, 3}); };
+    varA_.onClick      = [this] { driver_.post({LiveHostDriver::Cmd::Variation, 0}); };
+    varB_.onClick      = [this] { driver_.post({LiveHostDriver::Cmd::Variation, 1}); };
+    varC_.onClick      = [this] { driver_.post({LiveHostDriver::Cmd::Variation, 2}); };
+    varD_.onClick      = [this] { driver_.post({LiveHostDriver::Cmd::Variation, 3}); };
+    fillBtn_.onClick   = [this] { driver_.post({LiveHostDriver::Cmd::Fill}); };
+    breakBtn_.onClick  = [this] { driver_.post({LiveHostDriver::Cmd::Break}); };
+    endingBtn_.onClick = [this] { driver_.post({LiveHostDriver::Cmd::Ending, 1}); };
+    ending2Btn_.onClick = [this] { driver_.post({LiveHostDriver::Cmd::Ending, 2}); };
+    ending3Btn_.onClick = [this] { driver_.post({LiveHostDriver::Cmd::Ending, 3}); };
+    panicBtn_.onClick  = [this] { driver_.post({LiveHostDriver::Cmd::Panic}); syncReferenceTransportNow(); };
     autoFillBtn_.setToggleState(driver_.facade().autoFill(), juce::dontSendNotification);
     autoFillBtn_.onClick = [this] { driver_.facade().setAutoFill(autoFillBtn_.getToggleState()); };
     addAndMakeVisible(autoFillBtn_);
@@ -147,7 +147,7 @@ LiveHostComponent::LiveHostComponent() {
                     &breakBtn_, &endingBtn_, &ending2Btn_, &ending3Btn_, &panicBtn_})
         addAndMakeVisible(*b);
 
-    driver_.setTickHook([](void* p) { static_cast<LiveHostComponent*>(p)->syncReferenceTransportNow(); }, this);   // chord-driven Sync Start, ~1 ms
+    driver_.setTickHook([](void* p) { static_cast<LiveHostComponent*>(p)->syncReferenceTransportNow(false); }, this);   // chord-driven Sync Start, ~1 ms
     driver_.start();       // boot engine + open CoreMIDI (safe with 0 devices)
     refreshDevices();
     balanceSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
@@ -343,44 +343,46 @@ void LiveHostComponent::setAudioBusActiveForTest(double sampleRate, bool active)
 
 // Engine transport -> reference playback. Any thread, atomics only (called by the engine tick thread after every tick, by the
 // buttons, and by the 30 Hz timer as a fallback). The reference follows the ACTUAL engine state, never a button alone.
-void LiveHostComponent::syncReferenceTransportNow() noexcept {
+// allowPost=false on the tick thread: it must never touch the driver's post mutex, so a pending stop is submitted by the message
+// thread (30 Hz timer, button, async device-stop) instead.
+void LiveHostComponent::syncReferenceTransportNow(bool allowPost) noexcept {
     if (syncPausedForTest_.load() || syncBusy_.test_and_set(std::memory_order_acquire)) return;   // another thread is already syncing
-    const uint64_t g = refGateState_.load(std::memory_order_acquire);      // BEFORE the snapshot: a later device stop makes the CAS below fail
-    const auto snap = driver_.facade().snapshot();
-    syncStep(g, snap.playing, snap.positionTicks);
+    const uint64_t g = refGateState_.load(std::memory_order_acquire);      // BEFORE the transport word: a later device stop makes the CAS below fail
+    syncStep(g, driver_.publishedTransportState(), allowPost);             // ONE acquire load: playing, restart generation and drained seq are consistent
     syncBusy_.clear(std::memory_order_release);
 }
 
-// Returns true when the engine's command queue accepted a Stop; the Stop's sequence number is kept in stopAckSeq_.
+// Returns true when the command ring accepted a Stop; the Stop's sequence number is kept in stopAckSeq_.
 bool LiveHostComponent::tryTransportStop() noexcept {
     if (failStopsForTest_.load() > 0) { failStopsForTest_.fetch_sub(1); return false; }
-    const uint64_t seq = driver_.post([](session::LiveEngineFacade& f) { return f.transportStop(); });
-    if (seq == 0) return false;
-    stopAckSeq_.store(seq, std::memory_order_release);
+    const auto r = driver_.post({LiveHostDriver::Cmd::Stop});
+    if (!r.ok) return false;
+    stopAckSeq_.store(r.seq, std::memory_order_release);
     return true;
 }
 
-void LiveHostComponent::syncStep(uint64_t g, bool snap, int64_t pos) noexcept {
+void LiveHostComponent::syncStep(uint64_t g, uint64_t ts, bool allowPost) noexcept {
+    using D = LiveHostDriver;
     const uint64_t epoch = g & ~3ULL, phase = g & 3ULL;
-    const int64_t prevPos = lastPosTicks_.exchange(pos);
-    const uint64_t startSeq = driver_.transportStartSeq();
-    const bool restarted = lastStartSeq_.exchange(startSeq) != startSeq;     // a Start was executed since the last look
+    const bool snap = D::tsPlaying(ts);
+    const uint32_t gen = D::tsRestartGen(ts);
+    const bool restarted = lastObservedRestartGen_.exchange(gen) != gen;   // the engine (re)started since the last look, even within one tick
     auto cas = [&](uint64_t next) { return refGateState_.compare_exchange_strong(g, next, std::memory_order_acq_rel, std::memory_order_acquire); };
     if (phase == kPhaseHoldNeedsStop) {                                    // the hold cannot be cleared until the stop is ACCEPTED
+        if (!allowPost) return;
         if (!stopSubmitInFlight_.test_and_set(std::memory_order_acquire)) {   // single submitter; the phase stays NeedsStop for the whole call
             if (tryTransportStop()) cas(epoch | kPhaseHoldWaitStopped);   // fails if a newer device stop bumped the epoch meanwhile
             stopSubmitInFlight_.clear(std::memory_order_release);
         }
         return;                                                            // never clear on the snapshot that preceded the acceptance
     }
-    if (phase == kPhaseHoldWaitStopped) {                                  // clear only when the accepted Stop has really been executed AND a snapshot shows it
-        const bool stopExecuted = driver_.commandsDrained() >= stopAckSeq_.load(std::memory_order_acquire);
-        if (!stopExecuted) return;
+    if (phase == kPhaseHoldWaitStopped) {                                  // clear only when the Stop was executed AND the same word shows stopped
+        if (D::tsDrainedSeq(ts) < stopAckSeq_.load(std::memory_order_acquire)) return;
         if (!snap) { heldTicks_.store(0); cas(epoch | kPhaseIdle); }
-        else if (heldTicks_.fetch_add(1) >= 20) { heldTicks_.store(0); cas(epoch | kPhaseHoldNeedsStop); }   // engine still plays (a chord outran the stop): stop again
+        else if (heldTicks_.fetch_add(1) >= 20) { heldTicks_.store(0); cas(epoch | kPhaseHoldNeedsStop); }   // engine plays after the Stop (a Start/chord outran it): stop again
         return;
     }
-    if (phase == kPhasePlaying && snap && (pos < prevPos || restarted)) crossfade_.resetPlayhead();   // Stop+Start drained in one tick: the transport restarted at 0
+    if (phase == kPhasePlaying && snap && restarted) crossfade_.resetPlayhead();   // the transport restarted (position jump, Start, or Stop+chord in one tick)
     if ((phase == kPhasePlaying) == snap) return;
     if (snap) crossfade_.resetPlayhead();                                  // consumed by the audio thread: the reference restarts at frame 0
     cas(epoch | (snap ? kPhasePlaying : kPhaseIdle));
