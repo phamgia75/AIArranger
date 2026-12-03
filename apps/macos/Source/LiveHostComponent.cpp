@@ -91,9 +91,10 @@ LiveHostComponent::LiveHostComponent() {
 
     // Transport + section controls: each posts a lock-free facade command.
     // The engine's playing flag is driven at every transition (not by the 30 Hz timer, which can miss Stop/Start pairs).
-    startBtn_.onClick  = [this] { crossfade_.setPlaying(true); driver_.facade().transportStart(); };
-    stopBtn_.onClick   = [this] { crossfade_.setPlaying(false); driver_.facade().transportStop(); };
-    syncBtn_.onClick   = [this] { crossfade_.setPlaying(true); driver_.facade().syncStart(); };
+    // Sync Start only ARMS the engine: the reference starts when the engine really plays (first chord), see syncReferenceTransportNow().
+    startBtn_.onClick  = [this] { refHeld_.store(false); crossfade_.setPlaying(true); driver_.facade().transportStart(); };
+    stopBtn_.onClick   = [this] { crossfade_.setPlaying(false); driver_.facade().transportStop(); syncReferenceTransportNow(); };
+    syncBtn_.onClick   = [this] { refHeld_.store(false); driver_.facade().syncStart(); syncReferenceTransportNow(); };
     introBtn_.onClick  = [this] { driver_.facade().intro(1); };
     intro2Btn_.onClick = [this] { driver_.facade().intro(2); };
     intro3Btn_.onClick = [this] { driver_.facade().intro(3); };
@@ -106,7 +107,7 @@ LiveHostComponent::LiveHostComponent() {
     endingBtn_.onClick = [this] { driver_.facade().ending(1); };
     ending2Btn_.onClick = [this] { driver_.facade().ending(2); };
     ending3Btn_.onClick = [this] { driver_.facade().ending(3); };
-    panicBtn_.onClick  = [this] { crossfade_.setPlaying(false); driver_.facade().panic(); };
+    panicBtn_.onClick  = [this] { crossfade_.setPlaying(false); driver_.facade().panic(); syncReferenceTransportNow(); };
     autoFillBtn_.setToggleState(driver_.facade().autoFill(), juce::dontSendNotification);
     autoFillBtn_.onClick = [this] { driver_.facade().setAutoFill(autoFillBtn_.getToggleState()); };
     addAndMakeVisible(autoFillBtn_);
@@ -146,6 +147,7 @@ LiveHostComponent::LiveHostComponent() {
                     &breakBtn_, &endingBtn_, &ending2Btn_, &ending3Btn_, &panicBtn_})
         addAndMakeVisible(*b);
 
+    driver_.setTickHook([](void* p) { static_cast<LiveHostComponent*>(p)->syncReferenceTransportNow(); }, this);   // chord-driven Sync Start, ~1 ms
     driver_.start();       // boot engine + open CoreMIDI (safe with 0 devices)
     refreshDevices();
     balanceSlider_.setSliderStyle(juce::Slider::LinearHorizontal);
@@ -334,6 +336,29 @@ void LiveHostComponent::setAudioBusActiveForTest(double sampleRate, bool active)
     busChanged();
 }
 
+// Engine transport -> reference playback. Any thread, atomics only (called by the engine tick thread after every tick, by the
+// buttons, and by the 30 Hz timer as a fallback). The reference follows the ACTUAL engine state, never a button alone.
+void LiveHostComponent::syncReferenceTransportNow() noexcept {
+    const bool snap = driver_.facade().snapshot().playing;
+    if (transportStopPending_.exchange(false)) {            // the audio device restarted mid-play: stop MIDI too, in lockstep
+        driver_.facade().transportStop();
+        crossfade_.setPlaying(false);
+        refHeld_.store(true);
+    }
+    if (refHeld_.load()) {                                  // a stale 'playing' snapshot must not restart the reference from frame 0
+        if (!snap) refHeld_.store(false);
+        lastSnap_.store(snap);
+        return;
+    }
+    if (lastSnap_.exchange(snap) != snap && crossfade_.playing() != snap) crossfade_.setPlaying(snap);
+}
+
+void LiveHostComponent::onDeviceStopped() {
+    syncReferenceTransportNow();
+    deviceNoteTicks_ = 90;                                   // ~3 s of honest status text
+    lastPlaying_ = false;
+}
+
 // Bus (re)started or its rate changed: the published reference must match the device rate, so decode + resample it again off-RT.
 void LiveHostComponent::busChanged() {
     if (busActive_.load() && refFile_ != juce::File{}) {
@@ -445,10 +470,10 @@ void LiveHostComponent::loadStyleDialog() {
 void LiveHostComponent::timerCallback() {
     reapLoadWorkers();
     const auto s = driver_.facade().snapshot();
-    // Reconciliation only (buttons drive the engine directly): follow the facade on a real transition, or when a disagreement
-    // outlasts ~200 ms (e.g. a Start the facade rejected, or a MIDI-driven transport change).
-    if (s.playing != lastPlaying_) { lastPlaying_ = s.playing; if (crossfade_.playing() != s.playing) crossfade_.setPlaying(s.playing); }
-    playMismatchTicks_ = crossfade_.playing() == s.playing ? 0u : playMismatchTicks_ + 1u;
+    // Safety net + UI sync only: the engine tick thread and every button already call syncReferenceTransportNow().
+    syncReferenceTransportNow();
+    if (s.playing != lastPlaying_) lastPlaying_ = s.playing;
+    playMismatchTicks_ = (refHeld_.load() || crossfade_.playing() == s.playing) ? 0u : playMismatchTicks_ + 1u;   // e.g. a Start the engine rejected
     if (playMismatchTicks_ > 6u) { crossfade_.setPlaying(s.playing); playMismatchTicks_ = 0u; }
     updateBalanceState();
 
@@ -476,10 +501,12 @@ void LiveHostComponent::timerCallback() {
                << "   Out: " << (s.midiOutLive ? "connected" : "none")
                << "   rx: " << juce::String(s.receivedMessages)
                << "   tx: " << juce::String(s.dispatchedNotes);
+        if (deviceNoteTicks_ > 0) { --deviceNoteTicks_; status = juce::String::fromUTF8("Audio device restarted \xE2\x80\x94 press Play to resume in sync"); }
         statusLabel_.setText(status, juce::dontSendNotification);
         statusLabel_.setColour(juce::Label::textColourId,
-                               s.midiOutLive ? juce::Colours::lightgreen
-                                             : juce::Colours::orange);
+                               deviceNoteTicks_ > 0 ? juce::Colours::orange
+                               : s.midiOutLive ? juce::Colours::lightgreen
+                                               : juce::Colours::orange);
     }
 
     startBtn_.setColour(juce::TextButton::buttonColourId,

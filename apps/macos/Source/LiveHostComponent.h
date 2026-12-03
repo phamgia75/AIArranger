@@ -69,6 +69,10 @@ public:
     void setAutoAttachAudioBus(bool a) { autoAttachBus_ = a; }
     void setAudioBusActiveForTest(double sampleRate, bool active);   // smoke hook: marks the bus active without a device
     void updateBalanceState();
+    // Test seams (smoke): engine transport state, a synthetic keyboard chord, and the device stop / start notifications.
+    bool enginePlaying() { return driver_.facade().snapshot().playing; }
+    void injectMidiForTest(const midi::MidiInputMessage& m) { driver_.midiIn().injectForTest(m); }
+    void deviceStoppedForTest() { busCb_.audioDeviceStopped(); }
     juce::String referenceLabelText() const { return refLabel_.getText(); }
     size_t referencePeakCount() const { return refPeaks_.size(); }
 
@@ -77,6 +81,8 @@ private:
     void refreshDevices();
     void reapLoadWorkers();
     void busChanged();
+    void syncReferenceTransportNow() noexcept;   // any thread, atomics only: engine transport -> reference playback
+    void onDeviceStopped();
     void loadStyleDialog();
     void loadReferenceDialog();
     void applyLoadedStyle(const uasf::StyleDefinition& style, const juce::File& f);
@@ -94,7 +100,17 @@ private:
     struct BusCallback : juce::AudioIODeviceCallback {
         explicit BusCallback(LiveHostComponent& o) : owner(o) {}
         void audioDeviceAboutToStart(juce::AudioIODevice* d) override;
-        void audioDeviceStopped() override { owner.busActive_.store(false); owner.crossfade_.setPlaying(false); }
+        void audioDeviceStopped() override {
+            const bool wasPlaying = owner.crossfade_.playing() || owner.lastSnap_.load();
+            owner.busActive_.store(false);
+            owner.crossfade_.setPlaying(false);
+            owner.crossfade_.resetPlayhead();
+            if (wasPlaying) {
+                owner.refHeld_.store(true);
+                owner.transportStopPending_.store(true);
+                juce::MessageManager::callAsync([self = juce::Component::SafePointer<LiveHostComponent>(&owner)] { if (self != nullptr) self->onDeviceStopped(); });
+            }
+        }
         void audioDeviceError(const juce::String&) override { owner.busActive_.store(false); }
         void audioDeviceIOCallbackWithContext(const float* const*, int, float* const* out, int nOut, int n,
                                               const juce::AudioIODeviceCallbackContext&) override;
@@ -104,6 +120,10 @@ private:
     BusCallback busCb_{*this};
     juce::AudioDeviceManager adm_;        // destroyed (callback stopped) before crossfade_, the loader state and the labels
     std::atomic<bool> busActive_{false}, busRateUnsupported_{false};
+    // Transport sync (any thread). stopPending: the audio device stopped mid-play, so MIDI must be stopped too. held: reference
+    // stays stopped until the engine has actually stopped, so a stale 'playing' snapshot never restarts it from frame 0.
+    std::atomic<bool> transportStopPending_{false}, refHeld_{false}, lastSnap_{false};
+    unsigned deviceNoteTicks_ = 0;        // message thread only
     unsigned playMismatchTicks_ = 0;      // message thread only
     bool busAttached_ = false, autoAttachBus_ = true, lastPlaying_ = false;   // message thread only
     juce::File refFile_;                  // last requested reference: re-decoded (off-RT) when the bus sample rate changes

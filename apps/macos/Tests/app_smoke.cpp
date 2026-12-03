@@ -2671,6 +2671,58 @@ int main() {
                             pump(200);
                             TEST("M4B-R2 P1-1: the timer reconciles with the engine (stopped transport -> engine stopped)", !lv->crossfade().playing());
                         }
+                        {   // Round-3 P1-1: arming Sync Start must not start the reference; the first chord does, with no timer tick
+                            lv->loadStyleFile(juce::File((convOut / "SYNTH_WALTZ_68.mid").string()));
+                            auto* syncB = find<juce::Button>(*lv, "Sync Start");
+                            auto* stopB = find<juce::Button>(*lv, "Stop");
+                            std::vector<float> z(480, 0.f), o1(480), o2(480);
+                            if (syncB && stopB) {
+                                stopB->onClick();
+                                syncB->onClick();                                                   // arm; no pump = no timer
+                                std::this_thread::sleep_for(std::chrono::milliseconds(30));        // the 1 ms engine thread has applied the arm
+                                const bool armedStopped = !lv->crossfade().playing() && !lv->enginePlaying();
+                                for (uint8_t n : {uint8_t(48), uint8_t(52), uint8_t(55)}) {
+                                    ai_arranger::midi::MidiInputMessage m; m.type = ai_arranger::midi::MidiInMsgType::NoteOn; m.data1 = n; m.data2 = 100;
+                                    lv->injectMidiForTest(m);
+                                }
+                                for (int i = 0; i < 400 && !(lv->enginePlaying() && lv->crossfade().playing()); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                const bool chordStarted = lv->enginePlaying() && lv->crossfade().playing();
+                                lv->crossfade().renderBlock(z.data(), z.data(), o1.data(), o2.data(), 480);
+                                const bool fromZero = lv->crossfade().playheadFrame() >= 480 && lv->crossfade().playheadFrame() < 480 + 48 * 4 * 50;   // small (reset happened), not a stale position
+                                TEST("M4B-R3 P1-1: arming Sync Start keeps the reference stopped; the first chord starts engine + reference with no timer tick",
+                                     armedStopped && chordStarted && fromZero);
+                                stopB->onClick();
+                                for (int i = 0; i < 400 && lv->enginePlaying(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                pump(100);
+                            } else TEST("M4B-R3 P1-1: buttons exist", false);
+                        }
+                        {   // Round-3 P1-2: a device restart mid-play stops MIDI too; the reference never restarts from 0 out of sync
+                            auto* startB = find<juce::Button>(*lv, "Start");
+                            auto* stopB = find<juce::Button>(*lv, "Stop");
+                            lv->setAudioBusActiveForTest(48000.0, true);
+                            std::vector<float> z(480, 0.f), o1(480), o2(480);
+                            if (startB && stopB) {
+                                startB->onClick();
+                                for (int i = 0; i < 400 && !lv->enginePlaying(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                const bool playingBoth = lv->enginePlaying() && lv->crossfade().playing();
+                                lv->deviceStoppedForTest();
+                                lv->setAudioBusActiveForTest(48000.0, true);                         // audioDeviceAboutToStart fires before the async cleanup runs
+                                const bool heldAtRestart = !lv->crossfade().playing();
+                                pump(150);
+                                for (int i = 0; i < 400 && lv->enginePlaying(); ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+                                pump(100);
+                                const bool bothStopped = !lv->enginePlaying() && !lv->crossfade().playing();
+                                startB->onClick();
+                                for (int i = 0; i < 400 && !lv->enginePlaying(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                lv->crossfade().renderBlock(z.data(), z.data(), o1.data(), o2.data(), 480);
+                                const bool resumed = lv->enginePlaying() && lv->crossfade().playing() && lv->crossfade().playheadFrame() >= 480 && lv->crossfade().playheadFrame() < 480 + 48 * 4 * 50;
+                                TEST("M4B-R3 P1-2: device restart mid-play stops MIDI + reference together (never restarts the reference alone); Play resumes both",
+                                     playingBoth && heldAtRestart && bothStopped && resumed);
+                                stopB->onClick();
+                                for (int i = 0; i < 400 && lv->enginePlaying(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                pump(100);
+                            } else TEST("M4B-R3 P1-2: buttons exist", false);
+                        }
                         {   // Round-2 P1-2a: device rate changes after the worker decoded at the old rate, before its result is published
                             lv->crossfade().clearReference();
                             lv->loadReferenceAudioAsync(juce::File(wavp.string()));

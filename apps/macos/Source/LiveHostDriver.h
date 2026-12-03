@@ -128,9 +128,11 @@ public:
     midi::CoreMidiIn&             midiIn()  noexcept { return midi_in_; }
     midi::CoreMidiOutputProvider& midiOut() noexcept { return midi_out_; }
     bool isRunning() const noexcept { return running_; }
+    // Called on the engine tick thread right after every tick (atomics only, no allocation or lock). Set before start().
+    void setTickHook(void (*fn)(void*), void* ctx) noexcept { tickHook_ = fn; tickCtx_ = ctx; }
 
 private:
-    void hiResTimerCallback() override { facade_.tick(48 /* ~1 ms @ 48 kHz */); }
+    void hiResTimerCallback() override { facade_.tick(48 /* ~1 ms @ 48 kHz */); if (tickHook_) tickHook_(tickCtx_); }
 
     void initMidi() {
         midi_in_ok_  = midi_in_.initialize("AI Arranger");
@@ -146,6 +148,8 @@ private:
     midi::CoreMidiOutputProvider midi_out_;
     chord::FingeredDetector      detector_;
     session::LiveEngineFacade    facade_;
+    void (*tickHook_)(void*) = nullptr;
+    void* tickCtx_ = nullptr;
     bool                         running_{false};
     bool                         midi_in_ok_{false};    // message thread only
     bool                         midi_out_ok_{false};
