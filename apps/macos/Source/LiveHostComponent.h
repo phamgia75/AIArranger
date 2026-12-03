@@ -83,6 +83,8 @@ public:
     void requestUrgentPanicForTest() { driver_.requestUrgentPanic(); }
     bool urgentPendingForTest() const { return driver_.urgentPending(); }
     void urgentHookForTest(void (*fn)(void*), void* ctx) { driver_.setUrgentHookForTest(fn, ctx); }
+    void urgentRawForTest(bool panic) { driver_.pushUrgentRawForTest(panic ? LiveHostDriver::Cmd::Panic : LiveHostDriver::Cmd::Stop); }
+    uint64_t urgentUsedForTest() { return driver_.urgentUsedForTest(); }
     void switchOutputForTest(int i) { driver_.switchOutput(i); }
     bool postStartForTest() { return driver_.post({LiveHostDriver::Cmd::Start}).ok; }
     void syncNowForTest() { syncReferenceTransportNow(); }

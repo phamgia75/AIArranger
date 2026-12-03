@@ -199,6 +199,7 @@ public:
     struct PostResult { bool ok; uint64_t seq; };
     PostResult post(Command c) noexcept {
         std::lock_guard<std::mutex> lk(postMu_);
+        if (urgentUsed() >= kUrgent - kUrgentReserve) return {false, 0};   // keep the last urgent slots for Stop / PANIC: no normal command (Start!) while near full
         return postLocked(c);
     }
     PostResult postLocked(Command c) noexcept {
@@ -214,15 +215,26 @@ public:
     // urgent request keeps its exact global FIFO position. Same-type requests with no command posted in between are coalesced (idempotent).
     void requestUrgentStop() noexcept  { requestUrgent(Cmd::Stop); }
     void requestUrgentPanic() noexcept { requestUrgent(Cmd::Panic); }
+    // Urgent-ring capacity proof (kUrgent = 64, kUrgentReserve = 2): entries are only added to a NEW boundary (a normal command was posted
+    // since the newest urgent entry) and a boundary needs at most 2 slots (Stop, then Panic; a repeat of the same type, or a Stop after a
+    // Panic, is idempotent and coalesces without touching any slot). A new boundary can only start while urgentUsed < 62, because post()
+    // and the room-in-ring path below are both refused at >= 62, so the used count never exceeds 62 + 2 = 64 and no Stop / PANIC is ever dropped.
     void requestUrgent(Cmd c) noexcept {
         std::lock_guard<std::mutex> lk(postMu_);
-        if (postLocked({c}).ok) return;                                   // room in the ring: plain FIFO
+        if (urgentUsed() < kUrgent - kUrgentReserve && postLocked({c}).ok) return;   // room in the ring: plain FIFO
         const uint64_t ut = urgentTail_.load(std::memory_order_relaxed), uh = urgentHead_.load(std::memory_order_acquire);
-        if (ut != uh) { const Slot& n = urgentRing_[(ut - 1) % kUrgent]; if (n.cmd.cmd == c && n.seq == nextSeq_) return; }   // nothing posted since: idempotent
-        if (ut - uh >= kUrgent) return;                                   // shortcut: 64 distinct boundaries pending behind a full ring; cannot happen at 1 kHz drain
+        if (ut != uh) {                                                  // same boundary (nothing posted since): Panic dominates Stop
+            const Slot& n = urgentRing_[(ut - 1) % kUrgent];
+            if (n.seq == nextSeq_ && (n.cmd.cmd == c || n.cmd.cmd == Cmd::Panic)) return;
+        }
+        if (ut - uh >= kUrgent) return;                                   // unreachable by the proof above; never overwrite an unread slot
         urgentRing_[ut % kUrgent] = {{c}, ++nextSeq_};
         urgentTail_.store(ut + 1, std::memory_order_release);
     }
+    uint64_t urgentUsed() const noexcept { return urgentTail_.load(std::memory_order_relaxed) - urgentHead_.load(std::memory_order_acquire); }   // caller holds postMu_ (sole producer)
+    // Test seams: put a raw urgent entry into the ring (no coalescing) to reach the backpressure watermark.
+    void pushUrgentRawForTest(Cmd c) noexcept { std::lock_guard<std::mutex> lk(postMu_); const uint64_t ut = urgentTail_.load(std::memory_order_relaxed); if (ut - urgentHead_.load(std::memory_order_acquire) < kUrgent) { urgentRing_[ut % kUrgent] = {{c}, ++nextSeq_}; urgentTail_.store(ut + 1, std::memory_order_release); } }
+    uint64_t urgentUsedForTest() noexcept { std::lock_guard<std::mutex> lk(postMu_); return urgentUsed(); }
     bool urgentPending() const noexcept { return urgentHead_.load(std::memory_order_acquire) != urgentTail_.load(std::memory_order_acquire); }
     // Post and wait until the engine has EXECUTED the command. Only while the timer is stopped (this thread is then the sole consumer).
     // Bounded: 64 ticks x 128 commands is far more than the 512-slot ring; false = timed out / rejected, the caller must fail closed.
@@ -251,7 +263,7 @@ public:
     void setTickHook(void (*fn)(void*), void* ctx) noexcept { tickHook_ = fn; tickCtx_ = ctx; }
 
 private:
-    static constexpr uint64_t kRing = 512, kUrgent = 64;
+    static constexpr uint64_t kRing = 512, kUrgent = 64, kUrgentReserve = 2;
     // At most 128 commands per tick: the facade's command queue (256) and the adapter queue (255) are both emptied by one tick, so
     // every command accepted here is EXECUTED in this same tick (nothing carries over, so the published sequence is exact).
     static constexpr int kMaxDrain = 128;

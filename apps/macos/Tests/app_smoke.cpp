@@ -3064,25 +3064,28 @@ int main() {
                             pump(100);
                             TEST("M4B-R9 A: urgent Stop N runs before the later Start N+1, which leaves playback running", ok);
                         }
-                        {   // Round-9 Test B: a second urgent request landing mid-tick (hook, set while quiesced) is kept and runs next tick, in order
+                        {   // Round-9 Test B (R11: through urgentRing_): a request landing mid-tick, with the normal ring FULL, is kept and runs in order
                             using L = app::LiveHostComponent;
                             waitFor([&] { return !lv->enginePlaying() && L::phaseOf(lv->gateForTest()) < L::kPhaseHoldNeedsStop; });
                             lv->pauseEngineTickForTest(true);                                       // quiesced: no timer tick is running any more
                             bool ok = lv->postStartForTest();
                             lv->stepEngineTickForTest();
-                            lv->requestUrgentStopForTest();                                         // seq1
-                            lv->urgentHookForTest([](void* p) { static_cast<app::LiveHostComponent*>(p)->requestUrgentStopForTest(); }, lv.get());   // seq2 lands mid-tick
-                            lv->stepEngineTickForTest();                                            // executes seq1 only
-                            const uint64_t d1 = lv->drainedSeqForTest();
-                            ok = ok && !lv->enginePlaying();
-                            ok = lv->postStartForTest() && ok;                                      // a Start after seq2
-                            lv->stepEngineTickForTest();                                            // seq2 THEN the Start, in seq order
-                            ok = ok && lv->drainedSeqForTest() == d1 + 2 && lv->enginePlaying();
+                            while (lv->pushVariationForTest(0)) {}                                  // normal ring FULL: urgent requests must use urgentRing_
+                            lv->requestUrgentStopForTest();                                         // urgentRing_ entry 1
+                            lv->urgentHookForTest([](void* p) { static_cast<app::LiveHostComponent*>(p)->requestUrgentPanicForTest(); }, lv.get());   // entry 2 lands mid-tick
+                            lv->stepEngineTickForTest();                                            // drains 128 older commands; neither urgent entry is old enough yet
+                            ok = ok && lv->urgentUsedForTest() == 2;                                // the mid-tick request was kept
+                            for (int t = 0; t < 3; ++t) lv->stepEngineTickForTest();               // the 512 older commands are now drained; the urgent pair is next
+                            for (int i = 0; i < 130; ++i) ok = lv->pushVariationForTest(i % 4) && ok;
+                            ok = lv->postStartForTest() && ok;                                      // a Start after both urgent entries
+                            int changes = 0; bool prev = lv->enginePlaying();
+                            for (int t = 0; t < 12; ++t) { lv->stepEngineTickForTest(); const bool pl = lv->enginePlaying(); if (pl != prev) ++changes; prev = pl; }
+                            ok = ok && changes == 2 && lv->enginePlaying() && lv->urgentUsedForTest() == 0;   // stopped by the urgent pair, restarted by the later Start
                             lv->pauseEngineTickForTest(false);
                             find<juce::Button>(*lv, "Stop")->onClick();
                             waitFor([&] { return !lv->enginePlaying(); });
                             pump(100);
-                            TEST("M4B-R9 B: a request landing mid-tick is kept; it runs next tick before the later Start", ok);
+                            TEST("M4B-R9 B: a mid-tick urgent request on a full ring goes through urgentRing_, is kept, and runs before the later Start", ok);
                         }
                         {   // Round-10 P2-1: EVERY distinct urgent Stop boundary keeps its exact FIFO place (Stop#1 < Start < Stop#2)
                             using L = app::LiveHostComponent;
@@ -3104,6 +3107,43 @@ int main() {
                             lv->pauseEngineTickForTest(false);
                             pump(100);
                             TEST("M4B-R10 P2-1: two urgent Stops behind a refilled ring both run, in order around the Start (stop, start, stop)", ok);
+                        }
+                        {   // Round-11 P1: 64 alternating urgent Stop / PANIC behind a full ring must not exhaust the urgent ring; the LAST Stop still runs
+                            using L = app::LiveHostComponent;
+                            waitFor([&] { return !lv->enginePlaying() && L::phaseOf(lv->gateForTest()) < L::kPhaseHoldNeedsStop; });
+                            lv->pauseEngineTickForTest(true);
+                            bool ok = lv->postStartForTest();
+                            lv->stepEngineTickForTest();                                            // playing
+                            while (lv->pushVariationForTest(0)) {}                                  // ring completely full
+                            for (int i = 0; i < 64; ++i) (i % 2 == 0 ? lv->requestUrgentStopForTest() : lv->requestUrgentPanicForTest());
+                            lv->stepEngineTickForTest();                                            // drains 128 older commands only
+                            ok = lv->postStartForTest() && ok;                                      // a Start AFTER all of those urgent requests
+                            while (lv->pushVariationForTest(1)) {}                                  // refill
+                            lv->requestUrgentStopForTest();                                         // the final Stop: must never be dropped
+                            for (int t = 0; t < 14; ++t) lv->stepEngineTickForTest();
+                            ok = ok && !lv->enginePlaying();                                        // ends STOPPED (the Start ran, then the final Stop)
+                            lv->pauseEngineTickForTest(false);
+                            pump(100);
+                            TEST("M4B-R11 P1: 64 alternating Stop/PANIC requests do not saturate the urgent ring; the final Stop is never dropped", ok);
+                        }
+                        {   // Round-11 P1 (backpressure): at urgentUsed == 62 no normal command is accepted; the last two slots stay for Stop and PANIC
+                            using L = app::LiveHostComponent;
+                            waitFor([&] { return !lv->enginePlaying() && L::phaseOf(lv->gateForTest()) < L::kPhaseHoldNeedsStop; });
+                            lv->pauseEngineTickForTest(true);
+                            for (int i = 0; i < 62; ++i) lv->urgentRawForTest(i % 2 == 1);
+                            bool ok = lv->urgentUsedForTest() == 62 && !lv->postStartForTest() && !lv->pushVariationForTest(0);   // Start refused by backpressure
+                            lv->requestUrgentStopForTest(); lv->requestUrgentPanicForTest();       // newest raw entry is a PANIC: both coalesce or take the reserved slots
+                            for (int i = 0; i < 6; ++i) { lv->requestUrgentStopForTest(); lv->requestUrgentPanicForTest(); }
+                            ok = ok && lv->urgentUsedForTest() <= 64;                               // never overflows
+                            for (int t = 0; t < 3; ++t) lv->stepEngineTickForTest();                // drained: the urgent ring is empty again
+                            ok = ok && lv->urgentUsedForTest() == 0 && lv->postStartForTest();       // normal commands accepted again
+                            lv->stepEngineTickForTest();
+                            ok = ok && lv->enginePlaying();
+                            lv->pauseEngineTickForTest(false);
+                            find<juce::Button>(*lv, "Stop")->onClick();
+                            waitFor([&] { return !lv->enginePlaying(); });
+                            pump(100);
+                            TEST("M4B-R11 P1: post() backpressures at urgentRing_ >= 62 (Start refused), Stop/PANIC keep their slots, and Start works again once drained", ok);
                         }
                         {   // Round-2 P1-2a: device rate changes after the worker decoded at the old rate, before its result is published
                             lv->crossfade().clearReference();
