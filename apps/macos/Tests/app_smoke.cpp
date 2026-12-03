@@ -744,11 +744,11 @@ static void run() {
             std::set<int> held; bool sus = false; std::atomic<int> total{0};
             tap.setSink([&](const ai_arranger::midi::MidiInputMessage& m) { ++total; if (m.type == ai_arranger::midi::MidiInMsgType::NoteOn) held.insert(m.data1); else if (m.type == ai_arranger::midi::MidiInMsgType::NoteOff) held.erase(m.data1); else if (m.type == ai_arranger::midi::MidiInMsgType::ControlChange && m.data1 == 64) sus = m.data2 >= 64; });
             tap.enableTestInput();
-            tap.injectForTest(cc64(127)); tap.injectForTest(key(true, 60)); tap.drainToFacade();
+            tap.injectForTest(cc64(127)); tap.injectForTest(key(true, 50)); tap.drainToFacade();
             for (int i = 0; i < 300; ++i) tap.injectForTest(key(true, 100));           // fills the ring; the rest is dropped
-            tap.injectForTest(key(false, 60)); tap.injectForTest(cc64(0)); tap.injectForTest(key(true, 61));   // dropped: release, pedal up, a new key
+            tap.injectForTest(key(false, 50)); tap.injectForTest(cc64(0)); tap.injectForTest(key(true, 51));   // dropped: release, pedal up, a new key
             int guard = 0; while (guard++ < 20) tap.drainToFacade();
-            TEST("M4C R5 P1-2: after the overflow the model facade has no stuck pedal and Note Off 60 arrived; the dropped Note On 61 is reconciled in", !sus && held.count(60) == 0 && held.count(61) == 1);
+            TEST("M4C R5 P1-2: after the overflow the model facade has no stuck pedal and Note Off 50 arrived; the dropped Note On 51 is reconciled in", !sus && held.count(50) == 0 && held.count(51) == 1);
             tap.disableTestInput();
         }
         {
@@ -774,13 +774,13 @@ static void run() {
             tap.setSink([&](const ai_arranger::midi::MidiInputMessage& m) { if (m.type == ai_arranger::midi::MidiInMsgType::NoteOn) { held.insert(m.data1); order.push_back(m.data1); } else if (m.type == ai_arranger::midi::MidiInMsgType::NoteOff) { if (!sus) held.erase(m.data1); order.push_back(-m.data1); } else if (m.type == ai_arranger::midi::MidiInMsgType::ControlChange && m.data1 == 64) { sus = m.data2 >= 64; order.push_back(1000); } });   // like the engine: a Note Off under the pedal is deferred (the key stays held)
             tap.enableTestInput();
             struct Ctx { app::InputTap* t; decltype(key)* k; decltype(cc)* c; bool done = false; } c{&tap, &key, &cc};
-            tap.setReconcileHookForTest([](void* p) { auto* x = static_cast<Ctx*>(p); if (x->done) return; x->done = true; x->t->injectForTest((*x->k)(true, 60)); x->t->injectForTest((*x->k)(false, 60)); x->t->injectForTest((*x->c)(64, 127)); }, &c);
+            tap.setReconcileHookForTest([](void* p) { auto* x = static_cast<Ctx*>(p); if (x->done) return; x->done = true; x->t->injectForTest((*x->k)(true, 50)); x->t->injectForTest((*x->k)(false, 50)); x->t->injectForTest((*x->c)(64, 127)); }, &c);
             for (int i = 0; i < 300; ++i) tap.injectForTest(key(true, 100));
             for (int i = 0; i < 6; ++i) tap.drainToFacade();
             tap.setReconcileHookForTest(nullptr, nullptr);
-            long on = -1, off = -1, sp = -1; for (long i = 0; i < long(order.size()); ++i) { if (order[i] == 60 && on < 0) on = i; if (order[i] == -60 && off < 0) off = i; if (order[i] == 1000 && sp < 0) sp = i; }
-            TEST("M4C R6 P1-1: Note On 60, Note Off 60, Sustain ON queued after the overflow discard reach the facade in that order: key 60 not held, pedal down",
-                 on >= 0 && off > on && sp > off && held.count(60) == 0 && sus);
+            long on = -1, off = -1, sp = -1; for (long i = 0; i < long(order.size()); ++i) { if (order[i] == 50 && on < 0) on = i; if (order[i] == -50 && off < 0) off = i; if (order[i] == 1000 && sp < 0) sp = i; }
+            TEST("M4C R6 P1-1: Note On 50, Note Off 50, Sustain ON queued after the overflow discard reach the facade in that order: key 50 not held, pedal down",
+                 on >= 0 && off > on && sp > off && held.count(50) == 0 && sus);
             tap.disableTestInput();
         }
         for (const bool dropped : {false, true}) {   // P1-2: an external CC123 (PANIC) survives the overflow, whether it was queued or dropped
@@ -822,10 +822,10 @@ static void run() {
         const auto cc = [](int num, int v) { ai_arranger::midi::MidiInputMessage m; m.type = ai_arranger::midi::MidiInMsgType::ControlChange; m.data1 = uint8_t(num); m.data2 = uint8_t(v); return m; };
         // the engine's PerformerAdapter held / sustained / pedal logic (read from src/engine/integration/performer_adapter.cpp)
         struct Eng {
-            std::set<int> held, sustained; bool sus = false; std::vector<int> pedal;
+            std::set<int> held, sustained; bool sus = false; std::vector<int> pedal; int noteOns = 0;
             void feed(const ai_arranger::midi::MidiInputMessage& m) {
                 using T = ai_arranger::midi::MidiInMsgType;
-                if (m.type == T::NoteOn) { sustained.erase(m.data1); held.insert(m.data1); }
+                if (m.type == T::NoteOn) { ++noteOns; if (m.data1 >= 60) return; sustained.erase(m.data1); if (held.size() >= 16) return; held.insert(m.data1); }   // split 60, 16 keys (PerformerAdapter::noteOn)
                 else if (m.type == T::NoteOff) { if (sus) { if (held.count(m.data1)) sustained.insert(m.data1); } else held.erase(m.data1); }
                 else if (m.type == T::ControlChange && m.data1 == 64) { pedal.push_back(m.data2); const bool on = m.data2 >= 64; if (on != sus) { sus = on; if (!on) { for (int n : sustained) held.erase(n); sustained.clear(); } } }
             }
@@ -834,11 +834,11 @@ static void run() {
         {   // dropped pedal cycle: Note 60 sustained, then pedal up + pedal down are dropped
             midi::CoreMidiIn in; app::InputTap tap(in); Eng e;
             tap.setSink([&](const ai_arranger::midi::MidiInputMessage& m) { e.feed(m); }); tap.enableTestInput();
-            tap.injectForTest(cc(64, 127)); tap.injectForTest(key(true, 60)); tap.injectForTest(key(false, 60)); for (int i = 0; i < 4; ++i) tap.drainToFacade();
-            const bool before = e.sustained.count(60) == 1; e.pedal.clear();
+            tap.injectForTest(cc(64, 127)); tap.injectForTest(key(true, 50)); tap.injectForTest(key(false, 50)); for (int i = 0; i < 4; ++i) tap.drainToFacade();
+            const bool before = e.sustained.count(50) == 1; e.pedal.clear();
             fill([&](const auto& m) { tap.injectForTest(m); }); tap.injectForTest(cc(64, 0)); tap.injectForTest(cc(64, 127));
             for (int i = 0; i < 10; ++i) tap.drainToFacade();
-            TEST("M4C R7 dropped pedal cycle: the recovery sends pedal up then pedal down; the old sustained note 60 is gone, pedal down, nothing held",
+            TEST("M4C R7 dropped pedal cycle: the recovery sends pedal up then pedal down; the old sustained note 50 is gone, pedal down, nothing held",
                  before && e.pedal.size() >= 2 && e.pedal[0] == 0 && e.pedal.back() == 127 && e.sus && e.sustained.empty() && e.held.empty());
             tap.disableTestInput();
         }
@@ -846,12 +846,50 @@ static void run() {
             midi::CoreMidiIn in; app::InputTap tap(in); Eng e;
             tap.setSink([&](const ai_arranger::midi::MidiInputMessage& m) { e.feed(m); }); tap.enableTestInput();
             tap.injectForTest(cc(64, 127)); for (int i = 0; i < 2; ++i) tap.drainToFacade();
-            fill([&](const auto& m) { tap.injectForTest(m); }); tap.injectForTest(key(true, 64)); tap.injectForTest(key(false, 64));
+            fill([&](const auto& m) { tap.injectForTest(m); }); tap.injectForTest(key(true, 54)); tap.injectForTest(key(false, 54));
             for (int i = 0; i < 10; ++i) tap.drainToFacade();
-            const bool kept = e.sus && e.sustained == std::set<int>{64} && e.held == std::set<int>{64};
+            const bool kept = e.sus && e.sustained == std::set<int>{54} && e.held == std::set<int>{54};
             tap.injectForTest(cc(64, 0)); for (int i = 0; i < 4; ++i) tap.drainToFacade();
-            TEST("M4C R7 pressed and released under the pedal during overflow: note 64 is kept as sustained, and pedal up releases it", kept && e.held.empty() && e.sustained.empty());
+            TEST("M4C R7 pressed and released under the pedal during overflow: note 54 is kept as sustained, and pedal up releases it", kept && e.held.empty() && e.sustained.empty());
             tap.disableTestInput();
+        }
+        {   // round 8: keys the engine ignores (upper zone, beyond 16) never enter the tracked state
+            midi::CoreMidiIn in; app::InputTap tap(in); Eng e;
+            tap.setSink([&](const ai_arranger::midi::MidiInputMessage& m) { e.feed(m); }); tap.enableTestInput();
+            tap.injectForTest(cc(64, 127)); for (int n : {45, 48, 52}) tap.injectForTest(key(true, n)); for (int n : {45, 48, 52}) tap.injectForTest(key(false, n));
+            tap.injectForTest(key(true, 100)); tap.injectForTest(key(false, 100)); for (int i = 0; i < 4; ++i) tap.drainToFacade();
+            const std::set<int> chord{45, 48, 52}; const bool before = e.sustained == chord;
+            e.pedal.clear(); e.noteOns = 0;
+            fill([&](const auto& m) { tap.injectForTest(m); }); tap.injectForTest(key(true, 100));   // dropped
+            for (int i = 0; i < 10; ++i) tap.drainToFacade();
+            TEST("M4C R8 upper-zone key re-pressed during overflow: no pedal event, no synthetic Note On, the sustained lower chord is intact", before && e.pedal.empty() && e.noteOns == 0 && e.sustained == chord && e.sus);
+            tap.disableTestInput();
+        }
+        {   // the engine tracks 16 keys: a 17th lower key is refused, so re-pressing it during overflow changes nothing
+            midi::CoreMidiIn in; app::InputTap tap(in); Eng e;
+            tap.setSink([&](const ai_arranger::midi::MidiInputMessage& m) { e.feed(m); }); tap.enableTestInput();
+            tap.injectForTest(cc(64, 127));
+            for (int n = 30; n < 46; ++n) { tap.injectForTest(key(true, n)); tap.injectForTest(key(false, n)); }
+            tap.injectForTest(key(true, 50)); tap.injectForTest(key(false, 50)); for (int i = 0; i < 6; ++i) tap.drainToFacade();
+            const bool before = e.sustained.size() == 16 && !e.sustained.count(50);
+            e.pedal.clear(); e.noteOns = 0;
+            fill([&](const auto& m) { tap.injectForTest(m); }); tap.injectForTest(key(true, 50));   // dropped
+            for (int i = 0; i < 10; ++i) tap.drainToFacade();
+            TEST("M4C R8 17th lower key re-pressed during overflow: no pedal event, no synthetic Note On, the 16 sustained keys are intact", before && e.pedal.empty() && e.noteOns == 0 && e.sustained.size() == 16 && e.sus);
+            tap.disableTestInput();
+        }
+        {   // real engine: armed Sync Start must not be triggered by an ignored upper-zone key
+            auto host = std::make_unique<app::LiveHostComponent>(); pump(50);
+            host->pauseEngineTickForTest(true);
+            auto inj = [&](const ai_arranger::midi::MidiInputMessage& m) { host->injectMidiForTest(m); };
+            auto steps = [&](int n) { for (int i = 0; i < n; ++i) host->stepEngineTickForTest(); };
+            inj(cc(64, 127)); for (int n : {45, 48, 52}) inj(key(true, n)); for (int n : {45, 48, 52}) inj(key(false, n)); steps(3);
+            inj(key(true, 100)); inj(key(false, 100)); steps(3);
+            find<juce::Button>(*host, "Sync Start")->onClick(); steps(3);
+            const bool armedStopped = !host->enginePlaying();
+            fill(inj); inj(key(true, 100)); steps(20);
+            TEST("M4C R8 real engine: upper key re-pressed during overflow with Sync Start armed and a sustained lower chord: the transport stays stopped", armedStopped && !host->enginePlaying());
+            host->pauseEngineTickForTest(false);
         }
         for (const int variant : {0, 1}) {   // the same two cases in the real engine, observed through the detected chord
             auto host = std::make_unique<app::LiveHostComponent>(); pump(50);

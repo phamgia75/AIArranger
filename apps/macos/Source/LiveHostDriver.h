@@ -127,11 +127,19 @@ private:
     // What the engine's PerformerAdapter keeps: keys physically held, keys kept alive by the pedal ("sustained"), the pedal. Read-only check of
     // the engine: Note On forgets a sustained key and holds it; Note Off under the pedal remembers a HELD key as sustained; pedal up releases
     // every sustained key; CC123 (PANIC) touches none of it. Producer and consumer fold the same messages through the same function.
+    static constexpr uint8_t kSplitPoint = 60;
+    static constexpr int kMaxKeys = 16;
     struct InputState {
         uint64_t seq = 0, held[2] = {0, 0}, sust[2] = {0, 0}, cc123Seq = 0; bool sustain = false;
         void apply(const midi::MidiInputMessage& m) noexcept {
             const uint8_t n = m.data1 & 0x7F; uint64_t& h = held[(n >> 6) & 1]; uint64_t& u = sust[(n >> 6) & 1]; const uint64_t b = 1ULL << (n & 63);
-            if (m.type == midi::MidiInMsgType::NoteOn) { h |= b; u &= ~b; }
+            if (m.type == midi::MidiInMsgType::NoteOn) {
+                // PerformerAdapter::noteOn: only the lower zone (note < split, default 60; nothing in the app changes it) feeds the chord, and
+                // at most 16 keys (held or sustained) are tracked: a new key beyond that is refused. Anything else must not touch this state.
+                if (n >= kSplitPoint) return;
+                if (!((h | u) & b) && __builtin_popcountll(held[0] | sust[0]) + __builtin_popcountll(held[1] | sust[1]) >= kMaxKeys) return;
+                h |= b; u &= ~b;
+            }
             else if (m.type == midi::MidiInMsgType::NoteOff) { if (h & b) { h &= ~b; if (sustain) u |= b; } }
             else if (m.type == midi::MidiInMsgType::ControlChange && m.data1 == midi::kCcSustain) { sustain = m.data2 >= 64; if (!sustain) sust[0] = sust[1] = 0; }
         }
