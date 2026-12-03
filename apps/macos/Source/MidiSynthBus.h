@@ -22,7 +22,7 @@
 
 namespace ai_arranger::app {
 
-struct SynthMidi { uint8_t status = 0, d1 = 0, d2 = 0; uint64_t gen = 0; };
+struct SynthMidi { uint8_t status = 0, d1 = 0, d2 = 0; uint64_t gen = 0, seq = 0; };   // seq: producer-wide, +1 on EVERY event (dropped ones too)
 inline constexpr uint8_t kSynthSilenceMarker = 0xFF;   // in-band "all sound off now" (Stop / transport reset), ordered with the notes around it
 
 // Per-channel program / bank / controller state. A bank select is PENDING until the next Program Change latches it, so the committed
@@ -35,6 +35,7 @@ struct ShadowChannel {
 };
 struct ShadowState {
     std::array<ShadowChannel, 16> ch{};
+    uint64_t seq = 0, gen = 0;      // the producer's last event covered by this snapshot, and the toggle generation it read
     bool apply(const SynthMidi& e) noexcept {     // true = the state changed (notes and the silence marker never do)
         if (e.status == kSynthSilenceMarker) return false;
         ShadowChannel& c = ch[e.status & 0x0F];
@@ -84,20 +85,28 @@ public:
     }
     void bumpGen() noexcept { toggle_.fetch_add(2, std::memory_order_acq_rel); }   // new generation, same wanted bit (device restart)
     // ── producer ──
-    // push(): track the state on EVERY event (even when the ring is full or no device runs), publish a coherent snapshot when it
-    // changed, then enqueue with the generation read NOW. pushWithGen() is the raw enqueue (tests, stale-producer simulation).
+    // push() order (single producer): read the generation, take seq = ++prodSeq_, fold the event into the producer state (stamped with
+    // seq + gen), enqueue (a full ring latches overflow_), and ONLY THEN publish the snapshot. So every non-dropped entry with
+    // seq <= snapshot.seq is already visible in the ring, and carries gen <= snapshot.gen, when the consumer sees that snapshot.
+    // pushWithGen() is the raw enqueue (tests, stale-producer simulation): it takes a seq but does not touch the tracked state.
     bool push(SynthMidi e) noexcept {
-        if (prod_.apply(e)) publish();
-        return pushWithGen(e, genOf(toggle_.load(std::memory_order_acquire)));
+        const uint64_t gen = genOf(toggle_.load(std::memory_order_acquire)), seq = ++prodSeq_;
+        prod_.apply(e); prod_.seq = seq; prod_.gen = gen;
+        const bool ok = enqueue(e, gen, seq);
+        publish();
+        return ok;
     }
-    bool pushWithGen(SynthMidi e, uint64_t gen) noexcept {
-        e.gen = gen;
+    bool pushWithGen(SynthMidi e, uint64_t gen) noexcept { return enqueue(e, gen, ++prodSeq_); }
+private:
+    bool enqueue(SynthMidi e, uint64_t gen, uint64_t seq) noexcept {
+        e.gen = gen; e.seq = seq;
         const uint32_t t = tail_.load(std::memory_order_relaxed);
         if (t - head_.load(std::memory_order_acquire) >= kCapacity) { overflow_.store(true, std::memory_order_release); return false; }
         buf_[t % kCapacity] = e;
         tail_.store(t + 1, std::memory_order_release);
         return true;
     }
+public:
     // ── consumer ──
     bool peek(SynthMidi& e) const noexcept {
         const uint32_t h = head_.load(std::memory_order_relaxed);
@@ -131,6 +140,7 @@ private:
     ShadowState prod_{};                          // producer only
     std::array<ShadowState, 3> slots_{};          // triple buffer: write_ (producer), mid_ (hand-over), read_ (consumer)
     std::atomic<uint8_t> mid_{1};
+    uint64_t prodSeq_ = 0;                        // producer only
     uint8_t write_ = 0, read_ = 2;
 };
 
@@ -184,8 +194,7 @@ public:
         gain_ = target_ = 1.f;
         applied_ = false;                        // the first block restores the voices from the shadow
         ring_.bumpGen();                         // every event queued during the downtime is an older generation: it can never sound
-        ring_.takeOverflow();
-        shadow_ = ring_.latestState();           // the producer tracked EVERY event while no device ran or the ring overflowed
+        needsSync_.store(true, std::memory_order_release);   // the first beginBlock() restores from the producer's snapshot, sequence-bound
         ready_.store(true, std::memory_order_release);
         return true;
     }
@@ -216,26 +225,34 @@ public:
     //   - a state change (generation != applied) folds older entries into the shadow ONLY, silences all voices, and when ON restores
     //     the shadow first;
     //   - an event with g < applied (a producer delayed across a toggle) updates the shadow but never starts a note;
-    //   - overflow / silence request: drop up to the budget, re-read the producer's snapshot, silence, replay.
+    //   - sync (first block after prepare(), overflow, silence request) is SEQUENCE-BOUND, acquire order: producer snapshot S first,
+    //     then the toggle, then the ring tail. Every entry with seq <= S.seq is then visible and gen <= S.gen <= toggle gen, so those
+    //     entries are discarded (never folded back over S, never played after S's later state) and the shadow becomes S; entries with
+    //     seq > S.seq continue through the normal drain below, still stopping at the first gen > snapshot gen.
     void beginBlock() noexcept {
         if (!ready_.load(std::memory_order_acquire)) return;
-        const bool lost = ring_.takeOverflow(), req = silenceReq_.exchange(false, std::memory_order_acq_rel);
-        const uint64_t cur = ring_.toggleState(), curGen = MidiEventRing::genOf(cur);
+        const bool opened = needsSync_.exchange(false, std::memory_order_acq_rel);
+        const bool lost = bool(int(ring_.takeOverflow()) | int(silenceReq_.exchange(false, std::memory_order_acq_rel)));   // both flags are always consumed
+        const bool sync = opened || lost;
+        const ShadowState* snap = sync ? &ring_.latestState() : nullptr;   // 1: producer snapshot
+        const uint64_t cur = ring_.toggleState(), curGen = MidiEventRing::genOf(cur);   // 2: toggle
         const bool curWanted = MidiEventRing::wantedOf(cur);
         if (auto h = hook_.load(std::memory_order_acquire)) h(hookCtx_.load(std::memory_order_relaxed));
-        uint32_t budget = ring_.tailSnapshot() - ring_.headSnapshot();
+        uint32_t budget = ring_.tailSnapshot() - ring_.headSnapshot();      // 3: tail
         SynthMidi e;
-        if (!applied_ || curGen != appliedGen_) {
+        const bool genChange = !applied_ || curGen != appliedGen_;
+        if (snap) {
+            // After overflow / a silence request everything the snapshot covers is dropped. After a plain device (re)open only the downtime
+            // generations are: what was sent since prepare() bumped the generation is live and still plays, in order.
+            while (budget && ring_.peek(e) && e.seq <= snap->seq && e.gen <= curGen && (lost || e.gen < curGen)) { ring_.pop(e); --budget; }
+            shadow_ = *snap;
+        } else if (genChange) {
             while (budget && ring_.peek(e) && e.gen < curGen) { ring_.pop(e); --budget; shadow_.apply(e); }
+        }
+        if (genChange || snap) {
             if (applied_) allSoundOff();
             appliedGen_ = curGen; appliedWanted_ = curWanted; applied_ = true;
             if (curWanted) replayShadow();
-        }
-        if (lost || req) {
-            while (budget && ring_.pop(e)) --budget;
-            shadow_ = ring_.latestState();       // covers what the ring dropped (and what is still queued: replaying it twice is harmless)
-            if (appliedWanted_) { allSoundOff(); replayShadow(); }
-            return;
         }
         while (budget && ring_.peek(e)) {
             if (e.gen > curGen) break;           // not this snapshot's business
@@ -289,7 +306,7 @@ private:
     }
     MidiEventRing& ring_;
     std::unique_ptr<IMidiAudioSynth> synth_;
-    std::atomic<bool> ready_{false}, silenceReq_{false};
+    std::atomic<bool> ready_{false}, silenceReq_{false}, needsSync_{false};
     std::atomic<void (*)(void*)> hook_{nullptr};
     std::atomic<void*> hookCtx_{nullptr};
     std::array<float, kChunk> l_{}, r_{};

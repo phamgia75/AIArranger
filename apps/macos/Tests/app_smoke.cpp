@@ -611,6 +611,88 @@ static void run() {
             host->pauseEngineTickForTest(true); host->engineOutputHookForTest(nullptr, nullptr); host->pauseEngineTickForTest(false);
         }
     }
+    {   // round 4, P1-1: sequence-bound recovery still stops at a newer generation (overflow and requestSilence alike)
+        struct Ctx { MidiSynthBus* bus; TapMidiOutputProvider* tap; bool done = false; };
+        const auto hook = [](void* p) { auto* c = static_cast<Ctx*>(p); if (c->done) return; c->done = true; c->bus->setWanted(true); c->tap->send(ev(uasf::MidiEventType::NoteOn, 0, 61, 100)); };
+        for (const bool overflow : {true, false}) {
+            auto st = std::make_shared<FakeState>(); auto* fk = new FakeSynth(st);
+            StubOut stub; TapMidiOutputProvider tap(stub); MidiSynthBus bus(tap.ring());
+            bus.setSynth(std::unique_ptr<IMidiAudioSynth>(fk)); bus.prepare(48000.0); bus.beginBlock();
+            bus.setWanted(false);
+            if (overflow) { for (int i = 0; i < 1100; ++i) tap.send(ev(MidiEventType::ControlChange, 0, 20, i & 0x7F)); SynthMidi d; for (int i = 0; i < 100; ++i) tap.ring().pop(d); } else { tap.send(ev(MidiEventType::ControlChange, 0, 20, 1)); bus.requestSilence(); }
+            Ctx c{&bus, &tap}; bus.setSnapshotHookForTest(hook, &c);
+            bus.beginBlock();                                     // the OFF snapshot; ON + a new Note On land before the tail snapshot
+            const bool notYet = fk->notes[61] == 0;
+            bus.setSnapshotHookForTest(nullptr, nullptr);
+            bus.beginBlock(); bus.renderChunk(32);
+            const juce::String t = juce::String("M4C R4 P1-1 (") + (overflow ? "overflow" : "requestSilence") + "): the ON-era Note On is not discarded by recovery under the OFF snapshot and plays on the next block";
+            TEST(t.toRawUTF8(), notYet && fk->notes[61] == 1 && near(bus.left()[31], 0.4f));
+        }
+    }
+    {   // round 4, P1-2: events produced after the recovery snapshot are applied in producer order, never under a later state
+        struct Ctx { TapMidiOutputProvider* tap; bool done = false; };
+        const auto hook = [](void* p) { auto* c = static_cast<Ctx*>(p); if (c->done) return; c->done = true;
+            c->tap->send(ev(uasf::MidiEventType::NoteOn, 0, 60, 100)); c->tap->send(ev(uasf::MidiEventType::NoteOff, 0, 60, 0)); c->tap->send(ev(uasf::MidiEventType::ControlChange, 0, 64, 127)); };
+        auto st = std::make_shared<FakeState>(); auto* fk = new FakeSynth(st);
+        StubOut stub; TapMidiOutputProvider tap(stub); MidiSynthBus bus(tap.ring());
+        bus.setSynth(std::unique_ptr<IMidiAudioSynth>(fk)); bus.prepare(48000.0); bus.beginBlock();
+        for (int i = 0; i < 1100; ++i) tap.send(ev(MidiEventType::ControlChange, 0, 20, i & 0x7F));   // overflow pending
+        { SynthMidi d; for (int i = 0; i < 100; ++i) tap.ring().pop(d); }                            // room for the hook's events (the consumer had drained some)
+        Ctx c{&tap}; bus.setSnapshotHookForTest(hook, &c);
+        bus.beginBlock(); bus.setSnapshotHookForTest(nullptr, nullptr);
+        const long on = fk->indexOf(0x90, 60), off = fk->indexOf(0x80, 60), sus = fk->indexOf(0xB0, 64, 127);
+        TEST("M4C R4 P1-2: Note On, Note Off and Sustain pushed after the snapshot arrive in that order (no future Sustain before them), held == 0", on >= 0 && off > on && sus > off && !fk->held());
+        std::atomic<bool> stop{false};
+        std::thread prod([&] { while (!stop.load()) { tap.send(ev(MidiEventType::NoteOn, 1, 60, 90)); tap.send(ev(MidiEventType::NoteOff, 1, 60, 0)); tap.send(ev(MidiEventType::ControlChange, 1, 64, 127)); tap.send(ev(MidiEventType::ControlChange, 1, 64, 0)); } });
+        for (int i = 0; i < 3000; ++i) { if (i % 3 == 0) bus.requestSilence(); bus.beginBlock(); }
+        stop.store(true); prod.join();
+        bus.requestSilence(); bus.beginBlock(); bus.beginBlock();
+        TEST("M4C R4 P1-2: a concurrent Note On / Off / Sustain producer vs recovery leaves no held note", !fk->held());
+    }
+    {   // round 4, P2-1: prepare() no longer folds older queued events (Program 10) back over the newer snapshot (Program 42)
+        auto st = std::make_shared<FakeState>(); auto* fk = new FakeSynth(st);
+        StubOut stub; TapMidiOutputProvider tap(stub); MidiSynthBus bus(tap.ring());
+        bus.setSynth(std::unique_ptr<IMidiAudioSynth>(fk));
+        tap.send(ev(MidiEventType::ProgramChange, 0, 10, 0));
+        for (int i = 0; i < 1100; ++i) tap.send(ev(MidiEventType::ControlChange, 0, 20, i & 0x7F));   // fills the ring behind Program 10
+        tap.send(ev(MidiEventType::ProgramChange, 0, 42, 0));                                           // dropped by the full ring, still tracked
+        bus.prepare(48000.0); bus.beginBlock();
+        long lastPc = -1; for (long i = 0; i < long(fk->log.size()); ++i) if (fk->log[i][0] == 0xC0) lastPc = fk->log[i][1];
+        TEST("M4C R4 P2-1: after prepare() the first block lands on Program 42, never overwritten by the queued Program 10", fk->prog[0] == 42 && lastPc == 42);
+    }
+    {   // round 4, P1-3 / P2-2: Stop + restart in ONE tick (real engine, real scheduler, real input chord)
+        for (const bool syncStart : {true, false}) {
+            auto st = std::make_shared<FakeState>(); auto* fk = new FakeSynth(st);
+            auto host = std::make_unique<app::LiveHostComponent>(); pump(50);
+            host->synthBusForTest().setSynth(std::unique_ptr<IMidiAudioSynth>(fk));
+            host->synthBusForTest().prepare(48000.0); host->setAudioBusActiveForTest(48000.0, true);
+            auto waitFor = [&](auto pred) { for (int i = 0; i < 500 && !pred(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2)); return pred(); };
+            find<juce::Button>(*host, "Start")->onClick(); waitFor([&] { return host->enginePlaying(); });
+            host->pauseEngineTickForTest(true);
+            std::vector<float> L(480), R(480);
+            if (syncStart) {
+                // a swing-delayed note of the old run, still in the engine scheduler when Stop executes
+                uasf::MidiEvent old = ev(MidiEventType::NoteOn, 15, 3, 100); old.tick = uint64_t(host->enginePositionForTest() + 30);
+                const bool queued = host->scheduleEngineEventForTest(old);
+                find<juce::Button>(*host, "Stop")->onClick();
+                find<juce::Button>(*host, "Sync Start")->onClick();
+                ai_arranger::midi::MidiInputMessage n; n.type = ai_arranger::midi::MidiInMsgType::NoteOn; n.data1 = 48; n.data2 = 100; host->injectMidiForTest(n); n.data1 = 52; host->injectMidiForTest(n); n.data1 = 55; host->injectMidiForTest(n);
+                host->stepEngineTickForTest();
+                for (int i = 0; i < 700; ++i) { host->stepEngineTickForTest(); if (i % 10 == 0) host->renderBusForTest(L.data(), R.data(), 480); }
+                const bool restarted = host->enginePlaying();
+                host->renderBusForTest(L.data(), R.data(), 480);
+                TEST("M4C R4 P1-3: Stop + Sync Start + chord: SyncStart still triggers on the chord and the old run's scheduled note never sounds after the restart",
+                     queued && restarted && fk->count(0x9F, 3) == 0 && fk->count(0x90) + fk->count(0x91) + fk->count(0x92) + fk->count(0x99) > 0);
+            } else {
+                find<juce::Button>(*host, "Stop")->onClick();
+                find<juce::Button>(*host, "Start")->onClick();
+                for (uint8_t k : {45, 48, 52}) { ai_arranger::midi::MidiInputMessage n; n.type = ai_arranger::midi::MidiInMsgType::NoteOn; n.data1 = k; n.data2 = 100; host->injectMidiForTest(n); }
+                host->stepEngineTickForTest();
+                TEST("M4C R4 P2-2: Stop + Start + A-minor chord (A2 C3 E3) in one tick: the chord survives the Start reset (root A2 (45), not the default C (60))", host->enginePlaying() && host->engineChordRootForTest() == 45);
+            }
+            host->pauseEngineTickForTest(false);
+        }
+    }
     {   // round 1, P1-1: the default-ON synth opens the audio output without a reference; headless/auto-attach-off stays detached
         app::LiveHostComponent::skipDeviceOpenForTest(true);
         app::LiveHostComponent::setDefaultAutoAttachForTest(true);

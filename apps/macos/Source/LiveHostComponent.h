@@ -86,6 +86,9 @@ public:
     juce::ToggleButton& synthToggle() { return synthBtn_; }
     // Test seams (smoke): engine transport state, a synthetic keyboard chord, and the device stop / start notifications.
     bool enginePlaying() { return driver_.facade().snapshot().playing; }
+    int enginePositionForTest() { return int(driver_.facade().snapshot().positionTicks); }
+    int engineChordRootForTest() { return driver_.facade().snapshot().chordRoot; }
+    bool scheduleEngineEventForTest(const uasf::MidiEvent& e) { return driver_.facade().session().scheduler().scheduleEvent(e); }   // tick thread paused only
     void injectMidiForTest(const midi::MidiInputMessage& m) { driver_.inputTap().enableTestInput(); driver_.inputTap().injectForTest(m); }
     bool isReferenceAudioGatedPlaying() const { const uint64_t g = refGateState_.load(std::memory_order_acquire); return (g & 3ULL) == kPhasePlaying; }
     void pauseEngineTickForTest(bool p) { driver_.pauseTickForTest(p); }
