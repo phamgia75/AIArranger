@@ -463,9 +463,9 @@ static void run() {
             if (!urgent) { find<juce::Button>(*host, "Start")->onClick(); waitFor([&] { return host->enginePlaying(); }); }
             host->pauseEngineTickForTest(true);
             Ctx ctx{host.get(), {false}};
-            host->engineOutputHookForTest([](void* p, bool stopTick) {
+            host->engineOutputHookForTest([](void* p, int phase) {
                 auto* c = static_cast<Ctx*>(p);
-                if (stopTick && !c->fired.load()) { c->host->synthTapForTest().mirror(ev(MidiEventType::NoteOn, 0, 72, 120)); c->host->synthTapForTest().mirror(ev(MidiEventType::NoteOn, 0, 76, 120)); c->fired.store(true); } }, &ctx);
+                if (phase == 1 && !c->fired.load()) { c->host->synthTapForTest().mirror(ev(MidiEventType::NoteOn, 0, 72, 120)); c->host->synthTapForTest().mirror(ev(MidiEventType::NoteOn, 0, 76, 120)); c->fired.store(true); } }, &ctx);
             int queued = 0;
             if (urgent) { while (host->pushVariationForTest(0) && queued < 2000) ++queued; host->requestUrgentStopForTest(); }
             else find<juce::Button>(*host, "Stop")->onClick();
@@ -476,6 +476,138 @@ static void run() {
             for (int i = 0; i < 4; ++i) rmsNow();
             double worst = 0; for (int i = 0; i < 120; ++i) worst = std::max(worst, rmsNow());   // not just one silent block: every later block too
             { const juce::String t = name + ": the Stop-tick Note On is followed by the marker, so nothing lingers (120 blocks exactly silent)"; TEST(t.toRawUTF8(), fired && worst == 0.0 && (!fk || !fk->held())); }
+            host->pauseEngineTickForTest(true); host->engineOutputHookForTest(nullptr, nullptr); host->pauseEngineTickForTest(false);
+        }
+    }
+    {   // round 3, P1-1: a newer-generation entry is never consumed under an older toggle snapshot
+        struct Ctx { MidiSynthBus* bus; TapMidiOutputProvider* tap; bool toggleTo; int note; bool done = false; };
+        const auto hook = [](void* p) { auto* c = static_cast<Ctx*>(p); if (c->done) return; c->done = true; c->bus->setWanted(c->toggleTo); c->tap->send(ev(uasf::MidiEventType::NoteOn, 0, c->note, 100)); };
+        {   // ON -> OFF during the drain, an OFF-era Note On arrives
+            auto st = std::make_shared<FakeState>(); auto* fk = new FakeSynth(st);
+            StubOut stub; TapMidiOutputProvider tap(stub); MidiSynthBus bus(tap.ring());
+            bus.setSynth(std::unique_ptr<IMidiAudioSynth>(fk)); bus.prepare(48000.0); bus.beginBlock();
+            tap.send(ev(MidiEventType::NoteOn, 0, 60, 100));
+            Ctx c{&bus, &tap, false, 61}; bus.setSnapshotHookForTest(hook, &c);
+            bus.beginBlock();
+            const bool oldKept = fk->notes[60] == 1, offEraBlocked = fk->notes[61] == 0;
+            bus.setSnapshotHookForTest(nullptr, nullptr);
+            bus.beginBlock(); bus.renderChunk(32);
+            TEST("M4C R3 P1-1: toggling ON->OFF during the drain: the OFF-era Note On is not forwarded under the ON snapshot, and nothing sounds after the next block",
+                 oldKept && offEraBlocked && !fk->held() && bus.left()[31] == 0.f);
+        }
+        {   // OFF -> ON during the drain, a post-ON Note On arrives
+            auto st = std::make_shared<FakeState>(); auto* fk = new FakeSynth(st);
+            StubOut stub; TapMidiOutputProvider tap(stub); MidiSynthBus bus(tap.ring());
+            bus.setSynth(std::unique_ptr<IMidiAudioSynth>(fk)); bus.prepare(48000.0); bus.setWanted(false); bus.beginBlock();
+            Ctx c{&bus, &tap, true, 62}; bus.setSnapshotHookForTest(hook, &c);
+            bus.beginBlock();
+            const bool notDiscardedYet = fk->notes[62] == 0;       // still queued, not eaten by the OFF snapshot
+            bus.setSnapshotHookForTest(nullptr, nullptr);
+            bus.beginBlock(); bus.renderChunk(32);
+            TEST("M4C R3 P1-1: toggling OFF->ON during the drain: the post-ON Note On survives the OFF snapshot and plays on the next block",
+                 notDiscardedYet && fk->notes[62] == 1 && near(bus.left()[31], 0.4f));
+        }
+    }
+    {   // round 3, P1-3: a producer that keeps refilling the ring cannot stretch beginBlock() past the entries queued when it started
+        auto st = std::make_shared<FakeState>(); auto* fk = new FakeSynth(st);
+        StubOut stub; TapMidiOutputProvider tap(stub); MidiSynthBus bus(tap.ring());
+        bus.setSynth(std::unique_ptr<IMidiAudioSynth>(fk)); bus.prepare(48000.0); bus.beginBlock();
+        std::atomic<bool> stop{false};
+        std::thread prod([&] { uint8_t v = 0; while (!stop.load()) { tap.send(ev(MidiEventType::ControlChange, 0, 7, v++ & 0x7F)); tap.send(ev(MidiEventType::NoteOn, 1, 60, 100)); tap.send(ev(MidiEventType::NoteOff, 1, 60, 0)); } });
+        uint32_t worst = 0; bool bounded = true;
+        for (int i = 0; i < 3000; ++i) {
+            if (i % 3 == 0) bus.requestSilence();                              // recovery path
+            const uint32_t h0 = tap.ring().headSnapshot();
+            bus.beginBlock();
+            const uint32_t used = tap.ring().headSnapshot() - h0;
+            worst = std::max(worst, used);
+            bounded = bounded && used <= MidiEventRing::kCapacity;
+            if (i % 50 == 0) std::this_thread::yield();
+        }
+        stop.store(true); prod.join();
+        std::printf("  info: worst entries consumed in one block = %u (capacity %u)\n", worst, MidiEventRing::kCapacity);
+        TEST("M4C R3 P1-3: with a producer refilling the ring non-stop, every block (overflow / silence recovery included) consumes <= ring capacity", bounded && worst > 0);
+    }
+    {   // round 3, P2-1: nothing the ring lost, or that was sent while no device ran, is lost for good
+        auto st = std::make_shared<FakeState>(); auto* fk = new FakeSynth(st);
+        StubOut stub; TapMidiOutputProvider tap(stub); MidiSynthBus bus(tap.ring());
+        bus.setSynth(std::unique_ptr<IMidiAudioSynth>(fk));                      // device closed: not prepared, nobody consumes
+        for (int i = 0; i < 1200; ++i) { tap.send(ev(MidiEventType::NoteOn, 0, 60, 100)); tap.send(ev(MidiEventType::NoteOff, 0, 60, 0)); }
+        tap.send(ev(MidiEventType::ControlChange, 0, 0, 1)); tap.send(ev(MidiEventType::ControlChange, 0, 32, 3)); tap.send(ev(MidiEventType::ProgramChange, 0, 42, 0));
+        tap.send(ev(MidiEventType::ControlChange, 0, 7, 99)); tap.send(ev(MidiEventType::PitchBend, 0, 0x11, 0x42));
+        TEST("M4C R3 P2-1: the ring really overflowed while no device ran", tap.ring().tailSnapshot() - tap.ring().headSnapshot() == MidiEventRing::kCapacity);   // full: the rest was dropped
+        bus.prepare(48000.0); bus.beginBlock();
+        TEST("M4C R3 P2-1: opening the device replays Bank 1/3, Program 42, CC7 and the bend sent during the downtime (overflowed events included)",
+             fk->prog[0] == 42 && fk->cc[0][0] == 1 && fk->cc[0][32] == 3 && fk->cc[0][7] == 99 && fk->bend[0] == (0x11 | (0x42 << 7)) && !fk->held());
+        // overflow while the device runs
+        for (int i = 0; i < 1200; ++i) { tap.send(ev(MidiEventType::NoteOn, 2, 60, 100)); tap.send(ev(MidiEventType::NoteOff, 2, 60, 0)); }
+        tap.send(ev(MidiEventType::ProgramChange, 2, 17, 0)); tap.send(ev(MidiEventType::ControlChange, 2, 11, 66));
+        bus.beginBlock();
+        TEST("M4C R3 P2-1: overflow recovery restores the dropped Program Change 17 / CC11 and leaves no stuck note", fk->prog[2] == 17 && fk->cc[2][11] == 66 && !fk->held());
+        // concurrent producer vs recovery (TSan target): the final state must win
+        std::atomic<bool> stop{false}; std::atomic<int> last{0};
+        std::thread prod([&] { int v = 0; while (!stop.load()) { const int p = v++ & 0x7F; tap.send(ev(MidiEventType::ProgramChange, 4, p, 0)); last.store(p); tap.send(ev(MidiEventType::NoteOn, 5, 60, 90)); tap.send(ev(MidiEventType::NoteOff, 5, 60, 0)); } });
+        for (int i = 0; i < 2000; ++i) { if (i % 4 == 0) bus.requestSilence(); bus.beginBlock(); }
+        stop.store(true); prod.join();
+        bus.requestSilence(); bus.beginBlock();
+        TEST("M4C R3 P2-1: after a concurrent burst, a recovery lands exactly on the producer's last Program Change", fk->prog[4] == last.load() && !fk->held());
+    }
+    {   // round 3, P2-2: a Program Change before any Bank Select commits the GM default bank 0
+        auto st = std::make_shared<FakeState>(); auto* fk = new FakeSynth(st);
+        StubOut stub; TapMidiOutputProvider tap(stub); MidiSynthBus bus(tap.ring());
+        bus.setSynth(std::unique_ptr<IMidiAudioSynth>(fk)); bus.prepare(48000.0); bus.beginBlock();
+        tap.send(ev(MidiEventType::ProgramChange, 0, 10, 0)); bus.beginBlock();
+        tap.send(ev(MidiEventType::ControlChange, 0, 0, 1)); bus.beginBlock();            // pending Bank 1 while ON
+        fk->log.clear();
+        bus.setWanted(false); bus.beginBlock(); bus.setWanted(true); bus.beginBlock();
+        const long b0 = fk->indexOf(0xB0, 0, 0), l0 = fk->indexOf(0xB0, 32, 0), pc = fk->indexOf(0xC0, 10), b1 = fk->indexOf(0xB0, 0, 1);
+        TEST("M4C R3 P2-2: replay is CC0=0, CC32=0, Program 10 first, then the pending CC0=1 without a Program Change",
+             b0 >= 0 && l0 >= 0 && pc > b0 && pc > l0 && b1 > pc && fk->count(0xC0) == 1);
+        tap.send(ev(MidiEventType::ProgramChange, 0, 11, 0)); bus.beginBlock();
+        TEST("M4C R3 P2-2: the next Program Change then commits the pending Bank 1", fk->cc[0][0] == 1 && fk->prog[0] == 11);
+    }
+    {   // round 3, P1-2: where the marker goes relative to the Stop tick's output (real host, hook emits the "due" notes)
+        struct Ctx { app::LiveHostComponent* host; std::atomic<int> oldN{0}, newN{0}, stopN{0}; };
+        auto hook = [](void* p, int phase) {
+            auto* c = static_cast<Ctx*>(p);
+            auto& tp = c->host->synthTapForTest();
+            if (phase == 1 && c->stopN.fetch_add(1) == 0) tp.mirror(ev(MidiEventType::NoteOn, 0, 72, 120));             // due old note in the Stop tick
+            else if (phase == 2 && c->oldN.fetch_add(1) == 0) tp.mirror(ev(MidiEventType::NoteOn, 0, 72, 120));        // due old note in the Stop flush
+            else if (phase == 3 && c->newN.fetch_add(1) == 0) tp.mirror(ev(MidiEventType::NoteOn, 0, 76, 120));        // the restart's first note
+        };
+        for (const char* mode : {"Stop+Variation", "Stop+Start", "Stop+SyncStart chord"}) for (const bool realDls : {false, true}) {
+            auto st = std::make_shared<FakeState>(); FakeSynth* fk = nullptr;
+            auto host = std::make_unique<app::LiveHostComponent>();
+            pump(50);
+            if (!realDls) { fk = new FakeSynth(st); host->synthBusForTest().setSynth(std::unique_ptr<IMidiAudioSynth>(fk)); }
+            if (!host->synthBusForTest().prepare(48000.0)) { std::printf("  info: synth unavailable; skipped\n"); continue; }
+            host->setAudioBusActiveForTest(48000.0, true);
+            auto waitFor = [&](auto pred) { for (int i = 0; i < 500 && !pred(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2)); return pred(); };
+            find<juce::Button>(*host, "Start")->onClick(); waitFor([&] { return host->enginePlaying(); });
+            Ctx ctx{host.get()};
+            host->pauseEngineTickForTest(true);
+            host->engineOutputHookForTest(hook, &ctx);
+            std::vector<float> L(480), R(480);
+            auto rmsNow = [&] { host->renderBusForTest(L.data(), R.data(), 480); return std::max(rms(L.data(), 480), rms(R.data(), 480)); };
+            host->synthTapForTest().mirror(ev(MidiEventType::NoteOn, 0, 60, 110));   // an old voice sounding before the commands
+            for (int i = 0; i < 20; ++i) rmsNow();
+            const juce::String m(mode);
+            find<juce::Button>(*host, "Stop")->onClick();
+            if (m == "Stop+Variation") host->pushVariationForTest(1);
+            else if (m == "Stop+Start") find<juce::Button>(*host, "Start")->onClick();
+            else { find<juce::Button>(*host, "Sync Start")->onClick(); ai_arranger::midi::MidiInputMessage n; n.type = ai_arranger::midi::MidiInMsgType::NoteOn; n.data1 = 48; n.data2 = 100; host->injectMidiForTest(n); }
+            host->pauseEngineTickForTest(false);
+            const bool ran = waitFor([&] { return m == "Stop+Variation" ? ctx.stopN.load() > 0 : ctx.newN.load() > 0; });
+            for (int i = 0; i < 6; ++i) rmsNow();
+            double last = 0; for (int i = 0; i < 100; ++i) last = rmsNow();
+            const juce::String nm = juce::String("M4C R3 P1-2 (") + m + (realDls ? ", real DLS" : ", fake") + ")";
+            if (m == "Stop+Variation") {
+                const juce::String t = nm + ": the due Note On in the Stop tick is followed by the marker; 100 later blocks exactly silent";
+                TEST(t.toRawUTF8(), ran && last == 0.0 && (!fk || !fk->held()));
+            } else {
+                const juce::String t = nm + ": the old voices (incl. the due old note) are silenced, the restart's first note is NOT muted";
+                TEST(t.toRawUTF8(), ran && last > (realDls ? 1e-3 : 0.1) && (!fk || (fk->notes[60] == 0 && fk->notes[72] == 0 && fk->notes[76] == 1)));
+            }
             host->pauseEngineTickForTest(true); host->engineOutputHookForTest(nullptr, nullptr); host->pauseEngineTickForTest(false);
         }
     }

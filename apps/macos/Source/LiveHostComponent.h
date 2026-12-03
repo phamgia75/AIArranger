@@ -80,7 +80,7 @@ public:
     // attachAudioBus() only count the request (headless smoke never opens real CoreAudio).
     static void setDefaultAutoAttachForTest(bool a) { defaultAutoAttach().store(a); }
     static void skipDeviceOpenForTest(bool s) { skipDeviceOpen().store(s); }
-    void engineOutputHookForTest(void (*fn)(void*, bool), void* ctx) { driver_.setEngineOutputHookForTest(fn, ctx); }
+    void engineOutputHookForTest(void (*fn)(void*, int), void* ctx) { driver_.setEngineOutputHookForTest(fn, ctx); }
     int attachRequestsForTest() const { return attachRequests_; }
     juce::String balanceLabelText() const { return balanceLabel_.getText(); }
     juce::ToggleButton& synthToggle() { return synthBtn_; }

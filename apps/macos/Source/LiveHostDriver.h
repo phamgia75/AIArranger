@@ -263,9 +263,12 @@ public:
     bool isRunning() const noexcept { return running_; }
     // Called on the engine tick thread right after every tick (atomics only, no allocation or lock). Set before start().
     void setTickHook(void (*fn)(void*), void* ctx) noexcept { tickHook_ = fn; tickCtx_ = ctx; }
-    // Test seam: runs on the producer thread right after the engine step, before the silence marker; `stopTick` = a Stop/PANIC executed in it.
+    // Hook phases: 0 = ordinary tick, kHookStopTick = a Stop/PANIC executed in this tick (marker follows), kHookStopFlush = the engine step
+    // that ran only the commands up to a Stop before a restart (marker follows), kHookRestartTick = the final step of a restart tick.
+    static constexpr int kHookStopTick = 1, kHookStopFlush = 2, kHookRestartTick = 3;
+    // Test seam: runs on the producer thread right after an engine step, before the silence marker.
     // Lets a test emit what a scheduled Note On due in the Stop tick would send. Set only while the tick is paused.
-    void setEngineOutputHookForTest(void (*fn)(void*, bool), void* ctx) noexcept { outputHookCtx_.store(ctx, std::memory_order_relaxed); outputHook_.store(fn, std::memory_order_release); }
+    void setEngineOutputHookForTest(void (*fn)(void*, int), void* ctx) noexcept { outputHookCtx_.store(ctx, std::memory_order_relaxed); outputHook_.store(fn, std::memory_order_release); }
 
 private:
     static constexpr uint64_t kRing = 512, kUrgent = 64, kUrgentReserve = 2;
@@ -300,7 +303,7 @@ private:
         const uint64_t urgentTail = urgentTail_.load(std::memory_order_acquire);
         if (auto h = urgentHook_.exchange(nullptr, std::memory_order_acq_rel)) h(urgentHookCtx_.load(std::memory_order_relaxed));   // test seam: a request lands mid-tick
         const uint64_t tail2 = tail_.load(std::memory_order_acquire);
-        bool sawStop = false, sawStart = false, markerPending = false;
+        bool sawStop = false, sawStart = false, markerPending = false, restarted = false;
         for (int n = 0; n < kMaxDrain; ++n) {
             const bool haveP = head < tail2, haveU = uh < urgentTail;
             if (!haveP && !haveU) break;
@@ -308,9 +311,19 @@ private:
             const bool fromPending = pSeq < uSeq;
             if (fromPending && head >= tail1) break;             // seen only through tail2: its urgent predecessors may not be visible yet
             const Slot& s = fromPending ? ring_[head % kRing] : urgentRing_[uh % kUrgent];
-            // Stop / PANIC followed by another command in the SAME tick (a restart): that tick's output holds the restart's first notes, so the
-            // marker must go in front of it, not behind it. (A mid-loop engine step would consume a Sync-Start chord too early.)
-            if (markerPending && s.cmd.cmd != Cmd::Stop && s.cmd.cmd != Cmd::Panic) { tap_.pushSilence(); markerPending = false; }
+            // Stop / PANIC executed earlier in this tick, and now a command that RESTARTS the transport follows. The marker belongs between the
+            // Stop's output and the restart's notes. Start / Intro: run the engine step for the commands so far (0 samples, nothing is
+            // published) and put the marker behind its output, so a due old Note On is silenced and the new notes are not. Sync Start: its
+            // chord is consumed by the SAME engine step (a split would eat it before the arm), so the marker goes in front. Anything else
+            // (Fill, Variation, ...) does not restart: the marker stays pending and goes behind the tick.
+            if (markerPending) {
+                const Cmd cmd = s.cmd.cmd;
+                if (cmd == Cmd::Start || cmd == Cmd::Intro) {
+                    facade_.tick(0);
+                    if (auto h = outputHook_.load(std::memory_order_acquire)) h(outputHookCtx_.load(std::memory_order_relaxed), kHookStopFlush);
+                    tap_.pushSilence(); markerPending = false; restarted = true;
+                } else if (cmd == Cmd::SyncStart) { tap_.pushSilence(); markerPending = false; restarted = true; }
+            }
             if (!apply(s.cmd)) break;                            // facade full: leave it at the head for the next tick
             drainedSeq_ = s.seq;
             sawStop  = sawStop  || s.cmd.cmd == Cmd::Stop || s.cmd.cmd == Cmd::Panic;   // PANIC stops the transport too
@@ -325,7 +338,7 @@ private:
         // the tick that executed it (this thread is the tap's only producer): FIFO behind every note that tick emitted, e.g. a swing-delayed
         // Note On due in the Stop tick, and before anything a later tick sends.
         const auto snap = facade_.snapshot();
-        if (auto h = outputHook_.load(std::memory_order_acquire)) h(outputHookCtx_.load(std::memory_order_relaxed), markerPending);
+        if (auto h = outputHook_.load(std::memory_order_acquire)) h(outputHookCtx_.load(std::memory_order_relaxed), restarted ? kHookRestartTick : markerPending ? kHookStopTick : 0);
         if (markerPending && !snap.playing) tap_.pushSilence();   // playing again (a chord restarted it in this tick): its notes must not be muted
         // A restart is invisible in `playing` alone (Stop+Start or Stop+Sync-Start chord in one tick, position 0 before and after).
         if (snap.playing && (!prevPlaying_ || sawStop || sawStart || snap.positionTicks < prevPos_)) ++restartGen_;
@@ -373,7 +386,7 @@ private:
     std::atomic<void*> urgentHookCtx_{nullptr};
     std::atomic<bool> inTick_{false};
     std::atomic<bool> tickPaused_{false};   // test seam: lets a test queue several commands that then drain in ONE tick
-    std::atomic<void (*)(void*, bool)> outputHook_{nullptr};
+    std::atomic<void (*)(void*, int)> outputHook_{nullptr};
     std::atomic<void*> outputHookCtx_{nullptr};
     void (*tickHook_)(void*) = nullptr;
     void* tickCtx_ = nullptr;

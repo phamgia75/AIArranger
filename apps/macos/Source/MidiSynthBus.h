@@ -25,6 +25,38 @@ namespace ai_arranger::app {
 struct SynthMidi { uint8_t status = 0, d1 = 0, d2 = 0; uint64_t gen = 0; };
 inline constexpr uint8_t kSynthSilenceMarker = 0xFF;   // in-band "all sound off now" (Stop / transport reset), ordered with the notes around it
 
+// Per-channel program / bank / controller state. A bank select is PENDING until the next Program Change latches it, so the committed
+// bank/program and the pending bank are kept apart; GM's default bank is 0. 0xFF / 0xFFFF = never set. Plain POD, no allocation.
+struct ShadowChannel {
+    uint8_t cBankMsb = 0, cBankLsb = 0, cProgram = 0, pBankMsb = 0, pBankLsb = 0;
+    uint8_t volume = 0xFF, pan = 0xFF, expression = 0xFF, sustain = 0xFF;
+    uint16_t bend = 0xFFFF;
+    bool hasProgram = false, bankSeen = false;
+};
+struct ShadowState {
+    std::array<ShadowChannel, 16> ch{};
+    bool apply(const SynthMidi& e) noexcept {     // true = the state changed (notes and the silence marker never do)
+        if (e.status == kSynthSilenceMarker) return false;
+        ShadowChannel& c = ch[e.status & 0x0F];
+        switch (e.status & 0xF0) {
+            case 0xC0: c.cBankMsb = c.pBankMsb; c.cBankLsb = c.pBankLsb; c.cProgram = e.d1; c.hasProgram = true; return true;
+            case 0xE0: c.bend = uint16_t(e.d1 | (e.d2 << 7)); return true;
+            case 0xB0:
+                switch (e.d1) {
+                    case 0:  c.pBankMsb = e.d2; c.bankSeen = true; return true;
+                    case 32: c.pBankLsb = e.d2; c.bankSeen = true; return true;
+                    case 7:  c.volume = e.d2; return true;
+                    case 10: c.pan = e.d2; return true;
+                    case 11: c.expression = e.d2; return true;
+                    case 64: c.sustain = e.d2; return true;
+                    case 121: c.bend = 0x2000; c.sustain = 0; c.expression = 127; return true;   // RP-015: bank, program, volume, pan survive
+                    default: return false;
+                }
+            default: return false;
+        }
+    }
+};
+
 // Pure synth interface: the real AudioToolbox synth and the test fake implement it.
 class IMidiAudioSynth {
 public:
@@ -37,8 +69,8 @@ public:
 };
 std::unique_ptr<IMidiAudioSynth> makeAppleGmSynth();   // AuGmSynth.cpp
 
-// Bounded SPSC ring + the packed toggle state. A full ring never blocks and never overwrites: it latches overflow_, and the consumer
-// answers with all-sound-off (a dropped Note Off or silence marker can therefore never leave a stuck note).
+// Bounded SPSC ring + the packed toggle state + the producer's coherent state snapshot. A full ring never blocks and never overwrites:
+// it latches overflow_, and the consumer answers with all-sound-off and re-reads the snapshot (nothing the ring lost is lost for good).
 class MidiEventRing {
 public:
     static constexpr uint32_t kCapacity = 1024;   // power of two
@@ -52,7 +84,12 @@ public:
     }
     void bumpGen() noexcept { toggle_.fetch_add(2, std::memory_order_acq_rel); }   // new generation, same wanted bit (device restart)
     // ── producer ──
-    bool push(SynthMidi e) noexcept { return pushWithGen(e, genOf(toggle_.load(std::memory_order_acquire))); }   // tag = generation read NOW
+    // push(): track the state on EVERY event (even when the ring is full or no device runs), publish a coherent snapshot when it
+    // changed, then enqueue with the generation read NOW. pushWithGen() is the raw enqueue (tests, stale-producer simulation).
+    bool push(SynthMidi e) noexcept {
+        if (prod_.apply(e)) publish();
+        return pushWithGen(e, genOf(toggle_.load(std::memory_order_acquire)));
+    }
     bool pushWithGen(SynthMidi e, uint64_t gen) noexcept {
         e.gen = gen;
         const uint32_t t = tail_.load(std::memory_order_relaxed);
@@ -74,13 +111,27 @@ public:
         return true;
     }
     uint32_t tailSnapshot() const noexcept { return tail_.load(std::memory_order_acquire); }
-    void discardTo(uint32_t tail) noexcept { head_.store(tail, std::memory_order_release); }   // tail came from tailSnapshot(), so head <= tail
+    uint32_t headSnapshot() const noexcept { return head_.load(std::memory_order_relaxed); }   // consumer's own counter (monotonic)
     bool takeOverflow() noexcept { return overflow_.exchange(false, std::memory_order_acq_rel); }
+    // Newest coherent snapshot of the producer's state (wait-free triple buffer; consumer only; never blocks the producer).
+    const ShadowState& latestState() noexcept {
+        if (mid_.load(std::memory_order_relaxed) & kFresh) read_ = uint8_t(mid_.exchange(read_, std::memory_order_acq_rel) & 3);
+        return slots_[read_];
+    }
 private:
+    static constexpr uint8_t kFresh = 0x80;
+    void publish() noexcept {                      // producer only: ~200 bytes copy, no lock, no allocation
+        slots_[write_] = prod_;
+        write_ = uint8_t(mid_.exchange(uint8_t(write_ | kFresh), std::memory_order_acq_rel) & 3);
+    }
     std::array<SynthMidi, kCapacity> buf_{};
     std::atomic<uint32_t> head_{0}, tail_{0};
     std::atomic<bool> overflow_{false};
     std::atomic<uint64_t> toggle_{1};             // gen 0, wanted
+    ShadowState prod_{};                          // producer only
+    std::array<ShadowState, 3> slots_{};          // triple buffer: write_ (producer), mid_ (hand-over), read_ (consumer)
+    std::atomic<uint8_t> mid_{1};
+    uint8_t write_ = 0, read_ = 2;
 };
 
 // IMidiOutputProvider decorator: forwards to the real provider FIRST (external CoreMIDI is untouched, same return value), then
@@ -106,8 +157,8 @@ public:
         ring_.push({uint8_t(t | (ev.channel & 0x0F)), uint8_t(ev.data1 & 0x7F), uint8_t(ev.data2 & 0x7F)});
     }
     // The engine never emits a Stop MIDI event for a transport Stop / PANIC (it sends Note Offs / CCs), so LiveHostDriver calls this on
-    // the producer thread AFTER the tick that executed it: the marker is FIFO-ordered behind everything that tick emitted. A full ring
-    // latches the ring's overflow flag instead, which the consumer answers with the same silence, so it is never dropped.
+    // the producer thread, behind the engine step that executed it. A full ring latches the overflow flag instead, which the consumer
+    // answers with the same silence, so it is never dropped.
     void pushSilence() noexcept { ring_.push({kSynthSilenceMarker, 0, 0}); }
     MidiEventRing& ring() noexcept { return ring_; }
 private:
@@ -131,9 +182,10 @@ public:
         if (!synth_->prepare(sampleRate, kChunk)) return false;
         l_.fill(0.f); r_.fill(0.f);
         gain_ = target_ = 1.f;
-        applied_ = false;                        // the first block folds everything queued so far into the shadow and restores the voices
-        ring_.bumpGen();                         // ...because every queued event now belongs to an older generation: it can never sound
+        applied_ = false;                        // the first block restores the voices from the shadow
+        ring_.bumpGen();                         // every event queued during the downtime is an older generation: it can never sound
         ring_.takeOverflow();
+        shadow_ = ring_.latestState();           // the producer tracked EVERY event while no device ran or the ring overflowed
         ready_.store(true, std::memory_order_release);
         return true;
     }
@@ -141,7 +193,7 @@ public:
         ready_.store(false, std::memory_order_release);
         if (synth_) synth_->release();
     }
-    void silenceOffRt() {                        // device stopped / output switched: no voice survives (the shadow is kept for the restart)
+    void silenceOffRt() {                        // device stopped / output switched: no voice survives
         if (synth_ && ready_.load(std::memory_order_acquire)) synth_->resetOffRt();
         ring_.bumpGen();
         l_.fill(0.f); r_.fill(0.f);
@@ -154,33 +206,42 @@ public:
     bool wanted() const noexcept { return MidiEventRing::wantedOf(ring_.toggleState()); }
     // any thread: ask the consumer to drop its queue and silence every voice at the start of its next block
     void requestSilence() noexcept { silenceReq_.store(true, std::memory_order_release); }
+    // test seam: runs right after beginBlock() took its toggle snapshot (lets a test toggle / push "during the drain")
+    void setSnapshotHookForTest(void (*fn)(void*), void* ctx) noexcept { hookCtx_.store(ctx, std::memory_order_relaxed); hook_.store(fn, std::memory_order_release); }
 
     // ── RT audio callback ─────────────────────────────────────────────
-    // Once per device block. Rules, by event generation g against the applied generation G:
-    //   - a state change (G != current) folds every event with g < current into the shadow ONLY, silences all voices, and when ON
-    //     restores the shadow before anything else plays;
-    //   - an event with g < G (a producer that was delayed across a toggle) updates the shadow but never starts a note;
-    //   - an event with g == G is forwarded when ON and only tracked when OFF.
+    // Once per device block, with ONE toggle snapshot and a drain budget fixed up front (entries queued at that moment, <= capacity),
+    // so a producer that keeps pushing can neither stretch the callback nor change the rules half-way:
+    //   - an entry from a NEWER generation than the snapshot is left in the ring for the next block (it belongs to the next state);
+    //   - a state change (generation != applied) folds older entries into the shadow ONLY, silences all voices, and when ON restores
+    //     the shadow first;
+    //   - an event with g < applied (a producer delayed across a toggle) updates the shadow but never starts a note;
+    //   - overflow / silence request: drop up to the budget, re-read the producer's snapshot, silence, replay.
     void beginBlock() noexcept {
         if (!ready_.load(std::memory_order_acquire)) return;
         const bool lost = ring_.takeOverflow(), req = silenceReq_.exchange(false, std::memory_order_acq_rel);
         const uint64_t cur = ring_.toggleState(), curGen = MidiEventRing::genOf(cur);
         const bool curWanted = MidiEventRing::wantedOf(cur);
+        if (auto h = hook_.load(std::memory_order_acquire)) h(hookCtx_.load(std::memory_order_relaxed));
+        uint32_t budget = ring_.tailSnapshot() - ring_.headSnapshot();
         SynthMidi e;
         if (!applied_ || curGen != appliedGen_) {
-            while (ring_.peek(e) && e.gen < curGen) { ring_.pop(e); track(e); }
+            while (budget && ring_.peek(e) && e.gen < curGen) { ring_.pop(e); --budget; shadow_.apply(e); }
             if (applied_) allSoundOff();
             appliedGen_ = curGen; appliedWanted_ = curWanted; applied_ = true;
             if (curWanted) replayShadow();
         }
-        if (lost || req) {                       // events were dropped (or a silence was requested): nothing queued can be trusted
-            while (ring_.pop(e)) track(e);
+        if (lost || req) {
+            while (budget && ring_.pop(e)) --budget;
+            shadow_ = ring_.latestState();       // covers what the ring dropped (and what is still queued: replaying it twice is harmless)
             if (appliedWanted_) { allSoundOff(); replayShadow(); }
             return;
         }
-        for (uint32_t n = 0; n < 2 * MidiEventRing::kCapacity && ring_.pop(e); ++n) {
+        while (budget && ring_.peek(e)) {
+            if (e.gen > curGen) break;           // not this snapshot's business
+            ring_.pop(e); --budget;
             if (e.status == kSynthSilenceMarker) { if (e.gen >= appliedGen_ && appliedWanted_) { allSoundOff(); replayShadow(); } continue; }
-            track(e);
+            shadow_.apply(e);
             if (!appliedWanted_) continue;
             const bool note = (e.status & 0xF0) == 0x90 && e.d2 > 0;
             if (note && e.gen < appliedGen_) continue;          // a stale Note On must never start
@@ -204,46 +265,17 @@ public:
     const float* right() const noexcept { return r_.data(); }
 
 private:
-    // Consumer-owned per-channel shadow (audio thread only, plain fields). A bank select is PENDING until the next Program Change
-    // latches it, so the committed bank/program and the pending bank are kept apart. 0xFF / 0xFFFF = never set.
-    struct Channel {
-        uint8_t cBankMsb = 0xFF, cBankLsb = 0xFF, cProgram = 0xFF, pBankMsb = 0xFF, pBankLsb = 0xFF;
-        uint8_t volume = 0xFF, pan = 0xFF, expression = 0xFF, sustain = 0xFF;
-        uint16_t bend = 0xFFFF;
-    };
-    void track(const SynthMidi& e) noexcept {
-        if (e.status == kSynthSilenceMarker) return;
-        Channel& c = shadow_[e.status & 0x0F];
-        switch (e.status & 0xF0) {
-            case 0xC0:
-                if (c.pBankMsb != 0xFF) c.cBankMsb = c.pBankMsb;
-                if (c.pBankLsb != 0xFF) c.cBankLsb = c.pBankLsb;
-                c.cProgram = e.d1; break;
-            case 0xE0: c.bend = uint16_t(e.d1 | (e.d2 << 7)); break;
-            case 0xB0:
-                switch (e.d1) {
-                    case 0:  c.pBankMsb = e.d2; break;
-                    case 32: c.pBankLsb = e.d2; break;
-                    case 7:  c.volume = e.d2; break;
-                    case 10: c.pan = e.d2; break;
-                    case 11: c.expression = e.d2; break;
-                    case 64: c.sustain = e.d2; break;
-                    case 121: c.bend = 0x2000; c.sustain = 0; c.expression = 127; break;   // RP-015: bank, program, volume, pan survive
-                    default: break;
-                }
-                break;
-            default: break;
-        }
-    }
     void replayShadow() noexcept {               // committed bank + program first, then the pending bank, then levels, then bend
         for (uint8_t ch = 0; ch < 16; ++ch) {
-            const Channel& c = shadow_[ch];
+            const ShadowChannel& c = shadow_.ch[ch];
             const uint8_t cc = uint8_t(0xB0 | ch);
             const auto put = [&](uint8_t num, uint8_t v) { if (v != 0xFF) synth_->midi(cc, num, v); };
-            put(0, c.cBankMsb); put(32, c.cBankLsb);
-            if (c.cProgram != 0xFF) synth_->midi(uint8_t(0xC0 | ch), c.cProgram, 0);
-            if (c.pBankMsb != c.cBankMsb) put(0, c.pBankMsb);       // selected but not yet committed: no Program Change
-            if (c.pBankLsb != c.cBankLsb) put(32, c.pBankLsb);
+            if (c.hasProgram || c.bankSeen) {    // an untouched channel keeps the synth's own defaults (e.g. the drum channel)
+                synth_->midi(cc, 0, c.cBankMsb); synth_->midi(cc, 32, c.cBankLsb);
+                if (c.hasProgram) synth_->midi(uint8_t(0xC0 | ch), c.cProgram, 0);
+                if (c.pBankMsb != c.cBankMsb) synth_->midi(cc, 0, c.pBankMsb);   // selected but not yet committed: no Program Change
+                if (c.pBankLsb != c.cBankLsb) synth_->midi(cc, 32, c.pBankLsb);
+            }
             put(7, c.volume); put(10, c.pan); put(11, c.expression); put(64, c.sustain);
             if (c.bend != 0xFFFF) synth_->midi(uint8_t(0xE0 | ch), uint8_t(c.bend & 0x7F), uint8_t(c.bend >> 7));
         }
@@ -258,9 +290,11 @@ private:
     MidiEventRing& ring_;
     std::unique_ptr<IMidiAudioSynth> synth_;
     std::atomic<bool> ready_{false}, silenceReq_{false};
+    std::atomic<void (*)(void*)> hook_{nullptr};
+    std::atomic<void*> hookCtx_{nullptr};
     std::array<float, kChunk> l_{}, r_{};
     // audio thread only (off-RT paths run with the callback quiesced)
-    std::array<Channel, 16> shadow_{};
+    ShadowState shadow_{};
     uint64_t appliedGen_ = 0;
     bool appliedWanted_ = false, applied_ = false;
     float gain_ = 1.f, target_ = 1.f;
