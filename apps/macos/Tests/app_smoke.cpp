@@ -757,11 +757,11 @@ static void run() {
             tap.enableTestInput();
             std::atomic<bool> stop{false};
             for (int i = 0; i < 256; ++i) tap.injectForTest(key(true, 100));      // start with a full ring
+            uint32_t worst = tap.drainToFacade(), over = 0; long sum = worst;                  // a full ring: exactly the per-call bound, deterministically
             std::thread prod([&] { while (!stop.load()) tap.injectForTest(key(true, 100)); });
-            uint32_t worst = 0; long sum = 0;
-            for (int i = 0; i < 2000000 && sum < 3000; ++i) { const uint32_t n = tap.drainToFacade(); worst = std::max(worst, n); sum += n; if (n < 100) std::this_thread::yield(); }
+            for (int i = 0; i < 2000000 && sum < 3000; ++i) { const uint32_t n = tap.drainToFacade(); over += n > app::InputTap::kMaxForwardPerTick; sum += n; if (n < 100) std::this_thread::yield(); }
             stop.store(true); prod.join();
-            TEST("M4C R5 P1-3: with a producer refilling the tap, every drainToFacade() forwards <= 128 messages", worst == app::InputTap::kMaxForwardPerTick && sum == got.load());
+            TEST("M4C R5 P1-3: with a producer refilling the tap, every drainToFacade() forwards <= 128 messages (a full ring: exactly 128)", worst == app::InputTap::kMaxForwardPerTick && over == 0 && sum == got.load());
             tap.disableTestInput();
         }
     }
@@ -822,12 +822,12 @@ static void run() {
         const auto cc = [](int num, int v) { ai_arranger::midi::MidiInputMessage m; m.type = ai_arranger::midi::MidiInMsgType::ControlChange; m.data1 = uint8_t(num); m.data2 = uint8_t(v); return m; };
         // the engine's PerformerAdapter held / sustained / pedal logic (read from src/engine/integration/performer_adapter.cpp)
         struct Eng {
-            std::set<int> held, sustained; bool sus = false; std::vector<int> pedal; int noteOns = 0;
+            std::multiset<int> held; std::set<int> sustained; bool sus = false; std::vector<int> pedal; int noteOns = 0;
             void feed(const ai_arranger::midi::MidiInputMessage& m) {
                 using T = ai_arranger::midi::MidiInMsgType;
-                if (m.type == T::NoteOn) { ++noteOns; if (m.data1 >= 60) return; sustained.erase(m.data1); if (held.size() >= 16) return; held.insert(m.data1); }   // split 60, 16 keys (PerformerAdapter::noteOn)
-                else if (m.type == T::NoteOff) { if (sus) { if (held.count(m.data1)) sustained.insert(m.data1); } else held.erase(m.data1); }
-                else if (m.type == T::ControlChange && m.data1 == 64) { pedal.push_back(m.data2); const bool on = m.data2 >= 64; if (on != sus) { sus = on; if (!on) { for (int n : sustained) held.erase(n); sustained.clear(); } } }
+                if (m.type == T::NoteOn) { ++noteOns; if (m.data1 >= 60) return; sustained.erase(m.data1); if (held.size() >= 16) return; held.insert(m.data1); }   // split 60, 16 entries, a repeated pitch is inserted again
+                else if (m.type == T::NoteOff) { if (sus) { if (held.count(m.data1)) sustained.insert(m.data1); } else { auto it = held.find(m.data1); if (it != held.end()) held.erase(it); } }
+                else if (m.type == T::ControlChange && m.data1 == 64) { pedal.push_back(m.data2); const bool on = m.data2 >= 64; if (on != sus) { sus = on; if (!on) { for (int n : sustained) { auto it = held.find(n); if (it != held.end()) held.erase(it); } sustained.clear(); } } }
             }
         };
         const auto fill = [&](auto&& inj) { for (int i = 0; i < 256; ++i) inj(cc(20, i & 0x7F)); };   // controller noise: fills the ring, changes no key state
@@ -848,7 +848,7 @@ static void run() {
             tap.injectForTest(cc(64, 127)); for (int i = 0; i < 2; ++i) tap.drainToFacade();
             fill([&](const auto& m) { tap.injectForTest(m); }); tap.injectForTest(key(true, 54)); tap.injectForTest(key(false, 54));
             for (int i = 0; i < 10; ++i) tap.drainToFacade();
-            const bool kept = e.sus && e.sustained == std::set<int>{54} && e.held == std::set<int>{54};
+            const bool kept = e.sus && e.sustained == std::set<int>{54} && e.held == std::multiset<int>{54};
             tap.injectForTest(cc(64, 0)); for (int i = 0; i < 4; ++i) tap.drainToFacade();
             TEST("M4C R7 pressed and released under the pedal during overflow: note 54 is kept as sustained, and pedal up releases it", kept && e.held.empty() && e.sustained.empty());
             tap.disableTestInput();
@@ -889,6 +889,52 @@ static void run() {
             const bool armedStopped = !host->enginePlaying();
             fill(inj); inj(key(true, 100)); steps(20);
             TEST("M4C R8 real engine: upper key re-pressed during overflow with Sync Start armed and a sustained lower chord: the transport stays stopped", armedStopped && !host->enginePlaying());
+            host->pauseEngineTickForTest(false);
+        }
+        {   // round 9: a repeated pitch counts once per press
+            midi::CoreMidiIn in; app::InputTap tap(in); Eng e;
+            tap.setSink([&](const ai_arranger::midi::MidiInputMessage& m) { e.feed(m); }); tap.enableTestInput();
+            tap.injectForTest(key(true, 45)); tap.injectForTest(key(true, 45)); tap.injectForTest(key(false, 45)); for (int i = 0; i < 4; ++i) tap.drainToFacade();
+            const bool before = e.held.count(45) == 1;
+            fill([&](const auto& m) { tap.injectForTest(m); }); tap.injectForTest(key(false, 45));   // the second Note Off is dropped
+            for (int i = 0; i < 10; ++i) tap.drainToFacade();
+            TEST("M4C R9 duplicate Note On 45, first Note Off delivered, second dropped during overflow: the engine ends with no held key", before && e.held.empty());
+            tap.disableTestInput();
+        }
+        {   // 16 copies fill the engine's 16 entries: a 17th pitch is refused and must not be reconciled in
+            midi::CoreMidiIn in; app::InputTap tap(in); Eng e;
+            tap.setSink([&](const ai_arranger::midi::MidiInputMessage& m) { e.feed(m); }); tap.enableTestInput();
+            for (int i = 0; i < 16; ++i) tap.injectForTest(key(true, 45));
+            for (int i = 0; i < 4; ++i) tap.drainToFacade();
+            e.pedal.clear(); e.noteOns = 0;
+            fill([&](const auto& m) { tap.injectForTest(m); }); tap.injectForTest(key(true, 48));   // dropped; the engine would refuse it anyway
+            for (int i = 0; i < 10; ++i) tap.drainToFacade();
+            TEST("M4C R9 16 copies of one pitch + a 17th pitch during overflow: no synthetic Note On, no pedal event, 16 copies intact", e.noteOns == 0 && e.pedal.empty() && e.held.size() == 16 && e.held.count(45) == 16);
+            tap.disableTestInput();
+        }
+        {   // duplicate pitch under the pedal, with the pedal cycle dropped
+            midi::CoreMidiIn in; app::InputTap tap(in); Eng e;
+            tap.setSink([&](const ai_arranger::midi::MidiInputMessage& m) { e.feed(m); }); tap.enableTestInput();
+            tap.injectForTest(cc(64, 127)); tap.injectForTest(key(true, 45)); tap.injectForTest(key(true, 45)); tap.injectForTest(key(false, 45)); for (int i = 0; i < 4; ++i) tap.drainToFacade();
+            const bool before = e.held.count(45) == 2 && e.sustained.count(45) == 1;
+            fill([&](const auto& m) { tap.injectForTest(m); }); tap.injectForTest(cc(64, 0)); tap.injectForTest(cc(64, 127));
+            for (int i = 0; i < 10; ++i) tap.drainToFacade();
+            const bool mid = e.held.count(45) == 1 && e.sustained.empty() && e.sus;   // pedal up released one copy, as the engine does for the real pedal cycle
+            tap.injectForTest(key(false, 45)); for (int i = 0; i < 4; ++i) tap.drainToFacade();
+            tap.injectForTest(cc(64, 0)); for (int i = 0; i < 4; ++i) tap.drainToFacade();
+            TEST("M4C R9 duplicate pitch under the pedal with a dropped pedal cycle converges (one copy left, then released: nothing held)", before && mid && e.held.empty());
+            tap.disableTestInput();
+        }
+        {   // real engine: the same duplicate-pitch loss
+            auto host = std::make_unique<app::LiveHostComponent>(); pump(50);
+            host->pauseEngineTickForTest(true);
+            auto inj = [&](const ai_arranger::midi::MidiInputMessage& m) { host->injectMidiForTest(m); };
+            auto steps = [&](int n) { for (int i = 0; i < n; ++i) host->stepEngineTickForTest(); };
+            inj(key(true, 45)); inj(key(true, 45)); inj(key(false, 45)); steps(3);
+            fill(inj); inj(key(false, 45)); steps(20);
+            for (int n : {50, 53, 57}) inj(key(true, n));
+            steps(4);
+            TEST("M4C R9 real engine: duplicate Note On 45 with the second Note Off dropped during overflow leaves no stuck key (a following chord is detected alone)", host->engineChordRootForTest() == 50);
             host->pauseEngineTickForTest(false);
         }
         for (const int variant : {0, 1}) {   // the same two cases in the real engine, observed through the detected chord

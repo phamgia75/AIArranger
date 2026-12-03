@@ -124,24 +124,32 @@ public:
 private:
     static constexpr uint32_t kQ = 256;
     struct Entry { midi::MidiInputMessage m; uint64_t seq = 0; };
-    // What the engine's PerformerAdapter keeps: keys physically held, keys kept alive by the pedal ("sustained"), the pedal. Read-only check of
-    // the engine: Note On forgets a sustained key and holds it; Note Off under the pedal remembers a HELD key as sustained; pedal up releases
-    // every sustained key; CC123 (PANIC) touches none of it. Producer and consumer fold the same messages through the same function.
+    // A line-for-line mirror of what PerformerAdapter keeps (read-only check of performer_adapter.cpp): `held_` is a sorted MULTISET of lower-zone
+    // notes (a repeated pitch is inserted again; at most 16 entries in total refuse new ones), `sustained_` a SET of pitches. Note On (< split 60,
+    // nothing in the app changes it): drop the pitch from sustained, refused at 16 held entries, else one more copy. Note Off: pedal down: the
+    // pitch becomes sustained if it is held at all and the copies stay; pedal up: one copy goes. Pedal down: just the flag; pedal up (from down):
+    // one copy of every sustained pitch goes and sustained is emptied. CC123 touches none of it. Producer and consumer fold messages identically.
     static constexpr uint8_t kSplitPoint = 60;
     static constexpr int kMaxKeys = 16;
     struct InputState {
-        uint64_t seq = 0, held[2] = {0, 0}, sust[2] = {0, 0}, cc123Seq = 0; bool sustain = false;
+        uint64_t seq = 0, sust = 0, cc123Seq = 0; uint8_t held[kSplitPoint] = {}; uint8_t total = 0; bool sustain = false;
         void apply(const midi::MidiInputMessage& m) noexcept {
-            const uint8_t n = m.data1 & 0x7F; uint64_t& h = held[(n >> 6) & 1]; uint64_t& u = sust[(n >> 6) & 1]; const uint64_t b = 1ULL << (n & 63);
+            const uint8_t n = m.data1 & 0x7F;
             if (m.type == midi::MidiInMsgType::NoteOn) {
-                // PerformerAdapter::noteOn: only the lower zone (note < split, default 60; nothing in the app changes it) feeds the chord, and
-                // at most 16 keys (held or sustained) are tracked: a new key beyond that is refused. Anything else must not touch this state.
                 if (n >= kSplitPoint) return;
-                if (!((h | u) & b) && __builtin_popcountll(held[0] | sust[0]) + __builtin_popcountll(held[1] | sust[1]) >= kMaxKeys) return;
-                h |= b; u &= ~b;
+                sust &= ~(1ULL << n);
+                if (total >= kMaxKeys) return;
+                ++held[n]; ++total;
+            } else if (m.type == midi::MidiInMsgType::NoteOff) {
+                if (n >= kSplitPoint || !held[n]) return;
+                if (sustain) sust |= 1ULL << n;
+                else { --held[n]; --total; }
+            } else if (m.type == midi::MidiInMsgType::ControlChange && m.data1 == midi::kCcSustain) {
+                const bool on = m.data2 >= 64;
+                if (on == sustain) return;
+                sustain = on;
+                if (!on) { for (uint8_t p = 0; p < kSplitPoint; ++p) if ((sust >> p) & 1) { --held[p]; --total; } sust = 0; }
             }
-            else if (m.type == midi::MidiInMsgType::NoteOff) { if (h & b) { h &= ~b; if (sustain) u |= b; } }
-            else if (m.type == midi::MidiInMsgType::ControlChange && m.data1 == midi::kCcSustain) { sustain = m.data2 >= 64; if (!sustain) sust[0] = sust[1] = 0; }
         }
     };
     // single producer: the CoreMIDI read thread, or injectForTest under mu_. Order: seq, state, enqueue, publish, THEN the drop is reported.
@@ -162,27 +170,29 @@ private:
         if (m.type == midi::MidiInMsgType::ControlChange && m.data1 == midi::kCcAllNotesOff) lastCc123_ = std::max(lastCc123_, seq);
         if (sink_) sink_(m);
     }
-    // true = the staged snapshot is fully delivered; false = budget exhausted. Each step is recomputed from what was actually forwarded:
-    // CC123; pedal up if stale sustained / stale held keys would otherwise be kept; Note Off for stale held keys; pedal down + Note On/Off to
-    // rebuild missing sustained keys; Note On for missing held keys; final pedal. Ends with cons_ == target_ (held, sustained, pedal, CC123).
+    // true = the staged snapshot is fully delivered; false = budget exhausted. Each step is recomputed from what was actually forwarded (cons_):
+    //   CC123 first. Pedal down: under it nothing can be released, so lift it when the target has no pedal, a stale sustained pitch, or fewer
+    //   copies of a pitch; else press missing copies, then Note Off the pitches the target sustains. Pedal up: Note Off surplus copies, Note On
+    //   missing copies, then pedal down if the target has it (its sustained pitches are rebuilt by the Note Offs above). A press never exceeds
+    //   16 because the pressed copies stay within the target's; every step moves one counter toward the target, so it terminates.
     bool reconcile(uint32_t& budget) noexcept {
         const InputState& t = target_; const InputState& c = cons_;
         for (;;) {
             midi::MidiInMsgType type = midi::MidiInMsgType::ControlChange; uint8_t d1 = 0, d2 = 0; uint64_t seq = 0;
-            const auto lowest = [](const uint64_t x[2]) { return x[0] ? uint8_t(__builtin_ctzll(x[0])) : uint8_t(64 + __builtin_ctzll(x[1])); };
-            const uint64_t stale[2] = {c.held[0] & ~t.held[0], c.held[1] & ~t.held[1]};
-            const uint64_t miss[2] = {t.sust[0] & ~c.sust[0], t.sust[1] & ~c.sust[1]};
-            const uint64_t need[2] = {t.held[0] & ~c.held[0], t.held[1] & ~c.held[1]};
+            int fewer = -1, more = -1;                                                 // first pitch with fewer / more copies than the target
+            for (int p = kSplitPoint - 1; p >= 0; --p) { if (c.held[p] < t.held[p]) fewer = p; if (c.held[p] > t.held[p]) more = p; }
             if (t.cc123Seq > lastCc123_) { d1 = midi::kCcAllNotesOff; seq = t.cc123Seq; }
-            else if (c.sustain && (!t.sustain || (c.sust[0] & ~t.sust[0]) || (c.sust[1] & ~t.sust[1]) || (stale[0] & ~t.sust[0]) || (stale[1] & ~t.sust[1]))) { d1 = midi::kCcSustain; d2 = 0; }
-            else if (stale[0] | stale[1]) { type = midi::MidiInMsgType::NoteOff; d1 = lowest(stale); }
-            else if (miss[0] | miss[1]) {
-                if (!c.sustain) { d1 = midi::kCcSustain; d2 = 127; }
-                else { d1 = lowest(miss); const bool held = (c.held[(d1 >> 6) & 1] >> (d1 & 63)) & 1; type = held ? midi::MidiInMsgType::NoteOff : midi::MidiInMsgType::NoteOn; d2 = held ? 0 : 100; }
+            else if (c.sustain) {
+                if (!t.sustain || (c.sust & ~t.sust) || more >= 0) { d1 = midi::kCcSustain; d2 = 0; }
+                else if (fewer >= 0) { type = midi::MidiInMsgType::NoteOn; d1 = uint8_t(fewer); d2 = 100; }
+                else if (t.sust & ~c.sust) { type = midi::MidiInMsgType::NoteOff; d1 = uint8_t(__builtin_ctzll(t.sust & ~c.sust)); }
+                else { reconciling_ = false; return true; }
+            } else {
+                if (more >= 0) { type = midi::MidiInMsgType::NoteOff; d1 = uint8_t(more); }
+                else if (fewer >= 0) { type = midi::MidiInMsgType::NoteOn; d1 = uint8_t(fewer); d2 = 100; }
+                else if (t.sustain) { d1 = midi::kCcSustain; d2 = 127; }
+                else { reconciling_ = false; return true; }
             }
-            else if (need[0] | need[1]) { type = midi::MidiInMsgType::NoteOn; d1 = lowest(need); d2 = 100; }
-            else if (c.sustain != t.sustain) { d1 = midi::kCcSustain; d2 = t.sustain ? 127 : 0; }
-            else { reconciling_ = false; return true; }
             if (!budget) return false;
             midi::MidiInputMessage m; m.type = type; m.data1 = d1; m.data2 = d2; forward(m, seq); --budget;
         }
