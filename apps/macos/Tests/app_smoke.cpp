@@ -767,9 +767,11 @@ static void run() {
             while ((postPrefillPushed.load() < wantMore || sum < prefill + wantMore) && std::chrono::steady_clock::now() < deadline) {
                 const uint32_t n = tap.drainToFacade(); over += n > app::InputTap::kMaxForwardPerTick; sum += n; if (n < 100) std::this_thread::yield();
             }
+            const long measuredPushed = postPrefillPushed.load(std::memory_order_acquire), measuredSum = sum;  // before any cleanup drain
+            const bool reachedBeforeDeadline = measuredSum >= prefill + wantMore && measuredPushed >= wantMore;
             stop.store(true); prod.join();
             for (int i = 0; i < 4; ++i) { const uint32_t n = tap.drainToFacade(); over += n > app::InputTap::kMaxForwardPerTick; sum += n; }
-            TEST("M4C R5 P1-3: with a producer refilling the tap, every drainToFacade() forwards <= 128 messages (a full ring: exactly 128)", worst == app::InputTap::kMaxForwardPerTick && over == 0 && postPrefillPushed.load() >= wantMore && sum >= prefill + wantMore && sum == got.load());
+            TEST("M4C R5 P1-3: with a producer refilling the tap, every drainToFacade() forwards <= 128 messages (a full ring: exactly 128)", reachedBeforeDeadline && worst == app::InputTap::kMaxForwardPerTick && over == 0 && sum == got.load());
             tap.disableTestInput();
         }
     }
