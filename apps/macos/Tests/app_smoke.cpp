@@ -2756,11 +2756,11 @@ int main() {
                             lv->deviceStoppedForTest();
                             const uint64_t g1 = lv->gateForTest();
                             lv->syncStepForTest(g0, true);                                          // the paused tick thread resumes with its stale gate + 'playing' snapshot
-                            const bool epochBumped = (g1 >> 2) == (g0 >> 2) + 1 && (g1 & app::LiveHostComponent::kGateHeld) != 0;
+                            const bool epochBumped = (g1 >> 2) == (g0 >> 2) + 1 && app::LiveHostComponent::phaseOf(g1) >= app::LiveHostComponent::kPhaseHoldNeedsStop;
                             TEST("M4B-R4 P1-2: a stale-gate CAS after a device stop fails; the reference stays held (epoch bumped, never re-enabled)",
                                  epochBumped && !lv->isReferenceAudioGatedPlaying());
                             waitFor([&] { return !lv->enginePlaying(); });
-                            waitFor([&] { return (lv->gateForTest() & app::LiveHostComponent::kGateHeld) == 0; });
+                            waitFor([&] { return app::LiveHostComponent::phaseOf(lv->gateForTest()) < app::LiveHostComponent::kPhaseHoldNeedsStop; });
                             lv->setAudioBusActiveForTest(48000.0, true);
                         }
                         {   // Round-4 P1-4: a rejected (queue-full) transportStop keeps the stop pending and the reference held until it is accepted
@@ -2770,10 +2770,10 @@ int main() {
                             lv->failStopsForTest(1000000);
                             lv->deviceStoppedForTest();
                             std::this_thread::sleep_for(std::chrono::milliseconds(60));
-                            const bool whileFull = lv->stopPendingForTest() && lv->enginePlaying() && !lv->isReferenceAudioGatedPlaying() &&
-                                                   (lv->gateForTest() & app::LiveHostComponent::kGateHeld) != 0;
+                            const bool whileFull = lv->enginePlaying() && !lv->isReferenceAudioGatedPlaying() &&
+                                                   app::LiveHostComponent::phaseOf(lv->gateForTest()) == app::LiveHostComponent::kPhaseHoldNeedsStop;
                             lv->failStopsForTest(0);                                                // the queue has room again
-                            const bool recovered = waitFor([&] { return !lv->stopPendingForTest() && !lv->enginePlaying() && (lv->gateForTest() & app::LiveHostComponent::kGateHeld) == 0; });
+                            const bool recovered = waitFor([&] { return !lv->enginePlaying() && app::LiveHostComponent::phaseOf(lv->gateForTest()) < app::LiveHostComponent::kPhaseHoldNeedsStop; });
                             TEST("M4B-R4 P1-4: while transportStop() is rejected the stop stays pending and the reference held; once accepted both stop",
                                  whileFull && recovered && !lv->isReferenceAudioGatedPlaying());
                             startB->onClick();
@@ -2782,6 +2782,65 @@ int main() {
                             find<juce::Button>(*lv, "Stop")->onClick();
                             waitFor([&] { return !lv->enginePlaying(); });
                             pump(100);
+                        }
+                        {   // Round-5 P1-2: Stop + Start drained in the SAME engine tick (playing before and after) must still restart the reference at 0
+                            auto* startB = find<juce::Button>(*lv, "Start");
+                            auto* stopB = find<juce::Button>(*lv, "Stop");
+                            lv->setAudioBusActiveForTest(48000.0, true);
+                            startB->onClick();
+                            waitFor([&] { return lv->enginePlaying() && lv->isReferenceAudioGatedPlaying(); });
+                            std::this_thread::sleep_for(std::chrono::milliseconds(120));         // the transport position is well past 0
+                            for (int k = 0; k < 4; ++k) lv->renderBusForTest(bl.data(), br.data(), 480);
+                            const uint64_t advanced = lv->crossfade().playheadFrame();
+                            lv->pauseEngineTickForTest(true);
+                            stopB->onClick(); startB->onClick();                                   // both queued, nothing drained yet
+                            lv->pauseEngineTickForTest(false);
+                            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                            const bool stillPlaying = lv->enginePlaying() && lv->isReferenceAudioGatedPlaying();
+                            lv->renderBusForTest(bl.data(), br.data(), 480);
+                            TEST("M4B-R5 P1-2: Stop+Start drained in one tick (playing never observed false) restarts the reference at frame 0",
+                                 advanced >= 4 * 480 && stillPlaying && lv->crossfade().playheadFrame() == 480);
+                            stopB->onClick();
+                            waitFor([&] { return !lv->enginePlaying(); });
+                            pump(100);
+                        }
+                        {   // Round-5 P1-1: the hold lives in the gate word's phase; it cannot be cleared before the stop is accepted AND a later snapshot shows stopped
+                            using L = app::LiveHostComponent;
+                            lv->pauseSyncForTest(true);                                             // drive the state machine by hand
+                            lv->deviceStoppedForTest();
+                            uint64_t g = lv->gateForTest();
+                            bool ok = L::phaseOf(g) == L::kPhaseHoldNeedsStop;
+                            lv->failStopsForTest(1000000);                                          // command queue full
+                            for (int i = 0; i < 5; ++i) { lv->syncStepForTest(g, false); ok = ok && L::phaseOf(lv->gateForTest()) == L::kPhaseHoldNeedsStop; }
+                            lv->failStopsForTest(0);
+                            lv->stopSubmitBusyForTest(true);                                        // another thread is mid-submission
+                            lv->syncStepForTest(g, false);
+                            ok = ok && L::phaseOf(lv->gateForTest()) == L::kPhaseHoldNeedsStop;     // a stopped snapshot alone never clears the hold
+                            lv->stopSubmitBusyForTest(false);
+                            lv->syncStepForTest(g, false);                                          // stop accepted now; the same (stale) snapshot must not clear it
+                            const uint64_t g2 = lv->gateForTest();
+                            ok = ok && L::phaseOf(g2) == L::kPhaseHoldWaitStopped;
+                            lv->syncStepForTest(g2, true);                                          // engine still reports playing
+                            ok = ok && L::phaseOf(lv->gateForTest()) == L::kPhaseHoldWaitStopped;
+                            lv->syncStepForTest(g2, false);                                         // a fresh snapshot shows stopped
+                            ok = ok && L::phaseOf(lv->gateForTest()) == L::kPhaseIdle && !lv->isReferenceAudioGatedPlaying();
+                            lv->pauseSyncForTest(false);
+                            TEST("M4B-R5 P1-1: HoldNeedsStop -> HoldWaitStopped -> Idle only via accepted stop + a later stopped snapshot (busy submitter / full queue never clear it)", ok);
+                            waitFor([&] { return !lv->enginePlaying(); });
+                            pump(100);
+                        }
+                        {   // Round-5 P2: one producer at a time on the SPSC MIDI input sink
+                            auto& tap = lv->inputTapForTest();
+                            tap.disableTestInput();
+                            ai_arranger::midi::MidiInputMessage m; m.type = ai_arranger::midi::MidiInMsgType::NoteOff; m.data1 = 60;
+                            const bool refusedOff = !tap.injectForTest(m);
+                            const bool enabled = tap.enableTestInput() && tap.testInputEnabled() && tap.selectedSource() == -1 && !tap.hasLiveSource();
+                            const bool hwRefused = !tap.selectSource(0);
+                            const bool injected = tap.injectForTest(m);
+                            tap.disableTestInput();
+                            const bool refusedAgain = !tap.injectForTest(m) && !tap.testInputEnabled();
+                            TEST("M4B-R5 P2: test input is refused while hardware owns the sink; enabling it disconnects hardware and refuses a second producer",
+                                 refusedOff && enabled && hwRefused && injected && refusedAgain);
                         }
                         {   // Round-2 P1-2a: device rate changes after the worker decoded at the old rate, before its result is published
                             lv->crossfade().clearReference();

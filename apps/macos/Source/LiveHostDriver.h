@@ -18,6 +18,7 @@
 // No malloc / lock / ObjC in the timer callback or the CoreMIDI read callback. The
 // tick's snapshot publish is a lock-free seqlock (session/seqlock_snapshot.h).
 
+#include <atomic>
 #include <mutex>
 #include <juce_core/juce_core.h>
 #include "session/live_engine_facade.h"
@@ -27,27 +28,56 @@
 
 namespace ai_arranger::app {
 
-// Forwards everything to the real CoreMidiIn and keeps a copy of the facade's sink, so a test can deliver a synthetic message
-// to it exactly as the read thread would (apps/macos only; src/engine is untouched). Delivery is serialised with setSink().
+// Forwards everything to the real CoreMidiIn and keeps a copy of the facade's sink so a test can deliver a synthetic message to
+// it. The facade's input queue is SPSC, so there must never be two producers: test input is a MODE. enableTestInput() disconnects
+// the hardware source and detaches the hardware sink (setSink(nullptr) waits for an in-flight read callback), after which only
+// injectForTest() can reach the sink; selectSource(>=0) is refused while the mode is on, and injectForTest() is refused while it is
+// off. apps/macos only; src/engine is untouched.
 class InputTap final : public midi::IMidiInputSource {
 public:
     explicit InputTap(midi::CoreMidiIn& in) : in_(in) {}
     void setSink(MessageSink s) noexcept override {
-        if (s == nullptr) { in_.setSink(nullptr); std::lock_guard<std::mutex> lk(mu_); sink_ = nullptr; return; }
-        { std::lock_guard<std::mutex> lk(mu_); sink_ = s; }
+        std::lock_guard<std::mutex> lk(mu_);
+        sink_ = s;
+        if (testMode_) return;                                    // hardware stays detached while test input is on
         in_.setSink(std::move(s));
     }
     std::vector<midi::MidiSourceInfo> enumerateSources() const noexcept override { return in_.enumerateSources(); }
     int  sourceCount() const noexcept override { return in_.sourceCount(); }
-    bool selectSource(int i) noexcept override { return in_.selectSource(i); }
+    bool selectSource(int i) noexcept override {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (testMode_ && i >= 0) return false;                    // a second producer is refused
+        return in_.selectSource(i);
+    }
     int  selectedSource() const noexcept override { return in_.selectedSource(); }
     bool hasLiveSource() const noexcept override { return in_.hasLiveSource(); }
     uint64_t receivedCount() const noexcept override { return in_.receivedCount(); }
-    void injectForTest(const midi::MidiInputMessage& m) { std::lock_guard<std::mutex> lk(mu_); if (sink_) sink_(m); }
+    bool enableTestInput() {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (testMode_) return true;
+        in_.selectSource(-1);                                     // disconnect the hardware source
+        in_.setSink(nullptr);                                     // quiesce: no read callback can still be inside the sink after this
+        testMode_ = true;
+        return !in_.hasLiveSource();
+    }
+    void disableTestInput() {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!testMode_) return;
+        testMode_ = false;
+        if (sink_) in_.setSink(sink_);
+    }
+    bool testInputEnabled() const { std::lock_guard<std::mutex> lk(mu_); return testMode_; }
+    bool injectForTest(const midi::MidiInputMessage& m) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!testMode_ || !sink_) return false;
+        sink_(m);
+        return true;
+    }
 private:
     midi::CoreMidiIn& in_;
-    std::mutex mu_;
+    mutable std::mutex mu_;
     MessageSink sink_;
+    bool testMode_ = false;
 };
 
 class LiveHostDriver : private juce::HighResolutionTimer {
@@ -152,12 +182,13 @@ public:
     midi::CoreMidiIn&             midiIn()  noexcept { return midi_in_; }
     midi::CoreMidiOutputProvider& midiOut() noexcept { return midi_out_; }
     InputTap&                     inputTap() noexcept { return input_tap_; }
+    void pauseTickForTest(bool p) noexcept { tickPaused_.store(p); }
     bool isRunning() const noexcept { return running_; }
     // Called on the engine tick thread right after every tick (atomics only, no allocation or lock). Set before start().
     void setTickHook(void (*fn)(void*), void* ctx) noexcept { tickHook_ = fn; tickCtx_ = ctx; }
 
 private:
-    void hiResTimerCallback() override { facade_.tick(48 /* ~1 ms @ 48 kHz */); if (tickHook_) tickHook_(tickCtx_); }
+    void hiResTimerCallback() override { if (tickPaused_.load()) return; facade_.tick(48 /* ~1 ms @ 48 kHz */); if (tickHook_) tickHook_(tickCtx_); }
 
     void initMidi() {
         midi_in_ok_  = midi_in_.initialize("AI Arranger");
@@ -174,6 +205,7 @@ private:
     InputTap                     input_tap_{midi_in_};
     chord::FingeredDetector      detector_;
     session::LiveEngineFacade    facade_;
+    std::atomic<bool> tickPaused_{false};   // test seam: lets a test queue several commands that then drain in ONE tick
     void (*tickHook_)(void*) = nullptr;
     void* tickCtx_ = nullptr;
     bool                         running_{false};

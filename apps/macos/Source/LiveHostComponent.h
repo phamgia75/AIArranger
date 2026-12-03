@@ -71,14 +71,19 @@ public:
     void updateBalanceState();
     // Test seams (smoke): engine transport state, a synthetic keyboard chord, and the device stop / start notifications.
     bool enginePlaying() { return driver_.facade().snapshot().playing; }
-    void injectMidiForTest(const midi::MidiInputMessage& m) { driver_.inputTap().injectForTest(m); }
-    bool isReferenceAudioGatedPlaying() const { const uint64_t g = refGateState_.load(std::memory_order_acquire); return (g & kGatePlaying) != 0 && (g & kGateHeld) == 0; }
+    void injectMidiForTest(const midi::MidiInputMessage& m) { driver_.inputTap().enableTestInput(); driver_.inputTap().injectForTest(m); }
+    bool isReferenceAudioGatedPlaying() const { const uint64_t g = refGateState_.load(std::memory_order_acquire); return (g & 3ULL) == kPhasePlaying; }
+    void pauseEngineTickForTest(bool p) { driver_.pauseTickForTest(p); }
     uint64_t gateForTest() const { return refGateState_.load(std::memory_order_acquire); }
-    void syncStepForTest(uint64_t g, bool snapPlaying) { syncStep(g, snapPlaying); }      // a tick thread that read `g` earlier and was paused
-    bool stopPendingForTest() const { return stopPending_.load(); }
+    void syncStepForTest(uint64_t g, bool snapPlaying, int64_t pos = 0) { syncStep(g, snapPlaying, pos); }   // a tick thread that read `g` earlier and was paused
+    void pauseSyncForTest(bool p) { syncPausedForTest_.store(p); }                       // the tick hook / timer stop calling syncReferenceTransportNow()
+    void stopSubmitBusyForTest(bool b) { if (b) stopSubmitInFlight_.test_and_set(); else stopSubmitInFlight_.clear(); }
+    static uint64_t phaseOf(uint64_t g) { return g & 3ULL; }
+    app::InputTap& inputTapForTest() { return driver_.inputTap(); }
     void failStartsForTest(int n) { failStartsForTest_.store(n); }                       // the next n Start clicks are rejected by the command queue
     void failStopsForTest(int n) { failStopsForTest_.store(n); }                         // the next n transportStop() pushes report "queue full"
-    static constexpr uint64_t kGatePlaying = 1ULL << 0, kGateHeld = 1ULL << 1, kGateEpochStep = 1ULL << 2;
+    // refGateState_ low 2 bits = phase, the rest = epoch (bumped by every device stop).
+    static constexpr uint64_t kPhaseIdle = 0, kPhasePlaying = 1, kPhaseHoldNeedsStop = 2, kPhaseHoldWaitStopped = 3, kEpochStep = 1ULL << 2;
     void renderBusForTest(float* l, float* r, int n) { renderBus(l, r, n); }
     void deviceStoppedForTest() { busCb_.audioDeviceStopped(); }
     juce::String referenceLabelText() const { return refLabel_.getText(); }
@@ -90,7 +95,8 @@ private:
     void reapLoadWorkers();
     void busChanged();
     void syncReferenceTransportNow() noexcept;
-    void syncStep(uint64_t g, bool snapPlaying) noexcept;
+    void syncStep(uint64_t g, bool snapPlaying, int64_t posTicks) noexcept;
+    bool tryTransportStop() noexcept;
     void deviceStoppedGate() noexcept;
     void renderBus(float* l, float* r, int n) noexcept;   // any thread, atomics only: engine transport -> reference playback
     void onDeviceStopped();
@@ -121,13 +127,17 @@ private:
     BusCallback busCb_{*this};
     juce::AudioDeviceManager adm_;        // destroyed (callback stopped) before crossfade_, the loader state and the labels
     std::atomic<bool> busActive_{false}, busRateUnsupported_{false};
-    // Reference transport gate: ONE word so the audio callback and the sync code never see a torn (playing, held) pair.
-    // bit0 playing allowed, bit1 held (device stopped; stays stopped until the engine confirms stopped), bits 2.. epoch (bumped per device stop).
+    // Reference transport gate: ONE word, so the audio callback and the sync code never see a torn state.
+    // low 2 bits = phase: Idle (muted), Playing (audible), HoldNeedsStop (device stopped, MIDI stop not yet accepted by the command
+    // queue), HoldWaitStopped (stop accepted, waiting for a later snapshot that shows the engine stopped). Bits 2.. = epoch.
     // Every transition is a compare-exchange from a value read BEFORE the engine snapshot, so a device stop that lands in between wins.
     std::atomic<uint64_t> refGateState_{0};
-    std::atomic<bool> stopPending_{false};       // an idempotent MIDI transportStop still has to be accepted by the engine's command queue
+    std::atomic_flag stopSubmitInFlight_ = ATOMIC_FLAG_INIT;   // one thread at a time submits the stop; the phase stays HoldNeedsStop meanwhile
+    std::atomic_flag syncBusy_ = ATOMIC_FLAG_INIT;             // serialises sync so snapshots are consumed in order (no spurious position 'rewind')
     std::atomic<unsigned> heldTicks_{0};
+    std::atomic<int64_t> lastPosTicks_{0};
     std::atomic<int> failStopsForTest_{0}, failStartsForTest_{0};
+    std::atomic<bool> syncPausedForTest_{false};
     unsigned deviceNoteTicks_ = 0;        // message thread only
     bool busAttached_ = false, autoAttachBus_ = true;   // message thread only
     juce::File refFile_;                  // last requested reference: re-decoded (off-RT) when the bus sample rate changes

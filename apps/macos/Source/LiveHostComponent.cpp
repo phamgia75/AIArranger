@@ -311,7 +311,7 @@ void LiveHostComponent::BusCallback::audioDeviceIOCallbackWithContext(const floa
 // Audio thread: one acquire load of the gate, then the crossfade over a silent MIDI bus (the MIDI side is external).
 void LiveHostComponent::renderBus(float* l, float* r, int n) noexcept {
     const uint64_t g = refGateState_.load(std::memory_order_acquire);
-    const bool allowed = (g & kGatePlaying) != 0 && (g & kGateHeld) == 0;
+    const bool allowed = (g & 3ULL) == kPhasePlaying;
     for (int done = 0; done < n;) {
         const int c = std::min<int>(n - done, int(busCb_.zeros.size()));
         crossfade_.renderBlock(busCb_.zeros.data(), busCb_.zeros.data(), l + done, r + done, c, allowed);
@@ -344,36 +344,47 @@ void LiveHostComponent::setAudioBusActiveForTest(double sampleRate, bool active)
 // Engine transport -> reference playback. Any thread, atomics only (called by the engine tick thread after every tick, by the
 // buttons, and by the 30 Hz timer as a fallback). The reference follows the ACTUAL engine state, never a button alone.
 void LiveHostComponent::syncReferenceTransportNow() noexcept {
+    if (syncPausedForTest_.load() || syncBusy_.test_and_set(std::memory_order_acquire)) return;   // another thread is already syncing
     const uint64_t g = refGateState_.load(std::memory_order_acquire);      // BEFORE the snapshot: a later device stop makes the CAS below fail
-    syncStep(g, driver_.facade().snapshot().playing);
+    const auto snap = driver_.facade().snapshot();
+    syncStep(g, snap.playing, snap.positionTicks);
+    syncBusy_.clear(std::memory_order_release);
 }
 
-void LiveHostComponent::syncStep(uint64_t g, bool snap) noexcept {
-    if (stopPending_.exchange(false, std::memory_order_acq_rel)) {         // retry the idempotent MIDI stop until the command queue accepts it
-        bool ok;
-        if (failStopsForTest_.load() > 0) { failStopsForTest_.fetch_sub(1); ok = false; }
-        else ok = driver_.facade().transportStop();
-        if (!ok) stopPending_.store(true, std::memory_order_release);
+bool LiveHostComponent::tryTransportStop() noexcept {
+    if (failStopsForTest_.load() > 0) { failStopsForTest_.fetch_sub(1); return false; }
+    return driver_.facade().transportStop();
+}
+
+void LiveHostComponent::syncStep(uint64_t g, bool snap, int64_t pos) noexcept {
+    const uint64_t epoch = g & ~3ULL, phase = g & 3ULL;
+    const int64_t prevPos = lastPosTicks_.exchange(pos);
+    auto cas = [&](uint64_t next) { return refGateState_.compare_exchange_strong(g, next, std::memory_order_acq_rel, std::memory_order_acquire); };
+    if (phase == kPhaseHoldNeedsStop) {                                    // the hold cannot be cleared until the stop is ACCEPTED
+        if (!stopSubmitInFlight_.test_and_set(std::memory_order_acquire)) {   // single submitter; the phase stays NeedsStop for the whole call
+            if (tryTransportStop()) cas(epoch | kPhaseHoldWaitStopped);   // fails if a newer device stop bumped the epoch meanwhile
+            stopSubmitInFlight_.clear(std::memory_order_release);
+        }
+        return;                                                            // never clear on the snapshot that preceded the acceptance
     }
-    if ((g & kGateHeld) != 0) {                                            // held: never restart on a stale 'playing' snapshot
-        if (stopPending_.load(std::memory_order_acquire)) return;
-        if (!snap) { heldTicks_.store(0); refGateState_.compare_exchange_strong(g, g & ~kGateHeld, std::memory_order_acq_rel, std::memory_order_acquire); }
-        else if (heldTicks_.fetch_add(1) >= 20) { heldTicks_.store(0); stopPending_.store(true, std::memory_order_release); }   // engine still plays (a chord outran the stop): stop again
+    if (phase == kPhaseHoldWaitStopped) {                                  // `snap` was read after the acceptance (g was read first)
+        if (!snap) { heldTicks_.store(0); cas(epoch | kPhaseIdle); }
+        else if (heldTicks_.fetch_add(1) >= 20) { heldTicks_.store(0); cas(epoch | kPhaseHoldNeedsStop); }   // engine still plays (a chord outran the stop): stop again
         return;
     }
-    if (((g & kGatePlaying) != 0) == snap) return;
+    if (phase == kPhasePlaying && snap && pos < prevPos) crossfade_.resetPlayhead();   // Stop+Start drained in one tick: the transport restarted at 0
+    if ((phase == kPhasePlaying) == snap) return;
     if (snap) crossfade_.resetPlayhead();                                  // consumed by the audio thread: the reference restarts at frame 0
-    refGateState_.compare_exchange_strong(g, snap ? (g | kGatePlaying) : (g & ~kGatePlaying), std::memory_order_acq_rel, std::memory_order_acquire);
+    cas(epoch | (snap ? kPhasePlaying : kPhaseIdle));
 }
 
 // Audio device stopped (any thread). Unconditional: even a Sync Start chord the snapshot has not shown yet gets the idempotent stop.
 void LiveHostComponent::deviceStoppedGate() noexcept {
     busActive_.store(false);
     uint64_t g = refGateState_.load(std::memory_order_acquire);
-    const bool wasPlaying = (g & kGatePlaying) != 0 || driver_.facade().snapshot().playing;
-    while (!refGateState_.compare_exchange_weak(g, ((g & ~3ULL) + kGateEpochStep) | kGateHeld, std::memory_order_acq_rel, std::memory_order_acquire)) {}
+    const bool wasPlaying = (g & 3ULL) == kPhasePlaying || driver_.facade().snapshot().playing;
+    while (!refGateState_.compare_exchange_weak(g, ((g & ~3ULL) + kEpochStep) | kPhaseHoldNeedsStop, std::memory_order_acq_rel, std::memory_order_acquire)) {}
     crossfade_.resetPlayhead();
-    if (driver_.isRunning()) stopPending_.store(true, std::memory_order_release);
     if (wasPlaying)
         juce::MessageManager::callAsync([self = juce::Component::SafePointer<LiveHostComponent>(this)] { if (self != nullptr) self->onDeviceStopped(); });
 }
