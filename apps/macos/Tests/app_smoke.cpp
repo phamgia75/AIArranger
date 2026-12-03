@@ -3049,6 +3049,43 @@ int main() {
                             pump(100);
                             TEST("M4B-R8 P2: urgent requests use monotonic seq watermarks: a later request stays pending until executed, then clears", ok);
                         }
+                        {   // Round-9 Test A: an urgent Stop N followed by a LATER Start N+1: the Start runs after the Stop, playback ends RUNNING
+                            using L = app::LiveHostComponent;
+                            waitFor([&] { return !lv->enginePlaying() && L::phaseOf(lv->gateForTest()) < L::kPhaseHoldNeedsStop; });
+                            lv->pauseEngineTickForTest(true);
+                            bool ok = lv->postStartForTest();
+                            lv->stepEngineTickForTest();                                            // playing
+                            lv->requestUrgentStopForTest();                                         // N
+                            ok = lv->postStartForTest() && ok;                                      // N+1
+                            for (int t = 0; t < 4; ++t) lv->stepEngineTickForTest();
+                            ok = ok && lv->enginePlaying() && !lv->urgentPendingForTest();
+                            lv->pauseEngineTickForTest(false);
+                            find<juce::Button>(*lv, "Stop")->onClick();
+                            waitFor([&] { return !lv->enginePlaying(); });
+                            pump(100);
+                            TEST("M4B-R9 A: urgent Stop N runs before the later Start N+1, which leaves playback running", ok);
+                        }
+                        {   // Round-9 Test B: a second urgent request landing mid-tick (after the targets were loaded) stays pending and runs next tick
+                            using L = app::LiveHostComponent;
+                            waitFor([&] { return !lv->enginePlaying() && L::phaseOf(lv->gateForTest()) < L::kPhaseHoldNeedsStop; });
+                            lv->pauseEngineTickForTest(true);
+                            bool ok = lv->postStartForTest();
+                            lv->stepEngineTickForTest();
+                            lv->requestUrgentStopForTest();                                         // seq1
+                            lv->urgentHookForTest([](void* p) { static_cast<app::LiveHostComponent*>(p)->requestUrgentStopForTest(); }, lv.get());   // seq2 lands mid-tick
+                            lv->stepEngineTickForTest();                                            // executes seq1 only
+                            ok = ok && !lv->enginePlaying() && lv->urgentPendingForTest();          // seq2 NOT erased
+                            ok = lv->postStartForTest() && ok;                                      // a Start after seq2
+                            lv->stepEngineTickForTest();                                            // seq2 runs; the Start (newer than seq2) is held back this tick
+                            ok = ok && !lv->urgentPendingForTest() && !lv->enginePlaying();
+                            lv->stepEngineTickForTest();                                            // ... and runs after it
+                            ok = ok && lv->enginePlaying();
+                            lv->pauseEngineTickForTest(false);
+                            find<juce::Button>(*lv, "Stop")->onClick();
+                            waitFor([&] { return !lv->enginePlaying(); });
+                            pump(100);
+                            TEST("M4B-R9 B: a request landing mid-tick advances only the executed seq; the newer one stays pending and runs next", ok);
+                        }
                         {   // Round-2 P1-2a: device rate changes after the worker decoded at the old rate, before its result is published
                             lv->crossfade().clearReference();
                             lv->loadReferenceAudioAsync(juce::File(wavp.string()));

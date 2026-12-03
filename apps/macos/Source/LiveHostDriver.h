@@ -227,6 +227,7 @@ public:
     static uint64_t packTransportState(uint64_t drainedSeq, uint32_t gen, bool playing) noexcept {
         return (drainedSeq << 16) | (uint64_t(gen & 0x7FFFU) << 1) | (playing ? 1ULL : 0ULL);
     }
+    void setUrgentHookForTest(void (*fn)(void*), void* ctx) noexcept { urgentHook_ = fn; urgentHookCtx_ = ctx; }   // one-shot, tick thread / stepped ticks only
     void stepTickForTest() noexcept { tickOnce(48); if (tickHook_) tickHook_(tickCtx_); }   // one engine tick + sync hook, for a paused timer
     bool isRunning() const noexcept { return running_; }
     // Called on the engine tick thread right after every tick (atomics only, no allocation or lock). Set before start().
@@ -256,9 +257,14 @@ private:
     // One engine tick (tick thread, or the message thread while the timer is stopped). Lock-free, no spin.
     void tickOnce(uint32_t samples) noexcept {
         uint64_t head = head_.load(std::memory_order_relaxed);
-        // Targets BEFORE tail: every ring entry older than a target is then already visible through `tail`.
-        const uint64_t targetStop = urgentStopSeq_.load(std::memory_order_acquire), targetPanic = urgentPanicSeq_.load(std::memory_order_acquire);
+        // Ordering (producers serialise under postMu_): a request's seq store happens-before the tail store of every later post, and every
+        // earlier post's tail store happens-before the request. So: tail1 FIRST (a newer entry seen in it implies its older urgent request is seen
+        // by the target loads below, i.e. nothing can overtake the request), then the targets, then tail2 (an entry older than a seen target is
+        // visible in it, i.e. the request never runs before an older queued command). Draining is bounded by tail1, readiness uses tail2.
         const uint64_t tail = tail_.load(std::memory_order_acquire);
+        const uint64_t targetStop = urgentStopSeq_.load(std::memory_order_acquire), targetPanic = urgentPanicSeq_.load(std::memory_order_acquire);
+        if (urgentHook_) { auto h = urgentHook_; urgentHook_ = nullptr; h(urgentHookCtx_); }   // test seam: a request lands mid-tick
+        const uint64_t tail2 = tail_.load(std::memory_order_acquire);
         const bool pendStop = targetStop > urgentStopExecutedSeq_, pendPanic = targetPanic > urgentPanicExecutedSeq_;
         uint64_t limit = UINT64_MAX;                             // entries posted after a pending urgent request wait until it has run
         if (pendStop) limit = std::min(limit, targetStop);
@@ -275,7 +281,7 @@ private:
         }
         head_.store(head, std::memory_order_release);
         // An urgent request runs only when every older ring entry has been executed (ring empty, or its head is newer than the request).
-        const auto ready = [&](uint64_t t) { return head == tail || ring_[head % kRing].seq > t; };
+        const auto ready = [&](uint64_t t) { return head == tail2 || ring_[head % kRing].seq > t; };
         if (pendStop && ready(targetStop) && facade_.transportStop()) { urgentStopExecutedSeq_ = targetStop; drainedSeq_ = std::max(drainedSeq_, targetStop); sawStop = true; }
         if (pendPanic && ready(targetPanic) && facade_.panic()) { urgentPanicExecutedSeq_ = targetPanic; drainedSeq_ = std::max(drainedSeq_, targetPanic); sawStop = true; }
         facade_.tick(samples);
@@ -315,6 +321,8 @@ private:
     bool prevPlaying_ = false;
     std::atomic<uint64_t> published_{0};
     std::atomic<uint64_t> urgentStopSeq_{0}, urgentPanicSeq_{0};   // monotonic, never reset
+    void (*urgentHook_)(void*) = nullptr;
+    void* urgentHookCtx_ = nullptr;
     uint64_t urgentStopExecutedSeq_ = 0, urgentPanicExecutedSeq_ = 0;   // tick thread only
     std::atomic<bool> tickPaused_{false};   // test seam: lets a test queue several commands that then drain in ONE tick
     void (*tickHook_)(void*) = nullptr;
