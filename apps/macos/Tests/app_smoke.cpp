@@ -693,6 +693,78 @@ static void run() {
             host->pauseEngineTickForTest(false);
         }
     }
+    {   // round 5, P1-1: events between prepare() and the first block are live and replay IN ORDER after the prepare() boundary
+        auto st = std::make_shared<FakeState>(); auto* fk = new FakeSynth(st);
+        StubOut stub; TapMidiOutputProvider tap(stub); MidiSynthBus bus(tap.ring());
+        bus.setSynth(std::unique_ptr<IMidiAudioSynth>(fk)); bus.prepare(48000.0);
+        tap.send(ev(MidiEventType::NoteOn, 0, 60, 100)); tap.send(ev(MidiEventType::NoteOff, 0, 60, 0)); tap.send(ev(MidiEventType::ControlChange, 0, 64, 127));
+        bus.beginBlock();
+        const long on = fk->indexOf(0x90, 60), off = fk->indexOf(0x80, 60), sus = fk->indexOf(0xB0, 64, 127);
+        TEST("M4C R5 P1-1: Note On / Note Off / Sustain sent after prepare() and before the first block play in that order (pedal ends down, nothing held)",
+             on >= 0 && off > on && sus > off && fk->cc[0][64] == 127 && !fk->held());
+    }
+    {   // round 5, P2-1: a dropped event's overflow flag is published only AFTER its snapshot
+        struct Ctx { MidiSynthBus* bus; bool done = false; };
+        const auto hook = [](void* p) { auto* c = static_cast<Ctx*>(p); if (c->done) return; c->done = true; c->bus->beginBlock(); };   // consumer runs between the drop and the publish
+        auto st = std::make_shared<FakeState>(); auto* fk = new FakeSynth(st);
+        StubOut stub; TapMidiOutputProvider tap(stub); MidiSynthBus bus(tap.ring());
+        bus.setSynth(std::unique_ptr<IMidiAudioSynth>(fk)); bus.prepare(48000.0); bus.beginBlock();
+        for (uint32_t i = 0; i < MidiEventRing::kCapacity; ++i) tap.send(ev(MidiEventType::ControlChange, 0, 20, i & 0x7F));   // ring full
+        Ctx c{&bus}; tap.ring().setPrePublishHookForTest(hook, &c);
+        tap.send(ev(MidiEventType::ProgramChange, 0, 42, 0));                                                                    // dropped; the hook's block runs before its snapshot exists
+        tap.ring().setPrePublishHookForTest(nullptr, nullptr);
+        bus.beginBlock(); bus.beginBlock();
+        TEST("M4C R5 P2-1: the Program Change dropped by the full ring is not lost when a block runs before its snapshot is published", fk->prog[0] == 42);
+    }
+    {   // round 5, P1-3 / P1-2: input forwarding is bounded, and a dropped release never leaves a key held
+        const auto key = [](bool on, int n) { ai_arranger::midi::MidiInputMessage m; m.type = on ? ai_arranger::midi::MidiInMsgType::NoteOn : ai_arranger::midi::MidiInMsgType::NoteOff; m.data1 = uint8_t(n); m.data2 = on ? 100 : 0; return m; };
+        const auto cc64 = [](int v) { ai_arranger::midi::MidiInputMessage m; m.type = ai_arranger::midi::MidiInMsgType::ControlChange; m.data1 = 64; m.data2 = uint8_t(v); return m; };
+        for (const int variant : {0, 1}) {   // 0: 256-message burst with the release last; 1: the ring overflows and the releases are dropped
+            auto host = std::make_unique<app::LiveHostComponent>(); pump(50);
+            auto waitFor = [&](auto pred) { for (int i = 0; i < 500 && !pred(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2)); return pred(); };
+            find<juce::Button>(*host, "Start")->onClick(); waitFor([&] { return host->enginePlaying(); });
+            host->pauseEngineTickForTest(true);
+            auto inj = [&](const ai_arranger::midi::MidiInputMessage& m) { host->injectMidiForTest(m); };
+            for (int n : {45, 48, 52}) inj(key(true, n));
+            if (variant == 1) { host->stepEngineTickForTest(); }
+            const bool heldNow = variant == 0 || !host->engineNoChordForTest();
+            const int fillers = variant == 0 ? 250 : 300;
+            for (int i = 0; i < fillers / 2; ++i) { inj(key(true, 100)); inj(key(false, 100)); }
+            for (int n : {52, 48, 45}) inj(key(false, n));
+            for (int i = 0; i < 40; ++i) host->stepEngineTickForTest();          // all of it drained (128 per tick)
+            for (int n : {50, 53, 57}) inj(key(true, n));                          // a fresh D minor: a key left held by the old chord would change the detected chord
+            for (int i = 0; i < 4; ++i) host->stepEngineTickForTest();
+            const juce::String t = juce::String("M4C R5 ") + (variant == 0 ? "P1-3: a 256-message burst (chord, filler, then its releases) drains across ticks: no release is dropped by the facade queue: a following chord is detected alone"
+                                                                          : "P1-2: ring overflow drops the Note Offs: the reconcile releases the held keys: a following chord is detected alone");
+            TEST(t.toRawUTF8(), heldNow && host->engineChordRootForTest() == 50);
+            host->pauseEngineTickForTest(false);
+        }
+        {   // standalone tap with a model sink: sustain release dropped, a key whose Note On was dropped, and the per-call bound under a refilling producer
+            midi::CoreMidiIn in; app::InputTap tap(in);
+            std::set<int> held; bool sus = false; std::atomic<int> total{0};
+            tap.setSink([&](const ai_arranger::midi::MidiInputMessage& m) { ++total; if (m.type == ai_arranger::midi::MidiInMsgType::NoteOn) held.insert(m.data1); else if (m.type == ai_arranger::midi::MidiInMsgType::NoteOff) held.erase(m.data1); else if (m.type == ai_arranger::midi::MidiInMsgType::ControlChange && m.data1 == 64) sus = m.data2 >= 64; });
+            tap.enableTestInput();
+            tap.injectForTest(cc64(127)); tap.injectForTest(key(true, 60)); tap.drainToFacade();
+            for (int i = 0; i < 300; ++i) tap.injectForTest(key(true, 100));           // fills the ring; the rest is dropped
+            tap.injectForTest(key(false, 60)); tap.injectForTest(cc64(0)); tap.injectForTest(key(true, 61));   // dropped: release, pedal up, a new key
+            int guard = 0; while (guard++ < 20) tap.drainToFacade();
+            TEST("M4C R5 P1-2: after the overflow the model facade has no stuck pedal and Note Off 60 arrived; the dropped Note On 61 is reconciled in", !sus && held.count(60) == 0 && held.count(61) == 1);
+            tap.disableTestInput();
+        }
+        {
+            midi::CoreMidiIn in; app::InputTap tap(in);
+            std::atomic<int> got{0}; tap.setSink([&](const ai_arranger::midi::MidiInputMessage&) { ++got; });
+            tap.enableTestInput();
+            std::atomic<bool> stop{false};
+            for (int i = 0; i < 256; ++i) tap.injectForTest(key(true, 100));      // start with a full ring
+            std::thread prod([&] { while (!stop.load()) tap.injectForTest(key(true, 100)); });
+            uint32_t worst = 0; long sum = 0;
+            for (int i = 0; i < 2000000 && sum < 3000; ++i) { const uint32_t n = tap.drainToFacade(); worst = std::max(worst, n); sum += n; if (n < 100) std::this_thread::yield(); }
+            stop.store(true); prod.join();
+            TEST("M4C R5 P1-3: with a producer refilling the tap, every drainToFacade() forwards <= 128 messages", worst == app::InputTap::kMaxForwardPerTick && sum == got.load());
+            tap.disableTestInput();
+        }
+    }
     {   // round 1, P1-1: the default-ON synth opens the audio output without a reference; headless/auto-attach-off stays detached
         app::LiveHostComponent::skipDeviceOpenForTest(true);
         app::LiveHostComponent::setDefaultAutoAttachForTest(true);

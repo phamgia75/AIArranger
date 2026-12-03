@@ -87,6 +87,7 @@ public:
     // Test seams (smoke): engine transport state, a synthetic keyboard chord, and the device stop / start notifications.
     bool enginePlaying() { return driver_.facade().snapshot().playing; }
     int enginePositionForTest() { return int(driver_.facade().snapshot().positionTicks); }
+    bool engineNoChordForTest() { return driver_.facade().snapshot().chordType == uint8_t(arranger::ChordType::NoChord); }
     int engineChordRootForTest() { return driver_.facade().snapshot().chordRoot; }
     bool scheduleEngineEventForTest(const uasf::MidiEvent& e) { return driver_.facade().session().scheduler().scheduleEvent(e); }   // tick thread paused only
     void injectMidiForTest(const midi::MidiInputMessage& m) { driver_.inputTap().enableTestInput(); driver_.inputTap().injectForTest(m); }

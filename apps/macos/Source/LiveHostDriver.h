@@ -28,6 +28,7 @@
 #include "engine/midi/coremidi_in.h"
 #include "engine/chord/fingered_detector.h"
 #include "midi/coremidi/coremidi_output_provider.h"
+#include "midi/midi_input_router.h"
 #include "MidiSynthBus.h"
 
 namespace ai_arranger::app {
@@ -51,16 +52,30 @@ public:
         if (testMode_) return;                                    // hardware stays detached while test input is on
         in_.setSink(s ? MessageSink([this](const midi::MidiInputMessage& m) { buffer(m); }) : MessageSink{});   // nullptr must still reach CoreMidiIn: it waits for in-flight reads
     }
-    // Tick thread (or the message thread while the timer is stopped): forward everything buffered so far to the facade's sink.
-    void drainToFacade() noexcept {
-        midi::MidiInputMessage m;
-        while (qHead_.load(std::memory_order_relaxed) != qTail_.load(std::memory_order_acquire)) {
-            const uint32_t h = qHead_.load(std::memory_order_relaxed);
-            m = q_[h % kQ];
-            qHead_.store(h + 1, std::memory_order_release);
-            if (sink_) sink_(m);
+    // Tick thread (or the message thread while the timer is stopped): forward what is buffered to the facade's sink, at most
+    // kMaxForwardPerTick messages per call (the facade queue holds 255 and is emptied once per tick; the rest carries to the next tick).
+    // Returns the number forwarded. Overflow: the producer keeps ground-truth held-key / sustain state even for dropped messages. When
+    // it reports a drop, the stale backlog is discarded and the facade's view (consumer masks, i.e. what was actually forwarded) is
+    // reconciled to the producer's: Sustain-up first, then Note Off for every key forwarded-held but no longer held, Note On for a key held
+    // but never forwarded, then Sustain-down. (CC123 is NOT used: the engine turns it into a transport PANIC and it leaves held keys alone.)
+    static constexpr uint32_t kMaxForwardPerTick = 128;
+    uint32_t drainToFacade() noexcept {
+        uint32_t budget = kMaxForwardPerTick;
+        const uint64_t ov = overflowSeq_.load(std::memory_order_acquire);           // BEFORE the tail and the masks
+        if (ov != recoveredOv_) {
+            qHead_.store(qTail_.load(std::memory_order_acquire), std::memory_order_release);   // stale backlog: the reconcile supersedes it
+            recoveredOv_ = ov; reconciling_ = true;
         }
+        if (reconciling_ && !reconcile(budget)) return kMaxForwardPerTick - budget;   // out of budget: continue next tick
+        const uint32_t tail = qTail_.load(std::memory_order_acquire);                // one tail snapshot: a refilling producer cannot stretch this call
+        for (uint32_t h = qHead_.load(std::memory_order_relaxed); budget && h != tail; ++h, --budget) {
+            const midi::MidiInputMessage m = q_[h % kQ];
+            qHead_.store(h + 1, std::memory_order_release);
+            forward(m);
+        }
+        return kMaxForwardPerTick - budget;
     }
+    uint32_t overflowCountForTest() const noexcept { return uint32_t(overflowSeq_.load(std::memory_order_acquire)); }
     std::vector<midi::MidiSourceInfo> enumerateSources() const noexcept override { return in_.enumerateSources(); }
     int  sourceCount() const noexcept override { return in_.sourceCount(); }
     bool selectSource(int i) noexcept override {
@@ -94,12 +109,51 @@ public:
     }
 private:
     static constexpr uint32_t kQ = 256;
-    void buffer(const midi::MidiInputMessage& m) noexcept {          // single producer: the CoreMIDI read thread, or injectForTest under mu_
+    // single producer: the CoreMIDI read thread, or injectForTest under mu_. The ground truth is updated BEFORE the enqueue attempt and the
+    // drop is published (overflowSeq_) AFTER it, so a consumer that sees the drop also sees the state that includes the dropped message.
+    void buffer(const midi::MidiInputMessage& m) noexcept {
+        track(m);
         const uint32_t t = qTail_.load(std::memory_order_relaxed);
-        if (t - qHead_.load(std::memory_order_acquire) >= kQ) return;
+        if (t - qHead_.load(std::memory_order_acquire) >= kQ) { overflowSeq_.store(++dropCount_, std::memory_order_release); return; }
         q_[t % kQ] = m;
         qTail_.store(t + 1, std::memory_order_release);
     }
+    void track(const midi::MidiInputMessage& m) noexcept {            // producer only: plain read-modify-write, published with release
+        const auto bit = [&](uint8_t n, bool on) {
+            auto& w = heldP_[(n >> 6) & 1]; const uint64_t b = 1ULL << (n & 63);
+            w.store(on ? (w.load(std::memory_order_relaxed) | b) : (w.load(std::memory_order_relaxed) & ~b), std::memory_order_release);
+        };
+        if (m.type == midi::MidiInMsgType::NoteOn) bit(m.data1 & 0x7F, true);
+        else if (m.type == midi::MidiInMsgType::NoteOff) bit(m.data1 & 0x7F, false);
+        else if (m.type == midi::MidiInMsgType::ControlChange && m.data1 == midi::kCcSustain) sustainP_.store(m.data2 >= 64, std::memory_order_release);
+    }
+    void forward(const midi::MidiInputMessage& m) noexcept {         // consumer: hand to the facade and remember what it has been told
+        const auto bit = [&](uint8_t n, bool on) { uint64_t& w = heldC_[(n >> 6) & 1]; const uint64_t b = 1ULL << (n & 63); w = on ? (w | b) : (w & ~b); };
+        if (m.type == midi::MidiInMsgType::NoteOn) bit(m.data1 & 0x7F, true);
+        else if (m.type == midi::MidiInMsgType::NoteOff) bit(m.data1 & 0x7F, false);
+        else if (m.type == midi::MidiInMsgType::ControlChange && m.data1 == midi::kCcSustain) sustainC_ = m.data2 >= 64;
+        if (sink_) sink_(m);
+    }
+    // true = reconciled (nothing left to send); false = budget exhausted
+    bool reconcile(uint32_t& budget) noexcept {
+        const uint64_t pm[2] = {heldP_[0].load(std::memory_order_acquire), heldP_[1].load(std::memory_order_acquire)};
+        const bool ps = sustainP_.load(std::memory_order_acquire);
+        const auto send = [&](midi::MidiInMsgType t, uint8_t d1, uint8_t d2) { if (!budget) return false; midi::MidiInputMessage m; m.type = t; m.data1 = d1; m.data2 = d2; forward(m); --budget; return true; };
+        if (sustainC_ && !ps && !send(midi::MidiInMsgType::ControlChange, midi::kCcSustain, 0)) return false;
+        for (int w = 0; w < 2; ++w) {
+            for (uint64_t x = heldC_[w] & ~pm[w]; x; x &= x - 1) if (!send(midi::MidiInMsgType::NoteOff, uint8_t(w * 64 + __builtin_ctzll(x)), 0)) return false;
+            for (uint64_t x = pm[w] & ~heldC_[w]; x; x &= x - 1) if (!send(midi::MidiInMsgType::NoteOn, uint8_t(w * 64 + __builtin_ctzll(x)), 100)) return false;
+        }
+        if (!sustainC_ && ps && !send(midi::MidiInMsgType::ControlChange, midi::kCcSustain, 127)) return false;
+        reconciling_ = false;
+        return true;
+    }
+    std::array<std::atomic<uint64_t>, 2> heldP_{};                    // producer: keys currently held (ground truth, includes dropped messages)
+    std::atomic<bool> sustainP_{false};
+    std::atomic<uint64_t> overflowSeq_{0};
+    uint64_t dropCount_ = 0;                                          // producer only
+    uint64_t heldC_[2] = {0, 0}; bool sustainC_ = false;              // consumer: what the facade has been told
+    uint64_t recoveredOv_ = 0; bool reconciling_ = false;
     std::array<midi::MidiInputMessage, kQ> q_{};
     std::atomic<uint32_t> qHead_{0}, qTail_{0};
     midi::CoreMidiIn& in_;
