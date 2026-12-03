@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <deque>
 #include <map>
 
 #include "exporters/korg/korg_style_smf.h"
@@ -53,18 +54,29 @@ std::size_t filterOctaveGhosts(std::vector<AimtNote>& notes, uint32_t ppqn, doub
         !std::isfinite(tempo_bpm) || tempo_bpm <= 0 || ppqn == 0)
         return 0;
     const uint64_t win = uint64_t(std::llround(o.window_ms / 1000.0 * tempo_bpm / 60.0 * ppqn));
-    std::vector<std::vector<size_t>> by_pitch(128);   // note indices per pitch
-    for (size_t i = 0; i < notes.size(); ++i) if (notes[i].pitch < 128) by_pitch[notes[i].pitch].push_back(i);
+    // Onset order (the parser guarantees it; sort indices only for direct callers that don't).
+    std::vector<size_t> order(notes.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    if (!std::is_sorted(notes.begin(), notes.end(), [](const AimtNote& a, const AimtNote& b) { return a.tick < b.tick; }))
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return notes[a].tick < notes[b].tick; });
+    // Per pitch: its notes in onset order, plus a sliding window [tick-win, tick+win] holding a monotonic max-velocity deque.
+    // Upper notes of pitch q+12 arrive in nondecreasing tick order, so each lower pitch q's window only moves forward: O(N).
+    struct Lane { std::vector<size_t> idx; size_t L = 0, R = 0; std::deque<size_t> mx; };   // idx positions; mx holds positions
+    std::vector<Lane> lane(128);
+    for (size_t i : order) if (notes[i].pitch < 128) lane[notes[i].pitch].idx.push_back(i);
     std::vector<bool> ghost(notes.size(), false);
     size_t removed = 0;
-    for (size_t i = 0; i < notes.size(); ++i) {
+    for (size_t i : order) {
         const auto& u = notes[i];
         if (u.pitch < 12 || u.pitch > 127) continue;
-        for (size_t j : by_pitch[u.pitch - 12]) {
-            const auto& l = notes[j];
-            const uint64_t d = l.tick > u.tick ? l.tick - u.tick : u.tick - l.tick;
-            if (d <= win && double(u.vel) <= double(l.vel) * o.vel_ratio) { ghost[i] = true; ++removed; break; }
+        Lane& q = lane[u.pitch - 12];
+        while (q.R < q.idx.size() && uint64_t{notes[q.idx[q.R]].tick} <= uint64_t{u.tick} + win) {
+            while (!q.mx.empty() && notes[q.idx[q.mx.back()]].vel <= notes[q.idx[q.R]].vel) q.mx.pop_back();
+            q.mx.push_back(q.R++);
         }
+        while (q.L < q.R && uint64_t{notes[q.idx[q.L]].tick} + win < u.tick) ++q.L;
+        while (!q.mx.empty() && q.mx.front() < q.L) q.mx.pop_front();
+        if (!q.mx.empty() && double(u.vel) <= double(notes[q.idx[q.mx.front()]].vel) * o.vel_ratio) { ghost[i] = true; ++removed; }
     }
     size_t k = 0;
     for (size_t i = 0; i < notes.size(); ++i) if (!ghost[i]) notes[k++] = notes[i];
@@ -119,7 +131,8 @@ GrooveExtractResult extractGroove(const AimtTranscription& tr, const GrooveOptio
                 if (note.tick < origin || note.tick >= origin + len) continue;
                 AimtNote m = note;
                 m.tick = uint32_t(note.tick - origin);
-                const uint64_t room = len - 1 > m.tick ? len - 1 - m.tick : 1;       // note-off <= len-1, dur >= 1
+                if (uint64_t{m.tick} + 2 > len) { ++res.dropped_boundary_notes; continue; }   // needs dur>=1 and note-off<=len-1: start <= len-2
+                const uint64_t room = len - 1 - m.tick;                                      // >= 1
                 if (m.dur > room) { m.dur = uint32_t(room); ++res.wrap_clamped_notes; }
                 out.push_back(m);
             }

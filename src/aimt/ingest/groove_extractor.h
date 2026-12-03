@@ -40,6 +40,7 @@ struct GrooveExtractResult {
     std::vector<SectionWindow> windows;
     std::size_t ghosts_removed = 0;
     // Loopability at the wrap point (last onset -> first onset of each included track), averaged per (section, track).
+    uint32_t dropped_boundary_notes = 0;         // notes starting at tick >= loop length - 1 (no room for dur>=1 before the loop end); counted before stats
     uint32_t wrap_clamped_notes = 0;             // note-offs shortened to fit inside the loop
     double wrap_pitch_jump_mean = 0;             // semitones; chord-driven tracks only
     double wrap_velocity_delta_mean = 0;

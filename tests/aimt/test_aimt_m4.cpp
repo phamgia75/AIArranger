@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <chrono>
 #include <set>
 #include <string>
 #include <vector>
@@ -270,10 +271,49 @@ static void testGroove() {
     }
 }
 
+static void testRound2() {
+    // P2-1: a note starting on the last tick of the loop cannot hold dur>=1 and note_off<=len-1: dropped + counted BEFORE wrap stats.
+    auto bt = [](uint32_t last_tick) {
+        AimtTranscription t;
+        t.ppqn = kPpqn; t.tempo_bpm = 120; t.num = 4; t.den = 4;
+        t.sections.push_back({"s", 0, 1, 0, "main"});
+        auto b = mk("BASS", korg::kBassCh, "s", 0.9);
+        b.notes = {{0, 100, 40, 100, 1.f}, {last_tick, 1, 50, 10, 1.f}};
+        t.tracks.push_back(b);
+        return t;
+    };
+    GrooveOptions o; o.target_bars = 1;
+    const auto r = extractGroove(bt(kBar - 1), o);
+    CHECK(r.ok && r.ingest.emitted_notes == 1);
+    CHECK(r.wrap_velocity_delta_mean == 0 && r.wrap_pitch_jump_mean == 0);       // the dropped note must not feed the wrap stats
+    CHECK(r.dropped_boundary_notes == 1 && r.ingest.dropped_notes == 0);        // NEWAPI
+    const auto k = extractGroove(bt(kBar - 2), o);                               // len-2 with dur 1 is the last legal start
+    CHECK(k.ok && k.ingest.emitted_notes == 2 && k.wrap_velocity_delta_mean == 90 && k.wrap_pitch_jump_mean == 10);
+    CHECK(k.dropped_boundary_notes == 0);                                        // NEWAPI
+
+    // P2-5: 65,536-note track, 32,768 low + 32,768 octave-higher notes all OUTSIDE the 25 ms window: nothing removed, and fast.
+    std::vector<AimtNote> n;
+    for (uint32_t i = 0; i < 32768; ++i) { n.push_back({i * 100, 10, 48, 90, 1.f}); n.push_back({i * 100 + 50, 10, 60, 30, 1.f}); }
+    GhostFilterOptions on; on.enabled = true;
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::size_t removed = filterOctaveGhosts(n, 480, 120, on);
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(removed == 0 && n.size() == 65536);
+    std::printf("ghost filter 65536 notes: %.4f s\n", secs);
+    CHECK(secs < 0.25);
+    // ... and a dense case still removes exactly the ghosts (upper note inside the window of a stronger lower note)
+    std::vector<AimtNote> m;
+    for (uint32_t i = 0; i < 1000; ++i) { m.push_back({i * 100, 10, 48, 90, 1.f}); m.push_back({i * 100 + 10, 10, 60, uint8_t(i % 2 ? 30 : 80), 1.f}); }
+    CHECK(filterOctaveGhosts(m, 480, 120, on) == 500 && m.size() == 1500);
+    std::vector<AimtNote> uns{{500, 10, 60, 30, 1.f}, {490, 10, 48, 90, 1.f}, {0, 10, 61, 30, 1.f}};   // unsorted input still decided on onset distance
+    CHECK(filterOctaveGhosts(uns, 480, 120, on) == 1 && uns.size() == 2);
+}
+
 int main() {
     testLoso();
     testGhost();
     testGroove();
+    testRound2();
     std::printf(g_fail ? "test_aimt_m4: FAILED (%d)\n" : "test_aimt_m4: OK\n", g_fail);
     return g_fail ? 1 : 0;
 }

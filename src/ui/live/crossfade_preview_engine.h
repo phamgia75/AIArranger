@@ -3,7 +3,7 @@
 // Original <-> MIDI equal-power crossfade preview (header-only, no JUCE, no other project dependency).
 //
 // Off-RT: ReferenceAudioBuffer (immutable PCM + precomputed waveform peaks) is built / loaded on a worker thread and
-// published with publishReference(). RT: renderBlock() mixes the looping reference with the engine's MIDI bus using one
+// published with publishBuffer() (by value: the engine validates it and owns an immutable snapshot). RT: renderBlock() mixes the looping reference with the engine's MIDI bus using one
 // atomic balance. renderBlock() takes no lock, allocates nothing, makes no syscall and never emits NaN/Inf.
 //
 // Publication: single-reader hazard pointer. The audio thread announces the buffer it is reading in hazard_; the
@@ -19,6 +19,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,72 +28,99 @@ namespace ai_arranger::ui::live {
 inline constexpr std::size_t kPeakBins = 512;
 inline constexpr std::size_t kMaxReferenceFileBytes = 64u * 1024u * 1024u;
 inline constexpr double kMaxReferenceSeconds = 600.0;
-inline constexpr float kMaxReferenceSample = 1.0e6f;
 
+// Plain value type: build it anywhere, then hand it BY VALUE to CrossfadePreviewEngine::publishBuffer(), which validates it
+// and copies it into an immutable snapshot that only the engine owns. `peaks` is recomputed by the engine, never trusted.
 struct ReferenceAudioBuffer {
     uint32_t sample_rate = 0;
     uint64_t num_frames = 0;
-    std::vector<float> left, right;      // equal length; mono is duplicated
+    std::vector<float> left, right;      // both exactly num_frames long; mono is duplicated
     std::vector<float> peaks;            // kPeakBins values in [0,1], normalised to the loudest bin
-    uint64_t generation = 0;             // set by the engine at publish
 
-    // Validates (finite samples, sane rate/length) and precomputes peaks. nullptr + error on failure.
-    static std::shared_ptr<ReferenceAudioBuffer> fromPcm(uint32_t rate, std::vector<float> l, std::vector<float> r, std::string& err) {
-        if (rate < 4000 || rate > 192000) { err = "sample rate outside [4000,192000]"; return nullptr; }
-        if (l.empty() || l.size() != r.size()) { err = "empty or mismatched channels"; return nullptr; }
-        if (double(l.size()) / rate > kMaxReferenceSeconds) { err = "audio longer than 600 s"; return nullptr; }
-        auto b = std::make_shared<ReferenceAudioBuffer>();
-        b->sample_rate = rate;
-        b->num_frames = l.size();
-        b->left = std::move(l);
-        b->right = std::move(r);
-        b->peaks.assign(kPeakBins, 0.f);
-        const std::size_t n = b->left.size();
+    // Empty string when valid, else the reason. Every sample must be finite and in [-1,1].
+    static std::string validate(const ReferenceAudioBuffer& b, const std::atomic<bool>* cancel = nullptr) {
+        if (b.sample_rate < 4000 || b.sample_rate > 192000) return "sample rate outside [4000,192000]";
+        if (b.num_frames == 0) return "empty audio";
+        if (b.left.size() != b.num_frames || b.right.size() != b.num_frames) return "channel length does not match num_frames";
+        if (double(b.num_frames) / b.sample_rate > kMaxReferenceSeconds) return "audio longer than 600 s";
+        for (std::size_t i = 0; i < b.left.size(); ++i) {
+            if ((i & 0xFFFF) == 0 && cancel && cancel->load()) return "cancelled";
+            if (!(std::fabs(b.left[i]) <= 1.0f) || !(std::fabs(b.right[i]) <= 1.0f)) return "NaN/Inf or sample outside [-1,1]";   // NaN fails <=
+        }
+        return {};
+    }
+
+    static void computePeaks(ReferenceAudioBuffer& b) {          // requires validate() == ""
+        b.peaks.assign(kPeakBins, 0.f);
+        const std::size_t n = b.left.size();
         float mx = 0.f;
         for (std::size_t i = 0; i < kPeakBins; ++i) {
             const std::size_t s = i * n / kPeakBins;
             const std::size_t e = std::min(n, std::max(s + 1, (i + 1) * n / kPeakBins));
-            if (s >= n) break;
             float p = 0.f;
-            for (std::size_t k = s; k < e; ++k) {
-                const float a = std::fabs(b->left[k]), c = std::fabs(b->right[k]);
-                if (!std::isfinite(a) || !std::isfinite(c) || a > kMaxReferenceSample || c > kMaxReferenceSample) { err = "NaN/Inf or absurd-magnitude sample"; return nullptr; }
-                p = std::max(p, std::max(a, c));
-            }
-            b->peaks[i] = p;
+            for (std::size_t k = s; k < e; ++k) p = std::max(p, std::max(std::fabs(b.left[k]), std::fabs(b.right[k])));
+            b.peaks[i] = p;
             mx = std::max(mx, p);
         }
-        if (mx > 0.f) for (auto& p : b->peaks) p /= mx;
+        if (mx > 0.f) for (auto& p : b.peaks) p /= mx;
+    }
+
+    static std::optional<ReferenceAudioBuffer> fromPcm(uint32_t rate, std::vector<float> l, std::vector<float> r, std::string& err,
+                                                       const std::atomic<bool>* cancel = nullptr) {
+        ReferenceAudioBuffer b;
+        b.sample_rate = rate;
+        b.num_frames = l.size();
+        b.left = std::move(l);
+        b.right = std::move(r);
+        err = validate(b, cancel);
+        if (!err.empty()) return std::nullopt;
+        computePeaks(b);
         return b;
     }
 
-    // RIFF/WAVE PCM16/24/32 or float32, mono/stereo. Fail-closed on anything malformed.
-    static std::shared_ptr<ReferenceAudioBuffer> fromWavBytes(const uint8_t* d, std::size_t size, std::string& err) {
+    // RIFF/WAVE PCM16/24/32 or float32 (plain or WAVE_FORMAT_EXTENSIBLE), mono/stereo. Fail-closed on anything malformed.
+    // Chunk parsing is bounded by the DECLARED RIFF size, not just the file size.
+    static std::optional<ReferenceAudioBuffer> fromWavBytes(const uint8_t* d, std::size_t size, std::string& err,
+                                                            const std::atomic<bool>* cancel = nullptr) {
         auto u16 = [&](std::size_t o) { return uint32_t(d[o]) | uint32_t(d[o + 1]) << 8; };
         auto u32 = [&](std::size_t o) { return u16(o) | u16(o + 2) << 16; };
-        if (size < 12 || size > kMaxReferenceFileBytes || std::memcmp(d, "RIFF", 4) != 0 || std::memcmp(d + 8, "WAVE", 4) != 0) { err = "not a RIFF/WAVE file"; return nullptr; }
+        if (size < 12 || size > kMaxReferenceFileBytes || std::memcmp(d, "RIFF", 4) != 0 || std::memcmp(d + 8, "WAVE", 4) != 0) { err = "not a RIFF/WAVE file"; return std::nullopt; }
+        const uint64_t riff_size = u32(4);
+        if (riff_size < 4 || 8 + riff_size > size) { err = "RIFF size is inconsistent with the file size"; return std::nullopt; }
+        const std::size_t end = std::size_t(8 + riff_size);        // container_end: nothing is read past it
         uint32_t tag = 0, ch = 0, rate = 0, align = 0, bits = 0;
         std::size_t doff = 0, dlen = 0;
         bool fmt = false, data = false;
-        for (std::size_t pos = 12; pos + 8 <= size && !(fmt && data);) {
+        for (std::size_t pos = 12; pos + 8 <= end && !(fmt && data);) {
             const std::size_t csz = u32(pos + 4), body = pos + 8;
-            if (csz > size - body) { err = "truncated chunk"; return nullptr; }
+            if (csz > end - body) { err = "chunk exceeds the RIFF container"; return std::nullopt; }
             if (std::memcmp(d + pos, "fmt ", 4) == 0) {
-                if (csz < 16) { err = "short fmt chunk"; return nullptr; }
+                if (csz < 16) { err = "short fmt chunk"; return std::nullopt; }
                 tag = u16(body); ch = u16(body + 2); rate = u32(body + 4); align = u16(body + 12); bits = u16(body + 14); fmt = true;
+                if (tag == 0xFFFE) {                                 // WAVE_FORMAT_EXTENSIBLE: only the two standard subformats
+                    if (csz < 40) { err = "short extensible fmt chunk"; return std::nullopt; }
+                    const uint32_t cb = u16(body + 16);
+                    if (cb < 22 || cb > csz - 18) { err = "bad extensible cbSize"; return std::nullopt; }
+                    if (u16(body + 18) != bits) { err = "wValidBitsPerSample differs from bits per sample"; return std::nullopt; }
+                    const uint32_t sub = u16(body + 24);
+                    const uint8_t guid_tail[14]  /* GUID bytes 2..15 */ = {0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71};
+                    if ((sub != 1 && sub != 3) || std::memcmp(d + body + 26, guid_tail, 14) != 0) { err = "unsupported extensible subformat"; return std::nullopt; }
+                    tag = sub;
+                }
             } else if (std::memcmp(d + pos, "data", 4) == 0) { doff = body; dlen = csz; data = true; }
             pos = body + csz + (csz & 1u);
         }
-        if (!fmt || !data) { err = "missing fmt or data chunk"; return nullptr; }
-        if ((tag != 1 && tag != 3) || ch < 1 || ch > 2 || !((tag == 1 && (bits == 16 || bits == 24 || bits == 32)) || (tag == 3 && bits == 32))) { err = "unsupported WAV format"; return nullptr; }
+        if (!fmt || !data) { err = "missing fmt or data chunk"; return std::nullopt; }
+        if ((tag != 1 && tag != 3) || ch < 1 || ch > 2 || !((tag == 1 && (bits == 16 || bits == 24 || bits == 32)) || (tag == 3 && bits == 32))) { err = "unsupported WAV format"; return std::nullopt; }
         const uint32_t bp = bits / 8;
-        if (align != ch * bp || dlen % align != 0 || dlen == 0) { err = "inconsistent block alignment or empty data"; return nullptr; }
-        if (rate < 4000 || rate > 192000) { err = "sample rate outside [4000,192000]"; return nullptr; }
+        if (align != ch * bp || dlen % align != 0 || dlen == 0) { err = "inconsistent block alignment or empty data"; return std::nullopt; }
+        if (rate < 4000 || rate > 192000) { err = "sample rate outside [4000,192000]"; return std::nullopt; }
         const std::size_t frames = dlen / align;
-        if (double(frames) / rate > kMaxReferenceSeconds) { err = "audio longer than 600 s"; return nullptr; }
+        if (double(frames) / rate > kMaxReferenceSeconds) { err = "audio longer than 600 s"; return std::nullopt; }
         std::vector<float> c0(frames), c1(frames);
         const uint8_t* p = d + doff;
         for (std::size_t i = 0; i < frames; ++i) {
+            if ((i & 0xFFFF) == 0 && cancel && cancel->load()) { err = "cancelled"; return std::nullopt; }
             float v[2] = {0.f, 0.f};
             for (uint32_t c = 0; c < ch; ++c, p += bp) {
                 const std::size_t o = std::size_t(p - d);
@@ -104,26 +132,28 @@ struct ReferenceAudioBuffer {
             c0[i] = v[0];
             c1[i] = ch == 2 ? v[1] : v[0];
         }
-        return fromPcm(rate, std::move(c0), std::move(c1), err);
+        return fromPcm(rate, std::move(c0), std::move(c1), err, cancel);   // rejects NaN/Inf and |x| > 1 (float WAVs)
     }
 
     // O_RDONLY|O_NONBLOCK|O_CLOEXEC + fstat(S_ISREG): never blocks on a FIFO/device, never reads more than the cap.
-    static std::shared_ptr<ReferenceAudioBuffer> loadWav(const std::string& path, std::string& err) {
+    // `cancel` is polled between 1 MiB reads and during decode, so a superseded load stops promptly.
+    static std::optional<ReferenceAudioBuffer> loadWav(const std::string& path, std::string& err, const std::atomic<bool>* cancel = nullptr) {
         const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        if (fd < 0) { err = "cannot open file"; return nullptr; }
+        if (fd < 0) { err = "cannot open file"; return std::nullopt; }
         struct stat st;
-        if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) { ::close(fd); err = "not a regular file"; return nullptr; }
-        if (st.st_size <= 0 || std::size_t(st.st_size) > kMaxReferenceFileBytes) { ::close(fd); err = "file empty or exceeds the 64 MiB cap"; return nullptr; }
+        if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) { ::close(fd); err = "not a regular file"; return std::nullopt; }
+        if (st.st_size <= 0 || std::size_t(st.st_size) > kMaxReferenceFileBytes) { ::close(fd); err = "file empty or exceeds the 64 MiB cap"; return std::nullopt; }
         std::vector<uint8_t> buf(std::size_t(st.st_size));
         std::size_t got = 0;
         while (got < buf.size()) {
-            const ssize_t r = ::read(fd, buf.data() + got, buf.size() - got);
+            if (cancel && cancel->load()) { ::close(fd); err = "cancelled"; return std::nullopt; }
+            const ssize_t r = ::read(fd, buf.data() + got, std::min<std::size_t>(buf.size() - got, 1u << 20));
             if (r <= 0) break;
             got += std::size_t(r);
         }
         ::close(fd);
-        if (got != buf.size()) { err = "read error or file changed while reading"; return nullptr; }
-        return fromWavBytes(buf.data(), buf.size(), err);
+        if (got != buf.size()) { err = "read error or file changed while reading"; return std::nullopt; }
+        return fromWavBytes(buf.data(), buf.size(), err, cancel);
     }
 };
 
@@ -163,17 +193,31 @@ public:
     // ── off-RT (UI / loader threads; serialised by an internal mutex that renderBlock never touches) ──
     void setSampleRate(double sr) noexcept { if (sr >= 4000 && sr <= 192000) sampleRate_.store(sr); }
     // nullptr clears the reference (MIDI-only passthrough). The playhead restarts at 0.
-    void publishReference(std::shared_ptr<ReferenceAudioBuffer> b) {
+    // Validates strictly (see ReferenceAudioBuffer::validate); an invalid buffer is NOT published and `err` says why.
+    // The engine copies it into a fresh immutable snapshot with its own generation, so the caller keeps no handle to
+    // anything the audio thread can read. The playhead restarts at 0.
+    bool publishBuffer(ReferenceAudioBuffer b, std::string* err = nullptr) {
+        const std::string e = ReferenceAudioBuffer::validate(b);
+        if (!e.empty()) { if (err) *err = e; return false; }
+        ReferenceAudioBuffer::computePeaks(b);
         std::lock_guard<std::mutex> lk(mu_);
-        if (b) b->generation = ++nextGen_;
-        owned_.push_back(b);
-        current_.store(b.get());
-        latest_ = b;
+        auto snap = std::shared_ptr<const PublishedSnapshot>(new PublishedSnapshot{std::move(b), ++nextGen_});
+        owned_.push_back(snap);
+        current_.store(snap.get());
+        latest_ = std::move(snap);
+        reclaimLocked();
+        return true;
+    }
+    // MIDI-only passthrough again.
+    void clearReference() {
+        std::lock_guard<std::mutex> lk(mu_);
+        current_.store(nullptr);
+        latest_.reset();
         reclaimLocked();
     }
     std::vector<float> peaksSnapshot() const {
         std::lock_guard<std::mutex> lk(mu_);
-        return latest_ ? latest_->peaks : std::vector<float>{};
+        return latest_ ? latest_->buffer.peaks : std::vector<float>{};
     }
     bool hasReference() const noexcept { return current_.load() != nullptr; }
 
@@ -182,8 +226,8 @@ public:
     void renderBlock(const float* midiL, const float* midiR, float* outL, float* outR, int n) noexcept {
         if (n <= 0) return;
         const float target = balance_.load();
-        const ReferenceAudioBuffer* ref = acquire();
-        if (!ref || ref->sample_rate != uint32_t(sampleRate_.load() + 0.5)) {   // no/mismatched reference: Phase 7.1 MIDI-only passthrough
+        const PublishedSnapshot* snap = acquire();
+        if (!snap || snap->buffer.num_frames == 0 || snap->buffer.sample_rate != uint32_t(sampleRate_.load() + 0.5)) {   // no/mismatched reference: Phase 7.1 MIDI-only passthrough
             for (int i = 0; i < n; ++i) {
                 const float a = midiL[i], b = midiR[i];
                 outL[i] = std::isfinite(a) ? a : 0.f;
@@ -194,8 +238,9 @@ public:
             rampFrom_ = target;
             return;
         }
-        if (ref->generation != lastGen_) { lastGen_ = ref->generation; playheadFrame_.store(0); }
-        const uint64_t len = ref->num_frames;
+        const ReferenceAudioBuffer* ref = &snap->buffer;
+        if (snap->generation != lastGen_) { lastGen_ = snap->generation; playheadFrame_.store(0); }
+        const uint64_t len = ref->num_frames;     // > 0: publishBuffer rejects empty buffers
         uint64_t ph = playheadFrame_.load() % len;
         // Process in chunks (<= kChunk) through a stack scratch pair so the ramp/mix code stays allocation-free.
         constexpr int kChunk = 256;
@@ -220,9 +265,12 @@ public:
 
 private:
     // Announce-then-validate; a publish between the two makes us retry once (bounded), then fall back to passthrough.
-    const ReferenceAudioBuffer* acquire() noexcept {
+    // Immutable once built; owned only by the engine (publishers hold it via shared_ptr, the audio thread via hazard_).
+    struct PublishedSnapshot { const ReferenceAudioBuffer buffer; const uint64_t generation; };
+
+    const PublishedSnapshot* acquire() noexcept {
         for (int k = 0; k < 2; ++k) {
-            const ReferenceAudioBuffer* p = current_.load();
+            const PublishedSnapshot* p = current_.load();
             hazard_.store(p);
             if (current_.load() == p) return p;
         }
@@ -230,10 +278,10 @@ private:
         return nullptr;
     }
     void reclaimLocked() {
-        const ReferenceAudioBuffer* cur = current_.load();
-        const ReferenceAudioBuffer* hz = hazard_.load();
+        const PublishedSnapshot* cur = current_.load();
+        const PublishedSnapshot* hz = hazard_.load();
         owned_.erase(std::remove_if(owned_.begin(), owned_.end(),
-                                    [&](const std::shared_ptr<ReferenceAudioBuffer>& s) { return s.get() != cur && s.get() != hz && s != latest_; }),
+                                    [&](const std::shared_ptr<const PublishedSnapshot>& s) { return s.get() != cur && s.get() != hz && s != latest_; }),
                      owned_.end());
         // A retired buffer still announced by the reader is kept until the next publish; `latest_` keeps UI snapshots valid.
     }
@@ -241,10 +289,10 @@ private:
     std::atomic<float> balance_{1.0f};                       // 0 = Original, 1 = MIDI (default: MIDI only)
     std::atomic<uint64_t> playheadFrame_{0};
     std::atomic<double> sampleRate_{48000.0};
-    std::atomic<const ReferenceAudioBuffer*> current_{nullptr}, hazard_{nullptr};
+    std::atomic<const PublishedSnapshot*> current_{nullptr}, hazard_{nullptr};
     mutable std::mutex mu_;                                  // publishers/UI only
-    std::vector<std::shared_ptr<ReferenceAudioBuffer>> owned_;
-    std::shared_ptr<ReferenceAudioBuffer> latest_;
+    std::vector<std::shared_ptr<const PublishedSnapshot>> owned_;
+    std::shared_ptr<const PublishedSnapshot> latest_;
     uint64_t nextGen_ = 0;
     uint64_t lastGen_ = 0;                                   // audio thread only
     float rampFrom_ = 1.0f;                                  // audio thread only

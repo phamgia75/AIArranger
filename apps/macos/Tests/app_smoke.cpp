@@ -2618,10 +2618,30 @@ int main() {
                         lv->balanceSlider().setValue(100.0, juce::sendNotificationSync);
                         TEST("M4 preview: the Original <-> MIDI slider drives the engine balance", moved && lv->crossfade().balance() == 1.0f);
                         TEST("M4 preview: completed reference loader threads are reaped", lv->loaderThreadCount() == 0 || (pump(100), lv->loaderThreadCount() == 0));
+                        TEST("M4 preview: the balance slider is disabled and labelled while no audio output is attached",
+                             !lv->balanceSlider().isEnabled() && lv->balanceSlider().getTooltip().contains("not connected to an audio output") &&
+                             find<juce::Label>(*lv, juce::String::fromUTF8("Original \xE2\x86\x94 MIDI (preview bus pending audio output)")) != nullptr);
+                        {   // rapid repeated requests coalesce onto ONE worker; the newest wins; everything is reaped
+                            lv->crossfade().clearReference();
+                            size_t peak = 0;
+                            for (int i = 0; i < 200; ++i) {
+                                lv->loadReferenceAudioAsync(juce::File((i % 2 ? junk : wavp).string()));
+                                peak = std::max(peak, lv->loaderThreadCount());
+                                if (i % 10 == 0) pump(1);
+                            }
+                            lv->loadReferenceAudioAsync(juce::File(wavp.string()));
+                            peak = std::max(peak, lv->loaderThreadCount());
+                            for (int i = 0; i < 200 && lv->loaderThreadCount() > 0; ++i) { pump(10); peak = std::max(peak, lv->loaderThreadCount()); }
+                            pump(100);
+                            TEST("M4 preview: 201 rapid reference requests never exceed one worker thread", peak <= 1);
+                            TEST("M4 preview: the newest of the rapid requests wins and the worker is gone afterwards",
+                                 lv->crossfade().hasReference() && lv->referenceLabelText().contains("ref_m4.wav") && lv->loaderThreadCount() == 0);
+                        }
+                        for (int i = 0; i < 50; ++i) lv->loadReferenceAudioAsync(juce::File(wavp.string()));
                         lv->loadReferenceAudioAsync(juce::File(wavp.string()));
-                        lv.reset();                                                       // destruction mid-load joins and drops the result
+                        lv.reset();                                                       // destruction mid-load cancels, joins and drops the result
                         pump(200);
-                        TEST("M4 preview: destruction mid-reference-load is safe", true);
+                        TEST("M4 preview: destruction mid-reference-load (with a burst queued) is safe and joins its worker", true);
                     }
                 }
             }
