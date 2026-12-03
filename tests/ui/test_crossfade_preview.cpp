@@ -237,8 +237,13 @@ int main() {
             auto f = withTail(junk(100, 10));                                      CHECK(!ReferenceAudioBuffer::fromWavBytes(f.data(), f.size(), e));   // declares more than the container holds
             std::vector<uint8_t> dupd{'d', 'a', 't', 'a', 2, 0, 0, 0, 0, 0};
             auto g = withTail(dupd);                                               CHECK(!ReferenceAudioBuffer::fromWavBytes(g.data(), g.size(), e));   // duplicate data chunk
-            auto h = good; h.insert(h.begin() + 12, {'f', 'm', 't', ' ', 0, 0, 0, 0});   // duplicate (empty) fmt chunk before the real one
-            h = setRiff(h, uint32_t(h.size() - 8));                                CHECK(!ReferenceAudioBuffer::fromWavBytes(h.data(), h.size(), e));
+            auto h = good;                                                          // two VALID 16-byte fmt chunks, then data
+            h.insert(h.begin() + 36, good.begin() + 12, good.begin() + 36);          // copy of the 24-byte fmt chunk right after the first
+            h = setRiff(h, uint32_t(h.size() - 8));
+            CHECK(!ReferenceAudioBuffer::fromWavBytes(h.data(), h.size(), e) && e.find("duplicate fmt") != std::string::npos);
+            auto z = good; z.insert(z.begin() + 12, {'f', 'm', 't', ' ', 0, 0, 0, 0});   // zero-length fmt: its own failure, "short fmt"
+            z = setRiff(z, uint32_t(z.size() - 8));
+            CHECK(!ReferenceAudioBuffer::fromWavBytes(z.data(), z.size(), e) && e.find("short fmt") != std::string::npos);
         }
         {   // RIFF odd-length chunks need their pad byte inside the container
             const std::vector<uint8_t> three{0x00, 0x00, 0x40};
