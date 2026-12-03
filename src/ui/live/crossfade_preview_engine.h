@@ -269,10 +269,14 @@ public:
     // ── RT audio thread ──────────────────────────────────────────────
     // midiL/midiR: the engine's MIDI-rendered bus. out* may alias midi*. n <= 0 is a no-op.
     void renderBlock(const float* midiL, const float* midiR, float* outL, float* outR, int n) noexcept {
+        renderBlock(midiL, midiR, outL, outR, n, playing_.load());
+    }
+    // `playing` comes from the caller (the host's single-word transport gate); the engine's own playing_ flag is not consulted.
+    void renderBlock(const float* midiL, const float* midiR, float* outL, float* outR, int n, bool playing) noexcept {
         if (n <= 0) return;
         const float target = balance_.load();
         if (resetPending_.exchange(false)) playheadFrame_.store(0);
-        const PublishedSnapshot* snap = playing_.load() ? acquire() : nullptr;   // stopped: Original bus silent, MIDI bus unchanged
+        const PublishedSnapshot* snap = playing ? acquire() : nullptr;   // stopped: Original bus silent, MIDI bus unchanged
         if (!snap || snap->buffer.num_frames == 0 || snap->buffer.sample_rate != uint32_t(sampleRate_.load() + 0.5)) {   // no/mismatched reference: Phase 7.1 MIDI-only passthrough
             for (int i = 0; i < n; ++i) {
                 const float a = midiL[i], b = midiR[i];

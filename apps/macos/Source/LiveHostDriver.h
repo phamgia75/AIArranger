@@ -18,6 +18,7 @@
 // No malloc / lock / ObjC in the timer callback or the CoreMIDI read callback. The
 // tick's snapshot publish is a lock-free seqlock (session/seqlock_snapshot.h).
 
+#include <mutex>
 #include <juce_core/juce_core.h>
 #include "session/live_engine_facade.h"
 #include "engine/midi/coremidi_in.h"
@@ -26,9 +27,32 @@
 
 namespace ai_arranger::app {
 
+// Forwards everything to the real CoreMidiIn and keeps a copy of the facade's sink, so a test can deliver a synthetic message
+// to it exactly as the read thread would (apps/macos only; src/engine is untouched). Delivery is serialised with setSink().
+class InputTap final : public midi::IMidiInputSource {
+public:
+    explicit InputTap(midi::CoreMidiIn& in) : in_(in) {}
+    void setSink(MessageSink s) noexcept override {
+        if (s == nullptr) { in_.setSink(nullptr); std::lock_guard<std::mutex> lk(mu_); sink_ = nullptr; return; }
+        { std::lock_guard<std::mutex> lk(mu_); sink_ = s; }
+        in_.setSink(std::move(s));
+    }
+    std::vector<midi::MidiSourceInfo> enumerateSources() const noexcept override { return in_.enumerateSources(); }
+    int  sourceCount() const noexcept override { return in_.sourceCount(); }
+    bool selectSource(int i) noexcept override { return in_.selectSource(i); }
+    int  selectedSource() const noexcept override { return in_.selectedSource(); }
+    bool hasLiveSource() const noexcept override { return in_.hasLiveSource(); }
+    uint64_t receivedCount() const noexcept override { return in_.receivedCount(); }
+    void injectForTest(const midi::MidiInputMessage& m) { std::lock_guard<std::mutex> lk(mu_); if (sink_) sink_(m); }
+private:
+    midi::CoreMidiIn& in_;
+    std::mutex mu_;
+    MessageSink sink_;
+};
+
 class LiveHostDriver : private juce::HighResolutionTimer {
 public:
-    LiveHostDriver() : facade_(&midi_in_, &midi_out_) {}
+    LiveHostDriver() : facade_(&input_tap_, &midi_out_) {}
     ~LiveHostDriver() override { stop(); }
 
     void start() {
@@ -127,6 +151,7 @@ public:
     session::LiveEngineFacade&    facade()  noexcept { return facade_; }
     midi::CoreMidiIn&             midiIn()  noexcept { return midi_in_; }
     midi::CoreMidiOutputProvider& midiOut() noexcept { return midi_out_; }
+    InputTap&                     inputTap() noexcept { return input_tap_; }
     bool isRunning() const noexcept { return running_; }
     // Called on the engine tick thread right after every tick (atomics only, no allocation or lock). Set before start().
     void setTickHook(void (*fn)(void*), void* ctx) noexcept { tickHook_ = fn; tickCtx_ = ctx; }
@@ -146,6 +171,7 @@ private:
     // Declared before facade_: the facade constructor captures &midi_in_/&midi_out_.
     midi::CoreMidiIn             midi_in_;
     midi::CoreMidiOutputProvider midi_out_;
+    InputTap                     input_tap_{midi_in_};
     chord::FingeredDetector      detector_;
     session::LiveEngineFacade    facade_;
     void (*tickHook_)(void*) = nullptr;

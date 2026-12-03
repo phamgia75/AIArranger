@@ -442,6 +442,27 @@ int main() {
         e.resetPlayhead();                                          // public, atomic
     }
 
+    // ── AIMT-M4B round 4: the host's gate is passed per block; the engine's own playing_ flag is not consulted ──
+    {
+        CrossfadePreviewEngine e;
+        e.setSampleRate(48000);
+        e.publishBuffer(sine(48000, 4800, 0.5f));
+        e.setBalance(0.f);
+        std::vector<float> mL(256, 0.25f), mR(256, 0.25f), oL(256), oR(256);
+        e.setPlaying(true);                                        // engine flag says playing...
+        e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), 256, false);   // ...but the gate says no: bit-exact MIDI bus
+        bool pass = true;
+        for (int i = 0; i < 256; ++i) pass = pass && oL[i] == 0.25f && oR[i] == 0.25f;
+        CHECK(pass);
+        e.setPlaying(false);
+        e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), 256, true);    // gate allows: reference sounds even though the flag is false
+        CHECK(std::fabs(oL[255]) > 0.f && oL[255] != 0.25f);
+        t_allocs = 0; t_count = true;
+        for (int k = 0; k < 100; ++k) e.renderBlock(mL.data(), mR.data(), oL.data(), oR.data(), 256, k & 1);
+        t_count = false;
+        CHECK(t_allocs == 0);
+    }
+
     // ── AIMT-M4B: production mix callback: balance law, transport gate, zero allocation ──
     {
         CrossfadePreviewEngine e;

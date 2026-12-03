@@ -61,14 +61,6 @@ public:
         accepting_.store(sink_ != nullptr, std::memory_order_release);
     }
 
-    // Test seam: deliver one message to the sink exactly like readProc does (guarded by in_flight_), without a CoreMIDI source.
-    void injectForTest(const MidiInputMessage& m) noexcept {
-        in_flight_.fetch_add(1, std::memory_order_acquire);
-        std::atomic_thread_fence(std::memory_order_seq_cst);
-        if (accepting_.load(std::memory_order_acquire) && sink_) sink_(m);
-        in_flight_.fetch_sub(1, std::memory_order_release);
-    }
-
     uint64_t receivedCount() const noexcept override {
         return received_.load(std::memory_order_relaxed);
     }

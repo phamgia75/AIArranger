@@ -92,9 +92,9 @@ LiveHostComponent::LiveHostComponent() {
     // Transport + section controls: each posts a lock-free facade command.
     // The engine's playing flag is driven at every transition (not by the 30 Hz timer, which can miss Stop/Start pairs).
     // Sync Start only ARMS the engine: the reference starts when the engine really plays (first chord), see syncReferenceTransportNow().
-    startBtn_.onClick  = [this] { refHeld_.store(false); crossfade_.setPlaying(true); driver_.facade().transportStart(); };
-    stopBtn_.onClick   = [this] { crossfade_.setPlaying(false); driver_.facade().transportStop(); syncReferenceTransportNow(); };
-    syncBtn_.onClick   = [this] { refHeld_.store(false); driver_.facade().syncStart(); syncReferenceTransportNow(); };
+    startBtn_.onClick  = [this] { if (failStartsForTest_.load() > 0) { failStartsForTest_.fetch_sub(1); return; } driver_.facade().transportStart(); };   // the reference starts only when the engine confirms it is playing
+    stopBtn_.onClick   = [this] { driver_.facade().transportStop(); syncReferenceTransportNow(); };
+    syncBtn_.onClick   = [this] { driver_.facade().syncStart(); syncReferenceTransportNow(); };
     introBtn_.onClick  = [this] { driver_.facade().intro(1); };
     intro2Btn_.onClick = [this] { driver_.facade().intro(2); };
     intro3Btn_.onClick = [this] { driver_.facade().intro(3); };
@@ -107,7 +107,7 @@ LiveHostComponent::LiveHostComponent() {
     endingBtn_.onClick = [this] { driver_.facade().ending(1); };
     ending2Btn_.onClick = [this] { driver_.facade().ending(2); };
     ending3Btn_.onClick = [this] { driver_.facade().ending(3); };
-    panicBtn_.onClick  = [this] { crossfade_.setPlaying(false); driver_.facade().panic(); syncReferenceTransportNow(); };
+    panicBtn_.onClick  = [this] { driver_.facade().panic(); syncReferenceTransportNow(); };
     autoFillBtn_.setToggleState(driver_.facade().autoFill(), juce::dontSendNotification);
     autoFillBtn_.onClick = [this] { driver_.facade().setAutoFill(autoFillBtn_.getToggleState()); };
     addAndMakeVisible(autoFillBtn_);
@@ -158,7 +158,6 @@ LiveHostComponent::LiveHostComponent() {
     balanceLabel_.setColour(juce::Label::textColourId, juce::Colours::grey);
     balanceSlider_.onValueChange = [this] { crossfade_.setBalance(float(balanceSlider_.getValue() / 100.0)); };
     refLabel_.setText("Reference: none (MIDI only)", juce::dontSendNotification);
-    crossfade_.setPlaying(false);          // the reference only sounds while the transport plays
     refLabel_.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
     refBtn_.onClick = [this] { loadReferenceDialog(); };
     addAndMakeVisible(balanceSlider_);
@@ -235,7 +234,7 @@ static bool parseStyleFile(const juce::File& f, uasf::StyleDefinition& style, ju
 // before swapping, so the load never races tick(). Transport is left stopped: press Start to play.
 void LiveHostComponent::applyLoadedStyle(const uasf::StyleDefinition& style, const juce::File& f) {
     driver_.reloadStyle(style);          // leaves the transport stopped
-    crossfade_.setPlaying(false);
+    syncReferenceTransportNow();
     styleLabel(styleLabel_, "Style: " + f.getFileNameWithoutExtension());
 }
 
@@ -306,9 +305,16 @@ void LiveHostComponent::BusCallback::audioDeviceIOCallbackWithContext(const floa
                                                                       const juce::AudioIODeviceCallbackContext&) {
     for (int ch = 0; ch < nOut; ++ch) if (out[ch] != nullptr) juce::FloatVectorOperations::clear(out[ch], n);
     if (!owner.busActive_.load() || nOut < 2 || out[0] == nullptr || out[1] == nullptr) return;
+    owner.renderBus(out[0], out[1], n);
+}
+
+// Audio thread: one acquire load of the gate, then the crossfade over a silent MIDI bus (the MIDI side is external).
+void LiveHostComponent::renderBus(float* l, float* r, int n) noexcept {
+    const uint64_t g = refGateState_.load(std::memory_order_acquire);
+    const bool allowed = (g & kGatePlaying) != 0 && (g & kGateHeld) == 0;
     for (int done = 0; done < n;) {
-        const int c = std::min<int>(n - done, int(zeros.size()));
-        owner.crossfade_.renderBlock(zeros.data(), zeros.data(), out[0] + done, out[1] + done, c);
+        const int c = std::min<int>(n - done, int(busCb_.zeros.size()));
+        crossfade_.renderBlock(busCb_.zeros.data(), busCb_.zeros.data(), l + done, r + done, c, allowed);
         done += c;
     }
 }
@@ -326,7 +332,6 @@ void LiveHostComponent::detachAudioBus() {
     adm_.removeAudioCallback(&busCb_);        // blocks until a running callback has returned
     adm_.closeAudioDevice();
     busActive_.store(false);
-    crossfade_.setPlaying(false);
     busAttached_ = false;
 }
 
@@ -339,24 +344,43 @@ void LiveHostComponent::setAudioBusActiveForTest(double sampleRate, bool active)
 // Engine transport -> reference playback. Any thread, atomics only (called by the engine tick thread after every tick, by the
 // buttons, and by the 30 Hz timer as a fallback). The reference follows the ACTUAL engine state, never a button alone.
 void LiveHostComponent::syncReferenceTransportNow() noexcept {
-    const bool snap = driver_.facade().snapshot().playing;
-    if (transportStopPending_.exchange(false)) {            // the audio device restarted mid-play: stop MIDI too, in lockstep
-        driver_.facade().transportStop();
-        crossfade_.setPlaying(false);
-        refHeld_.store(true);
+    const uint64_t g = refGateState_.load(std::memory_order_acquire);      // BEFORE the snapshot: a later device stop makes the CAS below fail
+    syncStep(g, driver_.facade().snapshot().playing);
+}
+
+void LiveHostComponent::syncStep(uint64_t g, bool snap) noexcept {
+    if (stopPending_.exchange(false, std::memory_order_acq_rel)) {         // retry the idempotent MIDI stop until the command queue accepts it
+        bool ok;
+        if (failStopsForTest_.load() > 0) { failStopsForTest_.fetch_sub(1); ok = false; }
+        else ok = driver_.facade().transportStop();
+        if (!ok) stopPending_.store(true, std::memory_order_release);
     }
-    if (refHeld_.load()) {                                  // a stale 'playing' snapshot must not restart the reference from frame 0
-        if (!snap) refHeld_.store(false);
-        lastSnap_.store(snap);
+    if ((g & kGateHeld) != 0) {                                            // held: never restart on a stale 'playing' snapshot
+        if (stopPending_.load(std::memory_order_acquire)) return;
+        if (!snap) { heldTicks_.store(0); refGateState_.compare_exchange_strong(g, g & ~kGateHeld, std::memory_order_acq_rel, std::memory_order_acquire); }
+        else if (heldTicks_.fetch_add(1) >= 20) { heldTicks_.store(0); stopPending_.store(true, std::memory_order_release); }   // engine still plays (a chord outran the stop): stop again
         return;
     }
-    if (lastSnap_.exchange(snap) != snap && crossfade_.playing() != snap) crossfade_.setPlaying(snap);
+    if (((g & kGatePlaying) != 0) == snap) return;
+    if (snap) crossfade_.resetPlayhead();                                  // consumed by the audio thread: the reference restarts at frame 0
+    refGateState_.compare_exchange_strong(g, snap ? (g | kGatePlaying) : (g & ~kGatePlaying), std::memory_order_acq_rel, std::memory_order_acquire);
+}
+
+// Audio device stopped (any thread). Unconditional: even a Sync Start chord the snapshot has not shown yet gets the idempotent stop.
+void LiveHostComponent::deviceStoppedGate() noexcept {
+    busActive_.store(false);
+    uint64_t g = refGateState_.load(std::memory_order_acquire);
+    const bool wasPlaying = (g & kGatePlaying) != 0 || driver_.facade().snapshot().playing;
+    while (!refGateState_.compare_exchange_weak(g, ((g & ~3ULL) + kGateEpochStep) | kGateHeld, std::memory_order_acq_rel, std::memory_order_acquire)) {}
+    crossfade_.resetPlayhead();
+    if (driver_.isRunning()) stopPending_.store(true, std::memory_order_release);
+    if (wasPlaying)
+        juce::MessageManager::callAsync([self = juce::Component::SafePointer<LiveHostComponent>(this)] { if (self != nullptr) self->onDeviceStopped(); });
 }
 
 void LiveHostComponent::onDeviceStopped() {
     syncReferenceTransportNow();
     deviceNoteTicks_ = 90;                                   // ~3 s of honest status text
-    lastPlaying_ = false;
 }
 
 // Bus (re)started or its rate changed: the published reference must match the device rate, so decode + resample it again off-RT.
@@ -472,9 +496,6 @@ void LiveHostComponent::timerCallback() {
     const auto s = driver_.facade().snapshot();
     // Safety net + UI sync only: the engine tick thread and every button already call syncReferenceTransportNow().
     syncReferenceTransportNow();
-    if (s.playing != lastPlaying_) lastPlaying_ = s.playing;
-    playMismatchTicks_ = (refHeld_.load() || crossfade_.playing() == s.playing) ? 0u : playMismatchTicks_ + 1u;   // e.g. a Start the engine rejected
-    if (playMismatchTicks_ > 6u) { crossfade_.setPlaying(s.playing); playMismatchTicks_ = 0u; }
     updateBalanceState();
 
     chordLabel_.setText(formatChord(s), juce::dontSendNotification);

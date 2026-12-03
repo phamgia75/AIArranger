@@ -2621,7 +2621,7 @@ int main() {
                         TEST("M4 preview: completed reference loader threads are reaped", lv->loaderThreadCount() == 0 || (pump(100), lv->loaderThreadCount() == 0));
                         TEST("M4B bus: slider disabled + honest label while the audio bus is inactive, even with a reference loaded",
                              !lv->audioBusActive() && !lv->balanceSlider().isEnabled() && lv->balanceSlider().getTooltip().contains("Disabled until an audio output bus is active") &&
-                             find<juce::Label>(*lv, "Audio output bus inactive (no audio output device)") != nullptr && !lv->crossfade().playing());
+                             find<juce::Label>(*lv, "Audio output bus inactive (no audio output device)") != nullptr && !lv->isReferenceAudioGatedPlaying());
                         lv->setAudioBusActiveForTest(48000.0, true);
                         TEST("M4B bus: bus active AND reference loaded -> slider enabled", lv->audioBusActive() && lv->crossfade().hasReference() && lv->balanceSlider().isEnabled());
                         lv->setAudioBusActiveForTest(48000.0, false);
@@ -2648,80 +2648,140 @@ int main() {
                             for (int i = 0; i < 150 && lv->crossfade().referenceRate() != 48000; ++i) pump(20);
                             pump(100);
                         };
-                        {   // Round-2 P1-1: transport transitions drive the engine directly, not via the 30 Hz timer
+                        auto waitFor = [&](auto pred) { for (int i = 0; i < 500 && !pred(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1)); return pred(); };
+                        auto chord = [&] {
+                            for (uint8_t n : {uint8_t(48), uint8_t(52), uint8_t(55)}) {
+                                ai_arranger::midi::MidiInputMessage m; m.type = ai_arranger::midi::MidiInMsgType::NoteOn; m.data1 = n; m.data2 = 100;
+                                lv->injectMidiForTest(m);
+                            }
+                        };
+                        std::vector<float> bl(480), br(480);
+                        {   // Round-4 P2: a Start the engine rejects (command queue full) must never start the reference
+                            auto* st = find<juce::Button>(*lv, "Start");
+                            if (st) {
+                                lv->failStartsForTest(1);
+                                st->onClick();
+                                std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                                TEST("M4B-R4 P2: Play whose Start is rejected leaves the reference stopped (no premature playing flag)",
+                                     !lv->enginePlaying() && !lv->isReferenceAudioGatedPlaying());
+                            } else TEST("M4B-R4 P2: Start button exists", false);
+                        }
+                        lv->loadStyleFile(juce::File((convOut / "SYNTH_WALTZ_68.mid").string()));
+                        {   // Round-2 P1-1 (re-stated for round 4): the reference follows the ACTUAL engine transport, Stop -> Start restarts it at frame 0
                             auto* startB = find<juce::Button>(*lv, "Start");
                             auto* stopB = find<juce::Button>(*lv, "Stop");
-                            std::vector<float> z(480, 0.f), o1(480), o2(480);
-                            // onClick() runs the handler synchronously (triggerClick() is posted to the message loop)
-                            const bool found = startB != nullptr && stopB != nullptr;
-                            if (found) {
-                                startB->onClick(); stopB->onClick();
-                                const bool stoppedNow = !lv->crossfade().playing();
+                            if (startB && stopB) {
                                 startB->onClick();
-                                const bool playingNow = lv->crossfade().playing();
-                                lv->crossfade().renderBlock(z.data(), z.data(), o1.data(), o2.data(), 480);   // audio thread consumes the pending reset
-                                lv->crossfade().setPlayheadFrame(5000);
-                                stopB->onClick(); startB->onClick();                                  // Stop -> Start with no timer tick between
-                                lv->crossfade().renderBlock(z.data(), z.data(), o1.data(), o2.data(), 480);
+                                const bool up = waitFor([&] { return lv->enginePlaying() && lv->isReferenceAudioGatedPlaying(); });
+                                lv->renderBusForTest(bl.data(), br.data(), 480);
+                                stopB->onClick();
+                                const bool down = waitFor([&] { return !lv->enginePlaying() && !lv->isReferenceAudioGatedPlaying(); });
+                                startB->onClick();
+                                waitFor([&] { return lv->enginePlaying() && lv->isReferenceAudioGatedPlaying(); });
+                                lv->renderBusForTest(bl.data(), br.data(), 480);
                                 const bool restarted = lv->crossfade().playheadFrame() == 480;
                                 stopB->onClick();
-                                TEST("M4B-R2 P1-1: Start/Stop/Start reach the engine immediately (no timer) and every Start restarts the playhead",
-                                     stoppedNow && playingNow && restarted && !lv->crossfade().playing());
+                                waitFor([&] { return !lv->enginePlaying() && !lv->isReferenceAudioGatedPlaying(); });
+                                TEST("M4B-R2 P1-1: Play/Stop/Play drive the reference from the engine's real state; every Play restarts it at frame 0",
+                                     up && down && restarted);
                             } else TEST("M4B-R2 P1-1: Start/Stop buttons exist", false);
                             pump(200);
-                            TEST("M4B-R2 P1-1: the timer reconciles with the engine (stopped transport -> engine stopped)", !lv->crossfade().playing());
+                            TEST("M4B-R2 P1-1: the timer reconciles with the engine (stopped transport -> reference stopped)", !lv->isReferenceAudioGatedPlaying());
                         }
-                        {   // Round-3 P1-1: arming Sync Start must not start the reference; the first chord does, with no timer tick
-                            lv->loadStyleFile(juce::File((convOut / "SYNTH_WALTZ_68.mid").string()));
+                        {   // Round-3 P1-1: arming Sync Start keeps the reference stopped; the first chord starts it, no timer tick
                             auto* syncB = find<juce::Button>(*lv, "Sync Start");
-                            auto* stopB = find<juce::Button>(*lv, "Stop");
-                            std::vector<float> z(480, 0.f), o1(480), o2(480);
-                            if (syncB && stopB) {
-                                stopB->onClick();
-                                syncB->onClick();                                                   // arm; no pump = no timer
-                                std::this_thread::sleep_for(std::chrono::milliseconds(30));        // the 1 ms engine thread has applied the arm
-                                const bool armedStopped = !lv->crossfade().playing() && !lv->enginePlaying();
-                                for (uint8_t n : {uint8_t(48), uint8_t(52), uint8_t(55)}) {
-                                    ai_arranger::midi::MidiInputMessage m; m.type = ai_arranger::midi::MidiInMsgType::NoteOn; m.data1 = n; m.data2 = 100;
-                                    lv->injectMidiForTest(m);
-                                }
-                                for (int i = 0; i < 400 && !(lv->enginePlaying() && lv->crossfade().playing()); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                                const bool chordStarted = lv->enginePlaying() && lv->crossfade().playing();
-                                lv->crossfade().renderBlock(z.data(), z.data(), o1.data(), o2.data(), 480);
-                                const bool fromZero = lv->crossfade().playheadFrame() >= 480 && lv->crossfade().playheadFrame() < 480 + 48 * 4 * 50;   // small (reset happened), not a stale position
-                                TEST("M4B-R3 P1-1: arming Sync Start keeps the reference stopped; the first chord starts engine + reference with no timer tick",
-                                     armedStopped && chordStarted && fromZero);
-                                stopB->onClick();
-                                for (int i = 0; i < 400 && lv->enginePlaying(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                            if (syncB) {
+                                syncB->onClick();
+                                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                                const bool armedStopped = !lv->isReferenceAudioGatedPlaying() && !lv->enginePlaying();
+                                std::this_thread::sleep_for(std::chrono::milliseconds(30));        // delayed chord
+                                chord();
+                                const bool chordStarted = waitFor([&] { return lv->enginePlaying() && lv->isReferenceAudioGatedPlaying(); });
+                                lv->renderBusForTest(bl.data(), br.data(), 480);
+                                TEST("M4B-R3 P1-1: Sync Start arm keeps the reference stopped; a delayed chord (no timer tick) starts engine + reference from frame 0",
+                                     armedStopped && chordStarted && lv->crossfade().playheadFrame() >= 480 && lv->crossfade().playheadFrame() < 480 + 48 * 4 * 50);
+                                find<juce::Button>(*lv, "Stop")->onClick();
+                                waitFor([&] { return !lv->enginePlaying() && !lv->isReferenceAudioGatedPlaying(); });
                                 pump(100);
-                            } else TEST("M4B-R3 P1-1: buttons exist", false);
+                            } else TEST("M4B-R3 P1-1: Sync Start button exists", false);
                         }
                         {   // Round-3 P1-2: a device restart mid-play stops MIDI too; the reference never restarts from 0 out of sync
                             auto* startB = find<juce::Button>(*lv, "Start");
                             auto* stopB = find<juce::Button>(*lv, "Stop");
                             lv->setAudioBusActiveForTest(48000.0, true);
-                            std::vector<float> z(480, 0.f), o1(480), o2(480);
                             if (startB && stopB) {
                                 startB->onClick();
-                                for (int i = 0; i < 400 && !lv->enginePlaying(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                                const bool playingBoth = lv->enginePlaying() && lv->crossfade().playing();
+                                const bool playingBoth = waitFor([&] { return lv->enginePlaying() && lv->isReferenceAudioGatedPlaying(); });
                                 lv->deviceStoppedForTest();
-                                lv->setAudioBusActiveForTest(48000.0, true);                         // audioDeviceAboutToStart fires before the async cleanup runs
-                                const bool heldAtRestart = !lv->crossfade().playing();
+                                lv->setAudioBusActiveForTest(48000.0, true);                         // audioDeviceAboutToStart before the async cleanup
+                                const bool heldAtRestart = !lv->isReferenceAudioGatedPlaying();
                                 pump(150);
-                                for (int i = 0; i < 400 && lv->enginePlaying(); ++i) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
+                                const bool bothStopped = waitFor([&] { return !lv->enginePlaying(); }) && !lv->isReferenceAudioGatedPlaying();
                                 pump(100);
-                                const bool bothStopped = !lv->enginePlaying() && !lv->crossfade().playing();
+                                const bool stillStopped = !lv->enginePlaying() && !lv->isReferenceAudioGatedPlaying();
                                 startB->onClick();
-                                for (int i = 0; i < 400 && !lv->enginePlaying(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                                lv->crossfade().renderBlock(z.data(), z.data(), o1.data(), o2.data(), 480);
-                                const bool resumed = lv->enginePlaying() && lv->crossfade().playing() && lv->crossfade().playheadFrame() >= 480 && lv->crossfade().playheadFrame() < 480 + 48 * 4 * 50;
-                                TEST("M4B-R3 P1-2: device restart mid-play stops MIDI + reference together (never restarts the reference alone); Play resumes both",
-                                     playingBoth && heldAtRestart && bothStopped && resumed);
+                                const bool resumed = waitFor([&] { return lv->enginePlaying() && lv->isReferenceAudioGatedPlaying(); });
+                                lv->renderBusForTest(bl.data(), br.data(), 480);
+                                TEST("M4B-R3 P1-2: device restart mid-play stops MIDI + reference together (reference never restarts alone); Play resumes both from 0",
+                                     playingBoth && heldAtRestart && bothStopped && stillStopped && resumed &&
+                                     lv->crossfade().playheadFrame() >= 480 && lv->crossfade().playheadFrame() < 480 + 48 * 4 * 50);
                                 stopB->onClick();
-                                for (int i = 0; i < 400 && lv->enginePlaying(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                                waitFor([&] { return !lv->enginePlaying(); });
                                 pump(100);
                             } else TEST("M4B-R3 P1-2: buttons exist", false);
+                        }
+                        {   // Round-4: device stop immediately after a Sync Start chord, before any snapshot refresh, must not leave MIDI playing alone
+                            auto* syncB = find<juce::Button>(*lv, "Sync Start");
+                            lv->setAudioBusActiveForTest(48000.0, true);
+                            if (syncB) {
+                                syncB->onClick();
+                                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                                chord();
+                                lv->deviceStoppedForTest();                                           // no wait: the engine may not even have seen the chord yet
+                                lv->setAudioBusActiveForTest(48000.0, true);
+                                pump(150);
+                                std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                                pump(100);
+                                TEST("M4B-R4: device restart right after a Sync Start chord ends with MIDI and reference both stopped (stop is unconditional)",
+                                     !lv->enginePlaying() && !lv->isReferenceAudioGatedPlaying());
+                            } else TEST("M4B-R4: Sync Start button exists", false);
+                        }
+                        {   // Round-4 P1-2/P1-3: single-word gate. A tick thread that read the gate before a device stop must NOT re-enable playback
+                            auto* startB = find<juce::Button>(*lv, "Start");
+                            auto* stopB = find<juce::Button>(*lv, "Stop");
+                            lv->setAudioBusActiveForTest(48000.0, true);
+                            startB->onClick();
+                            waitFor([&] { return lv->enginePlaying() && lv->isReferenceAudioGatedPlaying(); });
+                            const uint64_t g0 = lv->gateForTest();
+                            lv->deviceStoppedForTest();
+                            const uint64_t g1 = lv->gateForTest();
+                            lv->syncStepForTest(g0, true);                                          // the paused tick thread resumes with its stale gate + 'playing' snapshot
+                            const bool epochBumped = (g1 >> 2) == (g0 >> 2) + 1 && (g1 & app::LiveHostComponent::kGateHeld) != 0;
+                            TEST("M4B-R4 P1-2: a stale-gate CAS after a device stop fails; the reference stays held (epoch bumped, never re-enabled)",
+                                 epochBumped && !lv->isReferenceAudioGatedPlaying());
+                            waitFor([&] { return !lv->enginePlaying(); });
+                            waitFor([&] { return (lv->gateForTest() & app::LiveHostComponent::kGateHeld) == 0; });
+                            lv->setAudioBusActiveForTest(48000.0, true);
+                        }
+                        {   // Round-4 P1-4: a rejected (queue-full) transportStop keeps the stop pending and the reference held until it is accepted
+                            auto* startB = find<juce::Button>(*lv, "Start");
+                            startB->onClick();
+                            waitFor([&] { return lv->enginePlaying() && lv->isReferenceAudioGatedPlaying(); });
+                            lv->failStopsForTest(1000000);
+                            lv->deviceStoppedForTest();
+                            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+                            const bool whileFull = lv->stopPendingForTest() && lv->enginePlaying() && !lv->isReferenceAudioGatedPlaying() &&
+                                                   (lv->gateForTest() & app::LiveHostComponent::kGateHeld) != 0;
+                            lv->failStopsForTest(0);                                                // the queue has room again
+                            const bool recovered = waitFor([&] { return !lv->stopPendingForTest() && !lv->enginePlaying() && (lv->gateForTest() & app::LiveHostComponent::kGateHeld) == 0; });
+                            TEST("M4B-R4 P1-4: while transportStop() is rejected the stop stays pending and the reference held; once accepted both stop",
+                                 whileFull && recovered && !lv->isReferenceAudioGatedPlaying());
+                            startB->onClick();
+                            const bool again = waitFor([&] { return lv->enginePlaying() && lv->isReferenceAudioGatedPlaying(); });
+                            TEST("M4B-R4 P1-4: Play afterwards starts engine and reference together", again);
+                            find<juce::Button>(*lv, "Stop")->onClick();
+                            waitFor([&] { return !lv->enginePlaying(); });
+                            pump(100);
                         }
                         {   // Round-2 P1-2a: device rate changes after the worker decoded at the old rate, before its result is published
                             lv->crossfade().clearReference();

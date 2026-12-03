@@ -71,7 +71,15 @@ public:
     void updateBalanceState();
     // Test seams (smoke): engine transport state, a synthetic keyboard chord, and the device stop / start notifications.
     bool enginePlaying() { return driver_.facade().snapshot().playing; }
-    void injectMidiForTest(const midi::MidiInputMessage& m) { driver_.midiIn().injectForTest(m); }
+    void injectMidiForTest(const midi::MidiInputMessage& m) { driver_.inputTap().injectForTest(m); }
+    bool isReferenceAudioGatedPlaying() const { const uint64_t g = refGateState_.load(std::memory_order_acquire); return (g & kGatePlaying) != 0 && (g & kGateHeld) == 0; }
+    uint64_t gateForTest() const { return refGateState_.load(std::memory_order_acquire); }
+    void syncStepForTest(uint64_t g, bool snapPlaying) { syncStep(g, snapPlaying); }      // a tick thread that read `g` earlier and was paused
+    bool stopPendingForTest() const { return stopPending_.load(); }
+    void failStartsForTest(int n) { failStartsForTest_.store(n); }                       // the next n Start clicks are rejected by the command queue
+    void failStopsForTest(int n) { failStopsForTest_.store(n); }                         // the next n transportStop() pushes report "queue full"
+    static constexpr uint64_t kGatePlaying = 1ULL << 0, kGateHeld = 1ULL << 1, kGateEpochStep = 1ULL << 2;
+    void renderBusForTest(float* l, float* r, int n) { renderBus(l, r, n); }
     void deviceStoppedForTest() { busCb_.audioDeviceStopped(); }
     juce::String referenceLabelText() const { return refLabel_.getText(); }
     size_t referencePeakCount() const { return refPeaks_.size(); }
@@ -81,7 +89,10 @@ private:
     void refreshDevices();
     void reapLoadWorkers();
     void busChanged();
-    void syncReferenceTransportNow() noexcept;   // any thread, atomics only: engine transport -> reference playback
+    void syncReferenceTransportNow() noexcept;
+    void syncStep(uint64_t g, bool snapPlaying) noexcept;
+    void deviceStoppedGate() noexcept;
+    void renderBus(float* l, float* r, int n) noexcept;   // any thread, atomics only: engine transport -> reference playback
     void onDeviceStopped();
     void loadStyleDialog();
     void loadReferenceDialog();
@@ -100,17 +111,7 @@ private:
     struct BusCallback : juce::AudioIODeviceCallback {
         explicit BusCallback(LiveHostComponent& o) : owner(o) {}
         void audioDeviceAboutToStart(juce::AudioIODevice* d) override;
-        void audioDeviceStopped() override {
-            const bool wasPlaying = owner.crossfade_.playing() || owner.lastSnap_.load();
-            owner.busActive_.store(false);
-            owner.crossfade_.setPlaying(false);
-            owner.crossfade_.resetPlayhead();
-            if (wasPlaying) {
-                owner.refHeld_.store(true);
-                owner.transportStopPending_.store(true);
-                juce::MessageManager::callAsync([self = juce::Component::SafePointer<LiveHostComponent>(&owner)] { if (self != nullptr) self->onDeviceStopped(); });
-            }
-        }
+        void audioDeviceStopped() override { owner.deviceStoppedGate(); }
         void audioDeviceError(const juce::String&) override { owner.busActive_.store(false); }
         void audioDeviceIOCallbackWithContext(const float* const*, int, float* const* out, int nOut, int n,
                                               const juce::AudioIODeviceCallbackContext&) override;
@@ -120,12 +121,15 @@ private:
     BusCallback busCb_{*this};
     juce::AudioDeviceManager adm_;        // destroyed (callback stopped) before crossfade_, the loader state and the labels
     std::atomic<bool> busActive_{false}, busRateUnsupported_{false};
-    // Transport sync (any thread). stopPending: the audio device stopped mid-play, so MIDI must be stopped too. held: reference
-    // stays stopped until the engine has actually stopped, so a stale 'playing' snapshot never restarts it from frame 0.
-    std::atomic<bool> transportStopPending_{false}, refHeld_{false}, lastSnap_{false};
+    // Reference transport gate: ONE word so the audio callback and the sync code never see a torn (playing, held) pair.
+    // bit0 playing allowed, bit1 held (device stopped; stays stopped until the engine confirms stopped), bits 2.. epoch (bumped per device stop).
+    // Every transition is a compare-exchange from a value read BEFORE the engine snapshot, so a device stop that lands in between wins.
+    std::atomic<uint64_t> refGateState_{0};
+    std::atomic<bool> stopPending_{false};       // an idempotent MIDI transportStop still has to be accepted by the engine's command queue
+    std::atomic<unsigned> heldTicks_{0};
+    std::atomic<int> failStopsForTest_{0}, failStartsForTest_{0};
     unsigned deviceNoteTicks_ = 0;        // message thread only
-    unsigned playMismatchTicks_ = 0;      // message thread only
-    bool busAttached_ = false, autoAttachBus_ = true, lastPlaying_ = false;   // message thread only
+    bool busAttached_ = false, autoAttachBus_ = true;   // message thread only
     juce::File refFile_;                  // last requested reference: re-decoded (off-RT) when the bus sample rate changes
     std::vector<float> refPeaks_;         // message thread; precomputed off-RT, the strip only draws these
     juce::Rectangle<int> waveBounds_;
