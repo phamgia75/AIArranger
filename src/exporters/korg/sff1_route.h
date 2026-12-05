@@ -143,7 +143,9 @@ sectionTemposFromSff1(const importers::sff1::ParseResult& p) {
         if (end <= start) continue;
         if (!seen.insert(st).second) continue;
 
-        uint32_t activeAtStart = isValidTempo(tempos.front().mpqn) ? tempos.front().mpqn : 0u;
+        // SMF standard default is 120 BPM (500000 us/quarter) until a Set Tempo
+        // event occurs at or before start; never pull a future tempo backward.
+        uint32_t activeAtStart = 500000u;
         for (const auto& tm : tempos) {
             if (tm.tick <= start && isValidTempo(tm.mpqn)) activeAtStart = tm.mpqn;
         }

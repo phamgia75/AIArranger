@@ -2218,6 +2218,138 @@ void test_ccr05_round2_audit_regressions() {
               mapperKept1204 && routeKept1204 && directOk && uasfExportOk);
     }
 
+    // ── T8j (R6 P2): Ending at tick 0 with first Set Tempo (90 BPM) strictly inside at tick 480 ──
+    {
+        const uint16_t ppqn = 480;
+        const uint32_t bar = 4 * ppqn; // 1920 source ticks (1536 ticks at 384 PPQN)
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        // Intentionally NO Set Tempo at tick 0: SMF standard default is 120 BPM (500000 us/q)
+        // until the first Set Tempo (90 BPM = 666667 us/q) arrives at tick 480 inside Ending A.
+        addMeta(evs, 0, 0x06, "SFF1");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 11, 0, 0, 0);
+
+        addMeta(evs, 0, 0x06, "Ending A");
+        addNote(evs, 0, 480, 11, 64, 90);         // beat 1 @ 120 BPM -> 384ppqn [0, 384] -> warped [0, 288] (0.500s at 90 BPM base)
+        addTempo(evs, 480, 90.0);                 // first Set Tempo in file, strictly inside Ending A
+        addCc(evs, 480, 11, 64, 127);             // 384ppqn 384 -> warped 288
+        addNote(evs, 480, 960, 11, 67, 88);       // beat 2 @ 90 BPM -> 384ppqn [384, 768] -> warped [288, 672] (0.667s at 90 BPM base)
+        addCc(evs, 960, 11, 64, 0);               // 384ppqn 768 -> warped 672
+
+        addMeta(evs, bar, 0x06, "Main A");
+        addNote(evs, bar, bar + 240, 9, 36, 100);
+        addNote(evs, bar, bar + 480, 11, 60, 90);
+
+        const fs::path pSty = work / "SYNTH_R6_P2_FUTURE_FIRST_TEMPO.sty";
+        writeBytes(pSty, buildSty(ppqn, evs, bar * 2, {}));
+
+        importers::sff1::Sff1Reader reader;
+        importers::sff1::Sff1ToUasfMapper mapper;
+        const auto parsed = reader.parseFile(pSty.string());
+        const auto canon = mapper.map(parsed);
+        const auto sffTempos = sectionTemposFromSff1(parsed);
+
+        bool mapperHasDefaultThen90 = false;
+        for (const auto& s : canon.style.sections) {
+            if (s.type == uasf::SectionType::Ending1 && s.tempos.size() == 2 &&
+                s.tempos[0].first == 0u && s.tempos[0].second == 500000u &&
+                s.tempos[1].first == 480u && s.tempos[1].second == 666667u) {
+                mapperHasDefaultThen90 = true;
+            }
+        }
+        const auto sit = sffTempos.find(uasf::SectionType::Ending1);
+        const bool routeHasDefaultThen90 =
+            (sit != sffTempos.end() && sit->second.size() == 2 &&
+             sit->second[0].first == 0u && sit->second[0].second == 500000u &&
+             sit->second[1].first == 480u && sit->second[1].second == 666667u);
+
+        auto verifyBeat1DefaultBeat2Slow = [](const exporters::korg::Style& st,
+                                              const validator::Result& vr) -> bool {
+            if (!validate(st).empty()) return false;
+            const auto* k10 = vr.find("KSV-010");
+            if (!k10 || k10->status != "PASS") return false;
+            const Element* e1 = nullptr;
+            for (const auto& el : st.elements) {
+                if (el.marker == "e1cv1") { e1 = &el; break; }
+            }
+            if (!e1 || e1->length != 1536u || (e1->length % 1536u) != 0u) return false;
+            uint32_t n64On = 9999, n64Off = 9999, n67On = 9999, n67Off = 9999, cc64On = 9999, cc64Off = 9999;
+            for (const auto& e : e1->events) {
+                const uint8_t hi = e.status & 0xF0u, ch = e.status & 0x0Fu;
+                if (ch != 11) continue;
+                if (hi == 0x90u && e.d1 == 64 && e.d2 > 0) n64On = e.tick;
+                if (hi == 0x80u && e.d1 == 64) n64Off = e.tick;
+                if (hi == 0x90u && e.d1 == 67 && e.d2 > 0) n67On = e.tick;
+                if (hi == 0x80u && e.d1 == 67) n67Off = e.tick;
+                if (hi == 0xB0u && e.d1 == 64 && e.d2 >= 64) cc64On = e.tick;
+                if (hi == 0xB0u && e.d1 == 64 && e.d2 == 0 && e.tick > 0) cc64Off = e.tick;
+            }
+            // Beat 1 [0, 288] = 120 BPM (0.500s at 90 BPM base); Beat 2 [288, 672] = 90 BPM (0.667s)
+            return n64On == 0u && n64Off == 288u && n67On == 288u && n67Off == 672u &&
+                   cc64On == 288u && cc64Off == 672u;
+        };
+
+        // Path 1: Direct export
+        MapOptions directOpt = MapOptions::referenceTranslatorV1();
+        directOpt.section_tempos = sffTempos;
+        const auto directMapped = mapToKorg(canon.style, directOpt);
+        const auto directW = write(directMapped.style);
+        const auto directBack = parse(directW.bytes);
+        const auto directV = validator::validateBytes(directW.bytes);
+        const bool directOk = directMapped.ok && directBack.ok &&
+                              directMapped.report.rubato_baked_markers.count("e1cv1") == 1 &&
+                              verifyBeat1DefaultBeat2Slow(directBack.style, directV) &&
+                              evalDim11(canon.style, directBack.style, directMapped.report, directV) == "PASS";
+
+        // Path 2: .uasf STMP save -> reopen -> exportPa5xSmf() + mapToKorg()
+        uasf::UasfSerializer ser;
+        uasf::UasfDeserializer de;
+        const auto serRes = ser.serialize(canon.style);
+        const auto deRes = de.deserialize(serRes.data);
+        bool uasfHasDefaultThen90 = false;
+        if (deRes.success) {
+            for (const auto& s : deRes.style.sections) {
+                if (s.type == uasf::SectionType::Ending1 && s.tempos.size() == 2 &&
+                    s.tempos[0].first == 0u && s.tempos[0].second == 500000u &&
+                    s.tempos[1].first == 480u && s.tempos[1].second == 666667u) {
+                    uasfHasDefaultThen90 = true;
+                }
+            }
+        }
+        const auto expB = style_edit::exportPa5xSmf(deRes.style);
+        const auto backB = parse(expB.bytes);
+        const auto vB = validator::validateBytes(expB.bytes);
+        const auto uasfMapped = mapToKorg(deRes.style, MapOptions::referenceTranslatorV1());
+        const auto uasfW = write(uasfMapped.style);
+        const auto uasfBack = parse(uasfW.bytes);
+        const auto uasfV = validator::validateBytes(uasfW.bytes);
+        const bool uasfExportOk = serRes.success && deRes.success && uasfHasDefaultThen90 &&
+                                  expB.ok && backB.ok && verifyBeat1DefaultBeat2Slow(backB.style, vB) &&
+                                  uasfMapped.ok && uasfBack.ok &&
+                                  uasfMapped.report.rubato_baked_markers.count("e1cv1") == 1 &&
+                                  verifyBeat1DefaultBeat2Slow(uasfBack.style, uasfV) &&
+                                  evalDim11(deRes.style, uasfBack.style, uasfMapped.report, uasfV) == "PASS";
+
+        // Negative gate check: unbaked Ending MUST FAIL Dim #11 (never silently flatten beat 1)
+        MapOptions unbakedOpt = MapOptions::referenceTranslatorV1();
+        unbakedOpt.auto_bake_intro_ending_rubato = false;
+        unbakedOpt.enable_bake_rubato = false;
+        const auto unbakedMapped = mapToKorg(canon.style, unbakedOpt);
+        const auto unbakedW = write(unbakedMapped.style);
+        const auto unbakedBack = parse(unbakedW.bytes);
+        const auto unbakedV = validator::validateBytes(unbakedW.bytes);
+        const bool gateCatchesUnbaked =
+            unbakedMapped.ok && unbakedBack.ok &&
+            evalDim11(canon.style, unbakedBack.style, unbakedMapped.report, unbakedV) == "FAIL";
+
+        CHECK("T8j (R6 P2): Ending at tick 0 with first tempo (90 BPM) at tick 480 uses 120 BPM for [0,480) & 90 BPM for 480+ on BOTH direct & .uasf paths",
+              parsed.success && parsed.tempos.size() == 1 && canon.success &&
+              mapperHasDefaultThen90 && routeHasDefaultThen90 &&
+              directOk && uasfExportOk && gateCatchesUnbaked);
+    }
+
     std::error_code ec;
     fs::remove_all(work, ec);
 }

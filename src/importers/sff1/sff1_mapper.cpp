@@ -174,7 +174,9 @@ SffToUasfResult Sff1ToUasfMapper::map(const ParseResult& parseResult) noexcept {
     auto extractSectionTempos = [&](uint32_t startTick, uint32_t endTick) {
         std::vector<std::pair<uint32_t, uint32_t>> secList;
         if (sortedTempos.empty() || endTick <= startTick) return secList;
-        uint32_t activeAtStart = isValidTempo(sortedTempos.front().mpqn) ? sortedTempos.front().mpqn : 0u;
+        // SMF standard default is 120 BPM (500000 us/quarter) until a Set Tempo
+        // event occurs at or before startTick; never pull a future tempo backward.
+        uint32_t activeAtStart = 500000u;
         for (const auto& tm : sortedTempos) {
             if (tm.tick <= startTick && isValidTempo(tm.mpqn)) activeAtStart = tm.mpqn;
         }
