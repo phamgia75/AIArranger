@@ -1041,6 +1041,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
 
         struct PreparedTrack {
             const uasf::TrackDefinition* track = nullptr;
+            int srcTrackIdx = -1;
             uint8_t srcCh = 0;
             uint8_t kch = 0xFF;
             bool is_drum_track = false;
@@ -1067,7 +1068,10 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
 
         // Extract per-track NoteSpan + CC streams and run Stages 2 & 3 ONCE per source track
         // (strictly before CV splitting/cloning so no track is ever double-remapped or double-sanitized).
-        for (const auto& tr : sec.tracks) {
+        std::map<uint64_t, int> provenanceToSrcTrack;
+        const bool isIntroOrEndingSec = isMelodicIntroOrEnding(sec.type);
+        for (size_t trIdx = 0; trIdx < sec.tracks.size(); ++trIdx) {
+            const auto& tr = sec.tracks[trIdx];
             const uint8_t srcCh = tr.midi_channel;
             const uint8_t routed = resolveRoutedChannel(tr, opt);
             quality::AllocationOutcome allocOutcome = quality::AllocationOutcome::DirectCanonicalSlot;
@@ -1118,6 +1122,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
 
             PreparedTrack pt;
             pt.track = &tr;
+            pt.srcTrackIdx = static_cast<int>(trIdx);
             pt.srcCh = srcCh;
             pt.kch = kch;
             pt.allocOutcome = allocOutcome;
@@ -1428,6 +1433,11 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 }
             }
 
+            if (isIntroOrEndingSec && !pt.is_drum_track && isChordDriven(pt.kch)) {
+                for (const auto& n : pt.notes) {
+                    if (n.provenance_id != 0) provenanceToSrcTrack[n.provenance_id] = pt.srcTrackIdx;
+                }
+            }
             prepared.push_back(std::move(pt));
         }
 
@@ -1495,6 +1505,8 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             std::map<uint8_t, uint8_t> owner; // Korg channel -> first source channel in this CV bucket
             std::map<uint8_t, std::vector<quality::NoteSpan>> bucketNotesByKch;
             std::map<uint8_t, importers::sff1::XgPartMixParams> bucketXgParams;
+            std::map<int, Report::IntroEndingTrackPitchAudit> introEndAuditBySrcTrack;
+            const bool auditIntroEndBucket = isIntroOrEndingSec && bucketIdx == 0;
             if (bucketIdx == 0) {
                 // Emit surviving non-note CCs of 0-note tracks into primary bucket only (never CV-split).
                 for (size_t zIdx : zeroNotePreparedIndices) {
@@ -1547,6 +1559,18 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
 
                 const std::vector<quality::NoteSpan>* emitNotes = &pt.notes;
                 quality::NormalizeResult normRes;
+                if (auditIntroEndBucket && !pt.is_drum_track && isChordDriven(pt.kch) && !pt.notes.empty()) {
+                    auto& aud = introEndAuditBySrcTrack[pt.srcTrackIdx];
+                    aud.marker = el.marker;
+                    aud.src_track_idx = pt.srcTrackIdx;
+                    aud.target_channel = pt.kch;
+                    aud.selected = true;
+                    for (const auto& sn : pt.notes) {
+                        const auto oit = pt.originalNotes.find(sn.provenance_id);
+                        const uint8_t expPitch = (oit != pt.originalNotes.end()) ? oit->second.pitch : sn.pitch;
+                        if (expPitch < 128u) ++aud.expected_pitches[expPitch];
+                    }
+                }
                 if (opt.enable_source_chord_normalization && isChordDriven(pt.kch)) {
                     // Phase 7 (RC-04): Exempt melodic Intro 1..3, Ending 1..3, and CASM Melody/Bypass tracks
                     // from destructive per-note mid-phrase octave clamping and LIL mud lift!
@@ -1796,7 +1820,22 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                         n.provenance_bucket = static_cast<uint8_t>(NoteProvenance::SourceAdapted);
                     el.events.push_back({n.on_tick, onSt, n.pitch, n.vel, n.provenance_id, n.provenance_bucket});
                     el.events.push_back({n.off_tick, offSt, n.pitch, 0, n.provenance_id, n.provenance_bucket});
+                    if (auditIntroEndBucket && isChordDriven(kch) && n.pitch < 128u) {
+                        if (const auto pit = provenanceToSrcTrack.find(n.provenance_id);
+                            pit != provenanceToSrcTrack.end()) {
+                            if (const auto ait = introEndAuditBySrcTrack.find(pit->second);
+                                ait != introEndAuditBySrcTrack.end()) {
+                                ++ait->second.emitted_pitches[n.pitch];
+                            }
+                        }
+                    }
                     ++emittedBucketNotes;
+                }
+            }
+            if (auditIntroEndBucket) {
+                for (auto& [sIdx, aud] : introEndAuditBySrcTrack) {
+                    (void)sIdx;
+                    rep.intro_ending_pitch_audits.push_back(std::move(aud));
                 }
             }
             if (emittedBucketNotes < expectedBucketNotes) {

@@ -1494,11 +1494,324 @@ void test_ccr05_round1_audit_regressions() {
     fs::remove_all(work, ec);
 }
 
+// ── Test 8: CCR-05 Round-2 Audit Regressions (P2-1 minor/reallocated Intro, P2-2 MV 72..83, P2-3 shared-ch swap, STMP fuzz) ──
+void test_ccr05_round2_audit_regressions() {
+    std::printf("\n[8/8] test_ccr05_round2_audit_regressions\n");
+    const fs::path work = freshTempDir("t8_in");
+
+    auto evalDim11 = [](const uasf::StyleDefinition& src, const exporters::korg::Style& st,
+                        const Report& rep, const validator::Result& smfVal) -> std::string {
+        quality::GateInputs gi{};
+        gi.source = &src;
+        gi.final_style = &st;
+        gi.report = &rep;
+        gi.smf = &smfVal;
+        gi.effective_mode = "faithful";
+        const auto gr = quality::evaluateIndependentAcceptance(gi);
+        for (const auto& d : gr.dimensions) {
+            if (d.id == "melodic_intro_ending_preservation") return d.verdict;
+        }
+        return "MISSING";
+    };
+
+    // ── T8a (P2-1): Minor-only Intro track & reallocated low-channel Intro track pass intact, fail rewritten ──
+    {
+        const uint16_t ppqn = 480;
+        const uint32_t bar = 4 * ppqn;
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 120.0);
+        addMeta(evs, 0, 0x06, "SFF2");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 0, 0, 0, 48);   // Low-channel ch 0 Strings (reallocated to free Acc slot by casm_track_allocator!)
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 11, 0, 0, 0);   // Acc1 Piano (minor-only chord_mute_mask = bit 8!)
+
+        addMeta(evs, 0, 0x06, "Intro A");
+        addNote(evs, 0, 480, 0, 65, 86);   // Low-ch Intro note F4 (65)
+        addNote(evs, 0, 480, 11, 63, 88);  // Minor-only Intro note Eb4 (63)
+        addNote(evs, 480, 960, 11, 67, 88);
+
+        addMeta(evs, bar, 0x06, "Main A");
+        addNote(evs, bar, bar + 240, 9, 36, 100);
+        addNote(evs, bar, bar + 480, 11, 60, 88);
+
+        std::vector<Ctb2Spec> specs = {
+            // ch 0 -> routed to non-Korg low ch 0 (reallocated to free Acc slot by casm_track_allocator)
+            {0, "Strings", 0, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 1, false},
+            {9, "Drums", 9, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 1, 0, false},
+            // ch 11 -> minor-only nonconflicting track (bit 8 only, bit 0 == 0!), source Am (root=9, type=0x08)
+            {11, "Piano", 11, 1, 0x0FFF, (1ULL << 8), 9, 0x08, 0, 2, false},
+        };
+        const fs::path pSty = work / "SYNTH_P2_1_MINOR_REALLOC.sty";
+        writeBytes(pSty, buildSty(ppqn, evs, bar * 2, {buildCseg("Intro A,Main A", specs)}));
+
+        importers::sff1::Sff1Reader reader;
+        importers::sff1::Sff1ToUasfMapper mapper;
+        const auto parsed = reader.parseFile(pSty.string());
+        const auto canon = mapper.map(parsed);
+        MapOptions opt = MapOptions::referenceTranslatorV1();
+        opt.route = routeFromCasm(parsed);
+        const auto intact = mapToKorg(canon.style, opt);
+        const auto wIntact = write(intact.style);
+        const auto vIntact = validator::validateBytes(wIntact.bytes);
+
+        // Verify reallocated low-channel track AND minor-only track were BOTH audited and PASS when intact
+        bool auditedLowCh = false, auditedMinorCh = false;
+        for (const auto& aud : intact.report.intro_ending_pitch_audits) {
+            if (aud.marker == "i1cv1" && aud.expected_pitches[65] == 1u) auditedLowCh = true;
+            if (aud.marker == "i1cv1" && aud.expected_pitches[63] == 1u) auditedMinorCh = true;
+        }
+        const std::string intactVerdict = evalDim11(canon.style, intact.style, intact.report, vIntact);
+
+        // Now force rewrite (exempt_intro_ending_rewrite = false) so Am minor-only track gets rewritten -> MUST FAIL!
+        MapOptions rewriteOpt = opt;
+        rewriteOpt.exempt_intro_ending_rewrite = false;
+        const auto rewritten = mapToKorg(canon.style, rewriteOpt);
+        const auto wRew = write(rewritten.style);
+        const auto vRew = validator::validateBytes(wRew.bytes);
+        const std::string rewrittenVerdict = evalDim11(canon.style, rewritten.style, rewritten.report, vRew);
+
+        // Also mutate ONLY the reallocated low-channel note (65 -> 66) in output -> MUST FAIL!
+        exporters::korg::Style mutLow = intact.style;
+        for (auto& el : mutLow.elements) {
+            if (el.marker == "i1cv1") {
+                for (auto& e : el.events) {
+                    if (((e.status & 0xF0u) == 0x90u || (e.status & 0xF0u) == 0x80u) && e.d1 == 65) e.d1 = 66;
+                }
+            }
+        }
+        const std::string mutLowVerdict = evalDim11(canon.style, mutLow, intact.report, vIntact);
+
+        CHECK("T8a (P2-1): Minor-only & reallocated low-ch Intro tracks audited: PASS intact, FAIL rewritten/mutated",
+              intact.ok && auditedLowCh && auditedMinorCh &&
+              intactVerdict == "PASS" && rewrittenVerdict == "FAIL" && mutLowVerdict == "FAIL");
+    }
+
+    // ── T8b (P2-2): MegaVoice guitar Intro with pitches 72..83 passes intact, fails when 72..83 note rewritten ──
+    {
+        const uint16_t ppqn = 480;
+        const uint32_t bar = 4 * ppqn;
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 120.0);
+        addMeta(evs, 0, 0x06, "SFF2");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 12, 8, 0, 25); // MegaVoice Steel Guitar on Acc2 (ch12)
+
+        addMeta(evs, 0, 0x06, "Intro A");
+        addNote(evs, 0, 480, 12, 60, 18);     // lower note C4 (open-soft MV layer)
+        addNote(evs, 0, 480, 12, 76, 20);     // upper guitar note E5 (76, in 72..83!)
+        addNote(evs, 480, 960, 12, 81, 25);   // upper guitar note A5 (81, in 72..83!)
+        addNote(evs, 960, 1100, 12, 102, 40); // MegaVoice FX fret-noise key (stripped by megavoice_translator)
+
+        addMeta(evs, bar, 0x06, "Main A");
+        addNote(evs, bar, bar + 240, 9, 36, 100);
+        addNote(evs, bar, bar + 480, 12, 60, 22);
+
+        std::vector<Ctb2Spec> specs = {
+            {9, "Drums", 9, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 1, 0, false},
+            {12, "MegaGtr", 12, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 1, false},
+        };
+        const fs::path pSty = work / "SYNTH_P2_2_MV_72_83.sty";
+        writeBytes(pSty, buildSty(ppqn, evs, bar * 2, {buildCseg("Intro A,Main A", specs)}));
+
+        importers::sff1::Sff1Reader reader;
+        importers::sff1::Sff1ToUasfMapper mapper;
+        const auto parsed = reader.parseFile(pSty.string());
+        auto canon = mapper.map(parsed);
+        // Explicitly tag MegaLike profile on Intro A guitar track as well
+        for (auto& s : canon.style.sections) {
+            for (auto& tr : s.tracks) {
+                if (tr.midi_channel == 12) tr.articulation.profile = uasf::ArticulationProfile::MegaLike;
+            }
+        }
+        MapOptions opt = MapOptions::referenceTranslatorV1();
+        opt.route = routeFromCasm(parsed);
+        const auto mapped = mapToKorg(canon.style, opt);
+        const auto w = write(mapped.style);
+        const auto v = validator::validateBytes(w.bytes);
+
+        bool has76And81Audited = false;
+        for (const auto& aud : mapped.report.intro_ending_pitch_audits) {
+            if (aud.marker == "i1cv1" && aud.expected_pitches[76] == 1u &&
+                aud.expected_pitches[81] == 1u && aud.expected_pitches[102] == 0u) {
+                has76And81Audited = true;
+            }
+        }
+        const std::string intactVerdict = evalDim11(canon.style, mapped.style, mapped.report, v);
+
+        // Mutate pitch 76 -> 75 inside i1cv1 -> MUST FAIL!
+        exporters::korg::Style mut76 = mapped.style;
+        for (auto& el : mut76.elements) {
+            if (el.marker == "i1cv1") {
+                for (auto& e : el.events) {
+                    if (((e.status & 0xF0u) == 0x90u || (e.status & 0xF0u) == 0x80u) && e.d1 == 76) e.d1 = 75;
+                }
+            }
+        }
+        const std::string mut76Verdict = evalDim11(canon.style, mut76, mapped.report, v);
+
+        CHECK("T8b (P2-2): MegaVoice guitar Intro 72..83 pitches audited (FX 102 excluded): PASS intact, FAIL if 76 rewritten",
+              mapped.ok && has76And81Audited && intactVerdict == "PASS" && mut76Verdict == "FAIL");
+    }
+
+    // ── T8c (P2-3): Two source tracks sharing one target channel exchanging pitches is caught and FAILS ──
+    {
+        uasf::StyleDefinition src;
+        src.name = "SYNTH_SHARED_CH";
+        src.format_version = "1.0";
+        src.tempo_bpm = 120;
+        src.resolution = 480;
+
+        uasf::SectionDefinition intro;
+        intro.type = uasf::SectionType::Intro1;
+        intro.name = "Intro A";
+        intro.bars = 1;
+        intro.resolution = 480;
+        intro.beats_per_bar = 4;
+        intro.beat_note = 4;
+
+        // Track 0 (srcCh=4 routed via CASM to dest_channel=11 Acc1): plays C4 (60)
+        uasf::TrackDefinition trA;
+        trA.name = "PadA";
+        trA.midi_channel = 4;
+        trA.role = uasf::TrackRole::Accompaniment;
+        trA.articulation.has_casm_meta = true;
+        trA.articulation.dest_channel = 11;
+        trA.articulation.chord_mute_mask = 0x3FFFFFFFFULL;
+        trA.events = {
+            {uasf::MidiEventType::NoteOn, 4, 60, 85, 0},
+            {uasf::MidiEventType::NoteOff, 4, 60, 0, 480},
+        };
+        // Track 1 (srcCh=11 -> Acc1): plays E4 (64)
+        uasf::TrackDefinition trB;
+        trB.name = "PadB";
+        trB.midi_channel = 11;
+        trB.role = uasf::TrackRole::Accompaniment;
+        trB.articulation.has_casm_meta = true;
+        trB.articulation.dest_channel = 11;
+        trB.articulation.chord_mute_mask = 0x3FFFFFFFFULL;
+        trB.events = {
+            {uasf::MidiEventType::NoteOn, 11, 64, 85, 0},
+            {uasf::MidiEventType::NoteOff, 11, 64, 0, 480},
+        };
+        intro.tracks.push_back(trA);
+        intro.tracks.push_back(trB);
+        src.sections.push_back(intro);
+
+        uasf::SectionDefinition main1 = intro;
+        main1.type = uasf::SectionType::Main1;
+        main1.name = "Main A";
+        src.sections.push_back(main1);
+
+        MapOptions opt = MapOptions::referenceTranslatorV1();
+        opt.enable_casm_track_allocator = false; // keep both source tracks merged onto Acc1 (kch=11)
+        opt.route[4] = 11;
+        const auto mapped = mapToKorg(src, opt);
+        const auto w = write(mapped.style);
+        const auto v = validator::validateBytes(w.bytes);
+
+        const std::string intactVerdict = evalDim11(src, mapped.style, mapped.report, v);
+
+        // Simulate cross-track pitch swap on shared Acc1 (ch11): Track 0 emits 64, Track 1 emits 60
+        // while the channel-11 output multiset {60:1, 64:1} stays IDENTICAL!
+        Report swappedRep = mapped.report;
+        int sharedAudits = 0;
+        for (auto& aud : swappedRep.intro_ending_pitch_audits) {
+            if (aud.marker == "i1cv1" && aud.target_channel == 11) {
+                ++sharedAudits;
+                if (aud.src_track_idx == 0) {
+                    aud.emitted_pitches.fill(0);
+                    aud.emitted_pitches[64] = 1;
+                } else if (aud.src_track_idx == 1) {
+                    aud.emitted_pitches.fill(0);
+                    aud.emitted_pitches[60] = 1;
+                }
+            }
+        }
+        const std::string swappedVerdict = evalDim11(src, mapped.style, swappedRep, v);
+
+        CHECK("T8c (P2-3): Two source tracks sharing Acc1 exchanging pitches caught (FAIL even with identical ch multiset)",
+              mapped.ok && sharedAudits == 2 && intactVerdict == "PASS" && swappedVerdict == "FAIL");
+    }
+
+    // ── T8d (STMP hardening): Malformed UASF STMP blocks rejected cleanly (0 UB/ASan errors) ──
+    {
+        uasf::StyleDefinition st;
+        st.name = "STMP_FUZZ";
+        st.format_version = "1.0";
+        st.tempo_bpm = 120;
+        st.resolution = 480;
+        uasf::SectionDefinition sec;
+        sec.type = uasf::SectionType::Ending1;
+        sec.name = "Ending A";
+        sec.bars = 2;
+        sec.resolution = 480;
+        sec.beats_per_bar = 4;
+        sec.beat_note = 4;
+        sec.tempos = {{0u, 500000u}, {1920u, 650000u}};
+        uasf::TrackDefinition tr;
+        tr.name = "Acc1";
+        tr.midi_channel = 11;
+        tr.role = uasf::TrackRole::Accompaniment;
+        tr.events = {
+            {uasf::MidiEventType::NoteOn, 11, 60, 85, 0},
+            {uasf::MidiEventType::NoteOff, 11, 60, 0, 480},
+        };
+        sec.tracks.push_back(tr);
+        st.sections.push_back(sec);
+
+        uasf::UasfSerializer ser;
+        uasf::UasfDeserializer de;
+        const auto good = ser.serialize(st);
+        const char tag[4] = {'S', 'T', 'M', 'P'};
+        const auto posIt = std::search(good.data.begin(), good.data.end(), tag, tag + 4);
+        const bool foundTag = (posIt != good.data.end());
+        const size_t stmpOff = foundTag ? static_cast<size_t>(posIt - good.data.begin()) : 0u;
+
+        // 1. Truncated STMP payload (length = 0)
+        std::vector<uint8_t> badTrunc(good.data.begin(), good.data.begin() + static_cast<std::ptrdiff_t>(stmpOff + 4));
+        badTrunc.insert(badTrunc.end(), {0, 0, 0, 0}); // length = 0
+
+        // 2. Bad version (ver = 2)
+        std::vector<uint8_t> badVer = good.data;
+        if (foundTag && stmpOff + 8 < badVer.size()) badVer[stmpOff + 8] = 2;
+
+        // 3. Huge count (count = 5000 > kMaxSectionTempos)
+        std::vector<uint8_t> badCount = good.data;
+        if (foundTag && stmpOff + 11 < badCount.size()) {
+            badCount[stmpOff + 10] = static_cast<uint8_t>(5000 & 0xFF);
+            badCount[stmpOff + 11] = static_cast<uint8_t>((5000 >> 8) & 0xFF);
+        }
+
+        // 4. Zero mpqn (mpqn = 0 on first tempo entry: header(8) + ver(1) + si(1) + cnt(2) + tk(4) = +16..19)
+        std::vector<uint8_t> badZeroMpqn = good.data;
+        if (foundTag && stmpOff + 19 < badZeroMpqn.size()) {
+            badZeroMpqn[stmpOff + 16] = 0;
+            badZeroMpqn[stmpOff + 17] = 0;
+            badZeroMpqn[stmpOff + 18] = 0;
+            badZeroMpqn[stmpOff + 19] = 0;
+        }
+
+        CHECK("T8d (STMP hardening): Malformed STMP blocks (truncated, bad ver, huge count, zero mpqn) rejected cleanly",
+              good.success && foundTag && de.deserialize(good.data).success &&
+              !de.deserialize(badTrunc).success &&
+              !de.deserialize(badVer).success &&
+              !de.deserialize(badCount).success &&
+              !de.deserialize(badZeroMpqn).success);
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
 } // namespace
 
 int main() {
     std::printf("Test: CCR-02 + CCR-03 + CCR-04 + CCR-05 REFERENCE_TRANSLATOR_V1 Acceptance Suite\n");
-    int suiteResults[7] = {};
+    int suiteResults[8] = {};
 
     auto runSuite = [&](int idx, void (*fn)()) {
         g_suite_failures = 0;
@@ -1513,12 +1826,13 @@ int main() {
     runSuite(4, test_sound_mapping_zero_silent_piano_fallbacks);
     runSuite(5, test_livehost_import_korg_smf_preserves_voices_break_and_chords);
     runSuite(6, test_ccr05_round1_audit_regressions);
+    runSuite(7, test_ccr05_round2_audit_regressions);
 
     int suitesFailed = 0;
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 8; ++i) {
         if (suiteResults[i] > 0) ++suitesFailed;
     }
-    std::printf("\nSummary: %d/%d assertions passed (%d failed), %d/7 suites failing\n",
+    std::printf("\nSummary: %d/%d assertions passed (%d failed), %d/8 suites failing\n",
                 g_passes, g_passes + g_failures, g_failures, suitesFailed);
     return g_failures ? 1 : 0;
 }

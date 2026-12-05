@@ -14,6 +14,7 @@
 #include "exporters/korg/section_fingerprint.h"
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <set>
 #include <sstream>
@@ -290,9 +291,17 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
                  ", fail=" + std::to_string(in.smf->summary.fail_count) +
                  ", warn=" + std::to_string(in.smf->summary.warn_count) + ")");
     }
-    // 11 melodic intro/ending preservation (CCR-02/04/05: per-track pitch multisets & per-section rubato bake!)
+    // 11 melodic intro/ending preservation (CCR-02/04/05 Round-2: exact per-source-track provenance
+    // audit cross-verified against actual parsed output SMF + per-section multi-tempo baking check!)
     {
         uint32_t melodic = 0, pitchMismatches = 0, tempoDrops = 0;
+        // Index per-source-track provenance audits by marker when populated by mapToKorg().
+        std::map<std::string, std::vector<const Report::IntroEndingTrackPitchAudit*>> auditsByMarker;
+        for (const auto& aud : rep.intro_ending_pitch_audits) {
+            if (aud.selected) auditsByMarker[aud.marker].push_back(&aud);
+        }
+        const bool haveProvenanceAudits = !rep.intro_ending_pitch_audits.empty();
+
         for (const auto& sec : in.source->sections) {
             const bool ie = (sec.type <= uasf::SectionType::Intro3) ||
                             (sec.type >= uasf::SectionType::Ending1 && sec.type <= uasf::SectionType::Ending3);
@@ -309,44 +318,67 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
             if (distinctMpqns.size() >= 2u && !rep.rubato_baked_markers.count(m)) {
                 ++tempoDrops;
             }
-            // Per-track note pitch multiset (occurrence count per (kch, pitch)), catching repeated-note rewrites!
-            std::map<uint8_t, std::map<uint8_t, uint32_t>> srcCountsByKch;
-            auto collectTrackPitches = [&](bool cv1MajorOnly) {
-                for (const auto& tr : sec.tracks) {
-                    if (tr.is_drum) continue;
-                    if (cv1MajorOnly && tr.articulation.has_casm_meta) {
-                        const uint64_t mask = tr.articulation.chord_mute_mask & 0x3FFFFFFFFull;
-                        if (mask != 0 && (mask & 1ull) == 0) continue; // CV2+ minor/7th-only track excluded from cv1
-                    }
-                    const uint8_t dest = (tr.articulation.has_casm_meta && tr.articulation.dest_channel <= 15)
-                                             ? tr.articulation.dest_channel : tr.midi_channel;
-                    const uint8_t kch = korgChannelFor(dest);
-                    if (kch == 0xFF || !isChordDriven(kch)) continue;
-                    const bool isMv = (tr.articulation.profile == uasf::ArticulationProfile::MegaLike);
-                    for (const auto& ev : tr.events) {
-                        if (ev.type != uasf::MidiEventType::NoteOn || ev.data2 == 0) continue;
-                        if (ev.data1 <= kChordEventNoteMax) continue;
-                        if (isMv && ev.data1 >= 72) continue; // MegaVoice FX keys legitimately stripped
-                        ++srcCountsByKch[kch][ev.data1];
-                    }
-                }
-            };
-            collectTrackPitches(true);
-            if (srcCountsByKch.empty()) collectTrackPitches(false);
-            if (srcCountsByKch.empty()) continue;
-            ++melodic;
-            std::map<uint8_t, std::map<uint8_t, uint32_t>> outCountsByKch;
+
+            // Collect actual parsed output chord-driven pitch multisets for marker `m` from in.final_style.
+            std::map<uint8_t, std::array<uint32_t, 128>> actualOutByKch;
             for (const auto& el : in.final_style->elements) {
                 if (el.marker != m) continue;
                 for (const auto& ev : el.events) {
                     const uint8_t ch = ev.status & 0x0Fu;
-                    if ((ev.status & 0xF0u) == 0x90u && ev.d2 > 0 && isChordDriven(ch)) {
-                        ++outCountsByKch[ch][ev.d1];
+                    if ((ev.status & 0xF0u) == 0x90u && ev.d2 > 0 && isChordDriven(ch) && ev.d1 < 128u) {
+                        ++actualOutByKch[ch][ev.d1];
                     }
                 }
             }
-            if (srcCountsByKch != outCountsByKch) {
-                ++pitchMismatches;
+
+            if (haveProvenanceAudits) {
+                const auto ait = auditsByMarker.find(m);
+                const bool hasAuditedTracks = (ait != auditsByMarker.end() && !ait->second.empty());
+                if (!hasAuditedTracks && actualOutByKch.empty()) continue;
+                ++melodic;
+                bool secMismatch = false;
+                std::map<uint8_t, std::array<uint32_t, 128>> auditSumByKch;
+                if (hasAuditedTracks) {
+                    for (const auto* aud : ait->second) {
+                        // Per-source-track exact multiset equality (catches P2-1 minor/reallocated tracks,
+                        // P2-2 MegaVoice 72..83 notes, and P2-3 shared-channel cross-track pitch swaps!).
+                        if (aud->expected_pitches != aud->emitted_pitches) {
+                            secMismatch = true;
+                        }
+                        if (isChordDriven(aud->target_channel)) {
+                            auto& acc = auditSumByKch[aud->target_channel];
+                            for (size_t p = 0; p < 128u; ++p) {
+                                acc[p] += aud->emitted_pitches[p];
+                            }
+                        }
+                    }
+                }
+                // Cross-verify that the per-channel sum of provenance emitted_pitches matches the actual
+                // parsed output korg::Style (catches any post-mapToKorg mutation or report drift!).
+                if (auditSumByKch != actualOutByKch) {
+                    secMismatch = true;
+                }
+                if (secMismatch) ++pitchMismatches;
+            } else {
+                // Fallback only when a synthetic caller passes an empty Report{} without running mapToKorg().
+                std::map<uint8_t, std::array<uint32_t, 128>> srcCountsByKch;
+                for (const auto& tr : sec.tracks) {
+                    if (tr.is_drum) continue;
+                    const uint8_t dest = (tr.articulation.has_casm_meta && tr.articulation.dest_channel <= 15)
+                                             ? tr.articulation.dest_channel : tr.midi_channel;
+                    const uint8_t kch = korgChannelFor(dest);
+                    if (kch == 0xFF || !isChordDriven(kch)) continue;
+                    for (const auto& ev : tr.events) {
+                        if (ev.type != uasf::MidiEventType::NoteOn || ev.data2 == 0) continue;
+                        if (ev.data1 <= kChordEventNoteMax || ev.data1 >= 128u) continue;
+                        ++srcCountsByKch[kch][ev.data1];
+                    }
+                }
+                if (srcCountsByKch.empty()) continue;
+                ++melodic;
+                if (srcCountsByKch != actualOutByKch) {
+                    ++pitchMismatches;
+                }
             }
         }
         const std::string m = "melodic Intro/Ending sections=" + std::to_string(melodic) +
