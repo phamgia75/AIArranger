@@ -307,8 +307,13 @@ struct Report {
         uint8_t target_channel = 0xFF;
         std::array<uint32_t, 128> expected_pitches{};
         std::array<uint32_t, 128> emitted_pitches{};
+        // Exact sorted (final_tick, pitch) occurrences (post-groove / post-rubato tick) so
+        // cross-track pitch swaps at different ticks on a shared channel are caught in output SMF.
+        std::vector<std::pair<uint32_t, uint8_t>> expected_tick_pitches;
+        std::vector<std::pair<uint32_t, uint8_t>> emitted_tick_pitches;
         bool selected = false;
     };
+    bool intro_ending_audit_populated = false;
     std::vector<IntroEndingTrackPitchAudit> intro_ending_pitch_audits;
     std::vector<ElementCvEntry> element_cv_entries; // P1-W1: per-element CV1..CV6 Key/Chord & Chord Table setup
     std::vector<std::pair<std::string, quality::Pa5xTrackEditAdvice>> element_track_edit_advice; // P1-W1: per-element NTT diffs

@@ -790,7 +790,9 @@ private:
         Report gateReport = mapped.report;
         gateReport.fidelity_ledger = ledgerToWrite;
         bIn.gate.source = &canon.style;
-        bIn.gate.final_style = styleToWrite;
+        // CCR-05 R3 P2-2: Pass the post-serialization parsed `reparsed.style` so any serialization
+        // pitch/event drift is caught by the acceptance gate's output cross-check!
+        bIn.gate.final_style = reparsed.ok ? &reparsed.style : styleToWrite;
         bIn.gate.report = &gateReport;
         bIn.gate.requested_mode = isReferenceMode ? "reference" : std::string(intelligence::arrangementModeName(req.mode));
         bIn.gate.effective_mode = effTok;

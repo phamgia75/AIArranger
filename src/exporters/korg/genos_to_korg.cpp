@@ -1825,7 +1825,13 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                             pit != provenanceToSrcTrack.end()) {
                             if (const auto ait = introEndAuditBySrcTrack.find(pit->second);
                                 ait != introEndAuditBySrcTrack.end()) {
+                                const uint8_t origPitch =
+                                    (original != sourceNoteSpans.end() && original->second.pitch < 128u)
+                                        ? original->second.pitch
+                                        : n.pitch;
                                 ++ait->second.emitted_pitches[n.pitch];
+                                ait->second.expected_tick_pitches.emplace_back(n.on_tick, origPitch);
+                                ait->second.emitted_tick_pitches.emplace_back(n.on_tick, n.pitch);
                             }
                         }
                     }
@@ -1835,6 +1841,8 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             if (auditIntroEndBucket) {
                 for (auto& [sIdx, aud] : introEndAuditBySrcTrack) {
                     (void)sIdx;
+                    std::sort(aud.expected_tick_pitches.begin(), aud.expected_tick_pitches.end());
+                    std::sort(aud.emitted_tick_pitches.begin(), aud.emitted_tick_pitches.end());
                     rep.intro_ending_pitch_audits.push_back(std::move(aud));
                 }
             }
@@ -2077,6 +2085,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             }
         rep.fidelity_ledger.sections.push_back(std::move(secFidelity));
     }
+    rep.intro_ending_audit_populated = true;
 
     for (auto& [kch, adv] : adviceByKch) {
         if (const auto mwit = mergedWarningByKch.find(kch); mwit != mergedWarningByKch.end()) {

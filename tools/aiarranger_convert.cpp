@@ -695,7 +695,9 @@ SingleConvertOutcome convertOneStyle(
     Report gateReport = mapped.report;
     gateReport.fidelity_ledger = ledgerToWrite;
     bIn.gate.source = &canon.style;
-    bIn.gate.final_style = styleToWrite;
+    // CCR-05 R3 P2-2: Pass the post-serialization parsed `back.style` so any serialization
+    // pitch/event drift is caught by the acceptance gate's output cross-check!
+    bIn.gate.final_style = back.ok ? &back.style : styleToWrite;
     bIn.gate.report = &gateReport;
     bIn.gate.requested_mode = (p5Cfg != nullptr && p5Cfg->enabled) ? std::string(intelligence::arrangementModeName(p5Cfg->mode)) : effModeTok;
     bIn.gate.effective_mode = effModeTok;

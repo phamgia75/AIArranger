@@ -1657,7 +1657,7 @@ void test_ccr05_round2_audit_regressions() {
               mapped.ok && has76And81Audited && intactVerdict == "PASS" && mut76Verdict == "FAIL");
     }
 
-    // ── T8c (P2-3): Two source tracks sharing one target channel exchanging pitches is caught and FAILS ──
+    // ── T8c (R2/R3 P2-3): Two source tracks sharing one target channel exchanging pitches at DIFFERENT ticks in real output SMF ──
     {
         uasf::StyleDefinition src;
         src.name = "SYNTH_SHARED_CH";
@@ -1673,7 +1673,7 @@ void test_ccr05_round2_audit_regressions() {
         intro.beats_per_bar = 4;
         intro.beat_note = 4;
 
-        // Track 0 (srcCh=4 routed via CASM to dest_channel=11 Acc1): plays C4 (60)
+        // Track 0 (srcCh=4 routed via CASM to dest_channel=11 Acc1): plays C4 (60) at tick 0
         uasf::TrackDefinition trA;
         trA.name = "PadA";
         trA.midi_channel = 4;
@@ -1685,7 +1685,7 @@ void test_ccr05_round2_audit_regressions() {
             {uasf::MidiEventType::NoteOn, 4, 60, 85, 0},
             {uasf::MidiEventType::NoteOff, 4, 60, 0, 480},
         };
-        // Track 1 (srcCh=11 -> Acc1): plays E4 (64)
+        // Track 1 (srcCh=11 -> Acc1): plays E4 (64) at tick 480 (different tick -> 384 @ 384 PPQN!)
         uasf::TrackDefinition trB;
         trB.name = "PadB";
         trB.midi_channel = 11;
@@ -1694,8 +1694,8 @@ void test_ccr05_round2_audit_regressions() {
         trB.articulation.dest_channel = 11;
         trB.articulation.chord_mute_mask = 0x3FFFFFFFFULL;
         trB.events = {
-            {uasf::MidiEventType::NoteOn, 11, 64, 85, 0},
-            {uasf::MidiEventType::NoteOff, 11, 64, 0, 480},
+            {uasf::MidiEventType::NoteOn, 11, 64, 85, 480},
+            {uasf::MidiEventType::NoteOff, 11, 64, 0, 960},
         };
         intro.tracks.push_back(trA);
         intro.tracks.push_back(trB);
@@ -1711,30 +1711,132 @@ void test_ccr05_round2_audit_regressions() {
         opt.route[4] = 11;
         const auto mapped = mapToKorg(src, opt);
         const auto w = write(mapped.style);
+        const auto back = parse(w.bytes);
         const auto v = validator::validateBytes(w.bytes);
 
-        const std::string intactVerdict = evalDim11(src, mapped.style, mapped.report, v);
+        const std::string intactVerdict = evalDim11(src, back.style, mapped.report, v);
 
-        // Simulate cross-track pitch swap on shared Acc1 (ch11): Track 0 emits 64, Track 1 emits 60
-        // while the channel-11 output multiset {60:1, 64:1} stays IDENTICAL!
-        Report swappedRep = mapped.report;
-        int sharedAudits = 0;
-        for (auto& aud : swappedRep.intro_ending_pitch_audits) {
-            if (aud.marker == "i1cv1" && aud.target_channel == 11) {
-                ++sharedAudits;
-                if (aud.src_track_idx == 0) {
-                    aud.emitted_pitches.fill(0);
-                    aud.emitted_pitches[64] = 1;
-                } else if (aud.src_track_idx == 1) {
-                    aud.emitted_pitches.fill(0);
-                    aud.emitted_pitches[60] = 1;
+        // Mutate the ACTUAL output SMF (swapping (tick 0, 60) <-> (tick 384, 64) on ch 11 in i1cv1),
+        // leaving mapped.report 100% UNTOUCHED and channel-11 pitch histogram {60:1, 64:1} IDENTICAL!
+        exporters::korg::Style swappedOut = back.style;
+        for (auto& el : swappedOut.elements) {
+            if (el.marker == "i1cv1") {
+                for (auto& e : el.events) {
+                    const uint8_t hi = e.status & 0xF0u, ch = e.status & 0x0Fu;
+                    if (ch != 11 || (hi != 0x90u && hi != 0x80u)) continue;
+                    if (e.d1 == 60) e.d1 = 64;
+                    else if (e.d1 == 64) e.d1 = 60;
                 }
             }
         }
-        const std::string swappedVerdict = evalDim11(src, mapped.style, swappedRep, v);
+        const auto wSwap = write(swappedOut);
+        const auto backSwap = parse(wSwap.bytes);
+        const auto vSwap = validator::validateBytes(wSwap.bytes);
+        const std::string outputSwapVerdict = evalDim11(src, backSwap.style, mapped.report, vSwap);
 
-        CHECK("T8c (P2-3): Two source tracks sharing Acc1 exchanging pitches caught (FAIL even with identical ch multiset)",
-              mapped.ok && sharedAudits == 2 && intactVerdict == "PASS" && swappedVerdict == "FAIL");
+        CHECK("T8c (R3 P2-3): Swapping pitches at different ticks on shared Acc1 in real written SMF caught (FAIL)",
+              mapped.ok && back.ok && backSwap.ok &&
+              intactVerdict == "PASS" && outputSwapVerdict == "FAIL");
+    }
+
+    // ── T8e (R3 P2-1): Intro containing ONLY suppressed MegaVoice FX keyswitches passes Dim #11 cleanly ──
+    {
+        const uint16_t ppqn = 480;
+        const uint32_t bar = 4 * ppqn;
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 120.0);
+        addMeta(evs, 0, 0x06, "SFF2");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 12, 8, 0, 25); // MegaVoice Guitar on Acc2
+
+        // Intro A contains ONLY MegaVoice FX keyswitch notes (>= 96) on ch12 -> all legitimately suppressed!
+        addMeta(evs, 0, 0x06, "Intro A");
+        addNote(evs, 0, 120, 12, 102, 40);
+        addNote(evs, 480, 600, 12, 108, 45);
+
+        addMeta(evs, bar, 0x06, "Main A");
+        addNote(evs, bar, bar + 240, 9, 36, 100);
+        addNote(evs, bar, bar + 480, 12, 60, 25);
+
+        std::vector<Ctb2Spec> specs = {
+            {9, "Drums", 9, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 1, 0, false},
+            {12, "MegaGtr", 12, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 1, false},
+        };
+        const fs::path pSty = work / "SYNTH_R3_P2_1_FX_ONLY_INTRO.sty";
+        writeBytes(pSty, buildSty(ppqn, evs, bar * 2, {buildCseg("Intro A,Main A", specs)}));
+
+        importers::sff1::Sff1Reader reader;
+        importers::sff1::Sff1ToUasfMapper mapper;
+        const auto parsed = reader.parseFile(pSty.string());
+        auto canon = mapper.map(parsed);
+        for (auto& s : canon.style.sections) {
+            for (auto& tr : s.tracks) {
+                if (tr.midi_channel == 12) tr.articulation.profile = uasf::ArticulationProfile::MegaLike;
+            }
+        }
+        MapOptions opt = MapOptions::referenceTranslatorV1();
+        opt.route = routeFromCasm(parsed);
+        const auto mapped = mapToKorg(canon.style, opt);
+        const auto w = write(mapped.style);
+        const auto back = parse(w.bytes);
+        const auto v = validator::validateBytes(w.bytes);
+        const std::string fxOnlyVerdict = evalDim11(canon.style, back.style, mapped.report, v);
+
+        CHECK("T8e (R3 P2-1): Intro with ONLY suppressed MegaVoice FX keys sets audit_populated=true & PASSES Dim #11",
+              mapped.ok && back.ok && mapped.report.intro_ending_audit_populated &&
+              mapped.report.intro_ending_pitch_audits.empty() && fxOnlyVerdict == "PASS");
+    }
+
+    // ── T8f (R3 P2-2): Valid SMF byte stream with single mutated Intro pitch byte caught via parsed back.style ──
+    {
+        const uint16_t ppqn = 480;
+        const uint32_t bar = 4 * ppqn;
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 120.0);
+        addMeta(evs, 0, 0x06, "SFF1");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 11, 0, 0, 0);
+
+        addMeta(evs, 0, 0x06, "Intro A");
+        addNote(evs, 0, 480, 11, 62, 88);   // D4 (62)
+        addNote(evs, 480, 960, 11, 66, 88); // F#4 (66)
+
+        addMeta(evs, bar, 0x06, "Main A");
+        addNote(evs, bar, bar + 240, 9, 36, 100);
+        addNote(evs, bar, bar + 480, 11, 60, 88);
+
+        const fs::path pSty = work / "SYNTH_R3_P2_2_SMF_BYTE_MUT.sty";
+        writeBytes(pSty, buildSty(ppqn, evs, bar * 2, {}));
+
+        importers::sff1::Sff1Reader reader;
+        importers::sff1::Sff1ToUasfMapper mapper;
+        const auto canon = mapper.map(reader.parseFile(pSty.string()));
+        const auto mapped = mapToKorg(canon.style, MapOptions::referenceTranslatorV1());
+        const auto w = write(mapped.style);
+        // Flip the Intro A NoteOn + NoteOff pitch byte 62 -> 61 directly inside the serialized SMF bytes!
+        std::vector<uint8_t> mutBytes = w.bytes;
+        int flippedOn = 0, flippedOff = 0;
+        for (size_t i = 0; i + 2 < mutBytes.size(); ++i) {
+            if (mutBytes[i] == static_cast<uint8_t>(0x90 | 11) && mutBytes[i + 1] == 62 && mutBytes[i + 2] > 0 && flippedOn == 0) {
+                mutBytes[i + 1] = 61;
+                ++flippedOn;
+            } else if (mutBytes[i] == static_cast<uint8_t>(0x80 | 11) && mutBytes[i + 1] == 62 && flippedOff == 0) {
+                mutBytes[i + 1] = 61;
+                ++flippedOff;
+            }
+        }
+        const auto backMut = parse(mutBytes);
+        const auto vMut = validator::validateBytes(mutBytes);
+        const std::string preSerVerdict = evalDim11(canon.style, mapped.style, mapped.report, vMut);
+        const std::string parsedMutVerdict = evalDim11(canon.style, backMut.style, mapped.report, vMut);
+
+        CHECK("T8f (R3 P2-2): Single pitch byte mutated in serialized SMF bytes caught via parsed back.style (FAIL)",
+              mapped.ok && flippedOn == 1 && flippedOff == 1 && backMut.ok &&
+              validate(backMut.style).empty() && preSerVerdict == "PASS" && parsedMutVerdict == "FAIL");
     }
 
     // ── T8d (STMP hardening): Malformed UASF STMP blocks rejected cleanly (0 UB/ASan errors) ──

@@ -291,8 +291,8 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
                  ", fail=" + std::to_string(in.smf->summary.fail_count) +
                  ", warn=" + std::to_string(in.smf->summary.warn_count) + ")");
     }
-    // 11 melodic intro/ending preservation (CCR-02/04/05 Round-2: exact per-source-track provenance
-    // audit cross-verified against actual parsed output SMF + per-section multi-tempo baking check!)
+    // 11 melodic intro/ending preservation (CCR-02/04/05 Round-3: explicit provenance flag + exact
+    // per-source-track (tick, pitch) audit cross-verified against parsed output SMF + per-section rubato!)
     {
         uint32_t melodic = 0, pitchMismatches = 0, tempoDrops = 0;
         // Index per-source-track provenance audits by marker when populated by mapToKorg().
@@ -300,7 +300,7 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
         for (const auto& aud : rep.intro_ending_pitch_audits) {
             if (aud.selected) auditsByMarker[aud.marker].push_back(&aud);
         }
-        const bool haveProvenanceAudits = !rep.intro_ending_pitch_audits.empty();
+        const bool haveProvenanceAudits = rep.intro_ending_audit_populated || !rep.intro_ending_pitch_audits.empty();
 
         for (const auto& sec : in.source->sections) {
             const bool ie = (sec.type <= uasf::SectionType::Intro3) ||
@@ -319,16 +319,22 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
                 ++tempoDrops;
             }
 
-            // Collect actual parsed output chord-driven pitch multisets for marker `m` from in.final_style.
+            // Collect actual parsed output chord-driven pitch multisets and sorted (tick, pitch) pairs for marker `m`.
             std::map<uint8_t, std::array<uint32_t, 128>> actualOutByKch;
+            std::map<uint8_t, std::vector<std::pair<uint32_t, uint8_t>>> actualTickPitchesByKch;
             for (const auto& el : in.final_style->elements) {
                 if (el.marker != m) continue;
                 for (const auto& ev : el.events) {
                     const uint8_t ch = ev.status & 0x0Fu;
                     if ((ev.status & 0xF0u) == 0x90u && ev.d2 > 0 && isChordDriven(ch) && ev.d1 < 128u) {
                         ++actualOutByKch[ch][ev.d1];
+                        actualTickPitchesByKch[ch].emplace_back(ev.tick, ev.d1);
                     }
                 }
+            }
+            for (auto& [ch, vec] : actualTickPitchesByKch) {
+                (void)ch;
+                std::sort(vec.begin(), vec.end());
             }
 
             if (haveProvenanceAudits) {
@@ -338,29 +344,45 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
                 ++melodic;
                 bool secMismatch = false;
                 std::map<uint8_t, std::array<uint32_t, 128>> auditSumByKch;
+                std::map<uint8_t, std::vector<std::pair<uint32_t, uint8_t>>> auditTickPitchesByKch;
+                bool haveTickPitches = false;
                 if (hasAuditedTracks) {
                     for (const auto* aud : ait->second) {
-                        // Per-source-track exact multiset equality (catches P2-1 minor/reallocated tracks,
-                        // P2-2 MegaVoice 72..83 notes, and P2-3 shared-channel cross-track pitch swaps!).
-                        if (aud->expected_pitches != aud->emitted_pitches) {
+                        // Per-source-track exact multiset & (tick, pitch) equality (catches P2-1 minor/reallocated,
+                        // P2-2 MegaVoice 72..83, and P2-3 shared-channel cross-track pitch swaps!).
+                        if (aud->expected_pitches != aud->emitted_pitches ||
+                            aud->expected_tick_pitches != aud->emitted_tick_pitches) {
                             secMismatch = true;
+                        }
+                        if (!aud->emitted_tick_pitches.empty() || !aud->expected_tick_pitches.empty()) {
+                            haveTickPitches = true;
                         }
                         if (isChordDriven(aud->target_channel)) {
                             auto& acc = auditSumByKch[aud->target_channel];
                             for (size_t p = 0; p < 128u; ++p) {
                                 acc[p] += aud->emitted_pitches[p];
                             }
+                            auto& tp = auditTickPitchesByKch[aud->target_channel];
+                            tp.insert(tp.end(), aud->emitted_tick_pitches.begin(), aud->emitted_tick_pitches.end());
                         }
                     }
+                    for (auto& [ch, vec] : auditTickPitchesByKch) {
+                        (void)ch;
+                        std::sort(vec.begin(), vec.end());
+                    }
                 }
-                // Cross-verify that the per-channel sum of provenance emitted_pitches matches the actual
-                // parsed output korg::Style (catches any post-mapToKorg mutation or report drift!).
+                // Cross-verify both per-channel pitch totals AND exact sorted (tick, pitch) pairs against
+                // actual parsed output SMF (catches post-mapToKorg mutations, serialization drift, and
+                // cross-track pitch swaps at different ticks on a shared channel!).
                 if (auditSumByKch != actualOutByKch) {
+                    secMismatch = true;
+                }
+                if (haveTickPitches && auditTickPitchesByKch != actualTickPitchesByKch) {
                     secMismatch = true;
                 }
                 if (secMismatch) ++pitchMismatches;
             } else {
-                // Fallback only when a synthetic caller passes an empty Report{} without running mapToKorg().
+                // Fallback only when a synthetic caller passes an unpopulated Report{} without running mapToKorg().
                 std::map<uint8_t, std::array<uint32_t, 128>> srcCountsByKch;
                 for (const auto& tr : sec.tracks) {
                     if (tr.is_drum) continue;
