@@ -219,7 +219,38 @@ inline constexpr bool isResolvedMatchStatus(std::string_view status) noexcept {
            status == "EXACT_CATALOG" ||
            status == "VERIFIED_SEMANTIC" ||
            status == "APPROX" ||
-           status == "APPROX_SAME_FAMILY";
+           status == "APPROX_SAME_FAMILY" ||
+           status == "GM2_FAMILY_FALLBACK";
+}
+
+// Canonical GM1/GM2 program (0..127) for each TimbreFamily, used for deterministic
+// GM2_FAMILY_FALLBACK when a voice is outside the Pa5X-verified catalog.
+inline constexpr uint8_t gm2FallbackProgramForFamily(TimbreFamily fam) noexcept {
+    switch (fam) {
+        case TimbreFamily::Piano:          return 0;   // Acoustic Grand Piano
+        case TimbreFamily::ElectricPiano:  return 4;   // Electric Piano 1
+        case TimbreFamily::Organ:          return 16;  // Drawbar Organ
+        case TimbreFamily::Accordion:      return 21;  // Accordion
+        case TimbreFamily::AcousticGuitar: return 25;  // Acoustic Guitar (steel)
+        case TimbreFamily::ElectricGuitar: return 27;  // Electric Guitar (clean)
+        case TimbreFamily::PluckedStrings: return 46;  // Orchestral Harp
+        case TimbreFamily::AcousticBass:   return 32;  // Acoustic Bass
+        case TimbreFamily::ElectricBass:   return 33;  // Electric Bass (finger)
+        case TimbreFamily::SynthBass:      return 38;  // Synth Bass 1
+        case TimbreFamily::Strings:        return 48;  // String Ensemble 1
+        case TimbreFamily::ChoirPad:       return 52;  // Choir Aahs
+        case TimbreFamily::SynthPad:       return 89;  // Warm Pad
+        case TimbreFamily::Brass:          return 61;  // Brass Section
+        case TimbreFamily::SaxReed:        return 66;  // Tenor Sax
+        case TimbreFamily::FlutePipe:      return 73;  // Flute
+        case TimbreFamily::SynthLead:      return 80;  // Lead 1 (square)
+        case TimbreFamily::MalletPerc:     return 11;  // Vibraphone
+        case TimbreFamily::EthnicMelodic:  return 104; // Sitar
+        case TimbreFamily::DrumKit:        return 0;   // Standard Drum Kit (MSB=120)
+        case TimbreFamily::PercussionKit:  return 0;   // Standard Perc/Drum Kit (MSB=120)
+        case TimbreFamily::Unknown:        return 0;   // Acoustic Grand Piano
+    }
+    return 0;
 }
 
 enum class FamilyCompatibility : uint8_t {
@@ -380,6 +411,16 @@ inline const std::vector<YamahaVoiceCatalogEntry>& yamahaVerifiedCatalog() {
         {0, 117, 27, "Yamaha Genos/XG Data List", "60sClean",         TimbreFamily::ElectricGuitar, "Clean Electric Guitar", false, false, false, 40, 88, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
         {0, 117, 57, "Yamaha Genos/XG Data List", "Trombone",         TimbreFamily::Brass,          "Trombone",              false, false, false, 40, 72, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
         {0, 112, 50, "Yamaha Genos/XG Data List", "Strings",          TimbreFamily::Strings,        "String Ensemble",       false, false, false, 36, 96, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 0,  "Yamaha Genos/XG Data List", "GrandPiano XG",    TimbreFamily::Piano,          "Acoustic Grand Piano",  false, false, false, 21, 108, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 4,  "Yamaha Genos/XG Data List", "SuitcaseEP XG",    TimbreFamily::ElectricPiano,  "Rhodes EP",             false, false, false, 28, 103, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 16, "Yamaha Genos/XG Data List", "JazzOrgan XG",     TimbreFamily::Organ,          "Drawbar Organ",         false, false, false, 36, 96, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 24, "Yamaha Genos/XG Data List", "ClassicalGtr XG",  TimbreFamily::AcousticGuitar, "Nylon Acoustic Guitar", false, false, false, 40, 88, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 33, "Yamaha Genos/XG Data List", "FingerBass XG",    TimbreFamily::ElectricBass,   "Finger Electric Bass",  false, false, false, 28, 67, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 48, "Yamaha Genos/XG Data List", "Live! Strings",    TimbreFamily::Strings,        "String Ensemble",       false, false, false, 36, 96, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 61, "Yamaha Genos/XG Data List", "BrassSection XG",  TimbreFamily::Brass,          "Brass Section",         false, false, false, 40, 84, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 66, "Yamaha Genos/XG Data List", "TenorSax XG",      TimbreFamily::SaxReed,        "Tenor Sax",             false, false, false, 44, 80, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 73, "Yamaha Genos/XG Data List", "Sweet! Flute",     TimbreFamily::FlutePipe,      "Flute",                 false, false, false, 60, 96, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 89, "Yamaha Genos/XG Data List", "WarmPad XG",       TimbreFamily::SynthPad,       "Warm Pad",              false, false, false, 36, 96, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
     };
     return kCatalog;
 }

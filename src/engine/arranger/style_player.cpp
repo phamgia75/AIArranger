@@ -491,28 +491,61 @@ void StylePlayer::dispatchSectionEvents(const uasf::SectionDefinition& section,
     section_rel_cursor_ = rel;
 }
 
+namespace {
+ChordType yamahaSourceChordType(uint8_t raw) noexcept {
+    switch (raw) {
+        case 0x00: return ChordType::Major;
+        case 0x01: return ChordType::Maj6;
+        case 0x02: return ChordType::Maj7;
+        case 0x03: return ChordType::Maj7;     // Maj7#11
+        case 0x04: return ChordType::Add9;
+        case 0x05: return ChordType::Maj9;
+        case 0x07: return ChordType::Aug;
+        case 0x08: return ChordType::Minor;
+        case 0x09: return ChordType::Min6;
+        case 0x0A: return ChordType::Min7;
+        case 0x0B: return ChordType::Min7b5;
+        case 0x0C: return ChordType::Min9;
+        case 0x0F: return ChordType::MinMaj7;
+        case 0x11: return ChordType::Dim;
+        case 0x12: return ChordType::Dim7;
+        case 0x13: return ChordType::Dom7;
+        case 0x14: return ChordType::Dom7Sus4;
+        case 0x16: return ChordType::Dom9;
+        case 0x1D: return ChordType::Aug7;
+        case 0x1F: return ChordType::Power;
+        case 0x20: return ChordType::Sus4;
+        case 0x21: return ChordType::Sus2;
+        default:   return ChordType::Major;
+    }
+}
+} // namespace
+
 uint8_t StylePlayer::transposeNote(uint8_t note, Chord chord, uasf::TrackRole role,
                                    const uasf::ArticulationMetadata& art) const noexcept {
     // Drums and percussion are never chord-transposed, regardless of metadata.
     if (role == uasf::TrackRole::Drum || role == uasf::TrackRole::Percussion) return note;
     if (chord.type == ChordType::NoChord) return note;
 
-    // Honor persisted UASF 'CASM' metadata when present; fall back identically
-    // to role-based defaults for legacy v1.0/v1.1 and demo styles.
+    // Honor persisted UASF 'CASM' metadata (including actual source_chord_type!) when present;
+    // fall back cleanly to role-based defaults and C Major source chord for demo/legacy styles.
     music::NtrRule ntr;
     music::NttMode ntt;
     uint8_t srcRootMidi = 60;
+    ChordType srcChordType = ChordType::Major;
     if (art.has_casm_meta) {
         music::fromCasmRule(art.ntr, art.ntt, art.ntt_bass, ntr, ntt);
         if (art.source_chord_root <= 11) {
             srcRootMidi = static_cast<uint8_t>(60 + art.source_chord_root);
         }
+        srcChordType = yamahaSourceChordType(art.source_chord_type);
     } else {
         music::defaultRuleForRole(role, ntr, ntt);
     }
     if (ntr == music::NtrRule::Bypass || ntt == music::NttMode::Bypass) return note;
     return music::transpose(note, chord, ntr, ntt, srcRootMidi,
-                            music::RegisterLimits{art.high_key, art.note_low, art.note_high});
+                            music::RegisterLimits{art.high_key, art.note_low, art.note_high},
+                            srcChordType);
 }
 
 // ── Demo style builder ─────────────────────────────────────────────

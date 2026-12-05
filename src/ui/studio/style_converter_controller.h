@@ -650,14 +650,17 @@ private:
         }
         if (cancelled()) { out.cancelled = true; out.error = "Cancelled by user"; return out; }
 
-        // Stage 2: Deterministic Conversion (Mode 0 Reference OR Mode A Faithful baseline)
+        // Stage 2: Deterministic Conversion (Mode 0 Reference OR REFERENCE_TRANSLATOR_V1 default)
         const bool isReferenceMode = (req.mode == intelligence::ArrangementMode::Mode0_Reference);
         setStage(isReferenceMode ? "Converting (Mode 0 Reference — strict faithful)..."
-                                 : "Converting Stages 1-6b (Mode A Faithful)...", 0.38);
-        MapOptions mapOpt = isReferenceMode ? MapOptions::reference() : MapOptions::faithful();
+                                 : "Converting (REFERENCE_TRANSLATOR_V1)...", 0.38);
+        MapOptions mapOpt = isReferenceMode ? MapOptions::reference() : MapOptions::referenceTranslatorV1();
         mapOpt.ppqn = req.ppqn;
         mapOpt.break_policy = req.break_policy;
         mapOpt.route = routeFromCasm(parsed);
+        if (!isReferenceMode) {
+            mapOpt.section_tempos = sectionTemposFromSff1(parsed);
+        }
         mapOpt.capture_soundmap_dump = true;
         mapOpt.capture_style_edit_sheet = true;
         mapOpt.soundmap_style_name = baseName;
@@ -787,7 +790,9 @@ private:
         Report gateReport = mapped.report;
         gateReport.fidelity_ledger = ledgerToWrite;
         bIn.gate.source = &canon.style;
-        bIn.gate.final_style = styleToWrite;
+        // CCR-05 R3 P2-2: Pass the post-serialization parsed `reparsed.style` so any serialization
+        // pitch/event drift is caught by the acceptance gate's output cross-check!
+        bIn.gate.final_style = reparsed.ok ? &reparsed.style : styleToWrite;
         bIn.gate.report = &gateReport;
         bIn.gate.requested_mode = isReferenceMode ? "reference" : std::string(intelligence::arrangementModeName(req.mode));
         bIn.gate.effective_mode = effTok;

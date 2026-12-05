@@ -175,16 +175,38 @@ inline SectionControllerStats normalizeSectionControllerState(Style& style, cons
         // ---- 3 + 4. tick-0 init, entry release, end close -------------------------------------------------
         std::array<bool, 16> hasNote{};
         std::array<std::set<int>, 16> tick0Cc;
+        std::array<std::map<int, int>, 16> tick0CcVal;
         std::array<bool, 16> hasTick0Pb{};
         for (const auto& e : el.events) {
             const int ch = e.status & 0x0F;
             const uint8_t hi = e.status & 0xF0u;
             if (isNoteOn(e)) hasNote[ch] = true;
             if (hi == 0xB0u) {
-                if (e.tick == 0) tick0Cc[ch].insert(e.d1);
+                if (e.tick == 0) {
+                    tick0Cc[ch].insert(e.d1);
+                    tick0CcVal[ch][e.d1] = e.d2;
+                }
             } else if (hi == 0xE0u) {
                 if (e.tick == 0) hasTick0Pb[ch] = true;
             }
+        }
+        // Compute section-local median active CC11 across note-bearing channels that set CC11 > 0
+        // so missing CC11 inherits the section's musical expression baseline instead of slamming 127.
+        std::vector<int> secActiveCc11;
+        for (int ch = 8; ch < 16; ++ch) {
+            if (!hasNote[ch]) continue;
+            if (const auto vit = tick0CcVal[ch].find(11); vit != tick0CcVal[ch].end() && vit->second > 0) {
+                secActiveCc11.push_back(vit->second);
+            } else if (owners) {
+                if (const auto oit = owners->find({el.marker, ch}); oit != owners->end() && oit->second.cc11 > 0) {
+                    secActiveCc11.push_back(oit->second.cc11);
+                }
+            }
+        }
+        int sectionMedianCc11 = kDefault11;
+        if (!secActiveCc11.empty()) {
+            std::sort(secActiveCc11.begin(), secActiveCc11.end());
+            sectionMedianCc11 = secActiveCc11[secActiveCc11.size() / 2];
         }
         std::vector<Event> tick0Adds;
         auto synth = [](uint8_t status, uint8_t d1, uint8_t d2, uint32_t tick) {
@@ -199,11 +221,11 @@ inline SectionControllerStats normalizeSectionControllerState(Style& style, cons
             if (hasNote[ch]) {
                 int h7 = homeValue(ch, 7, kDefault7);
                 const int h10 = homeValue(ch, 10, kDefault10);
-                int h11 = homeValue(ch, 11, kDefault11);
+                int h11 = homeValue(ch, 11, sectionMedianCc11);
                 if (owners) {
                     if (const auto oit = owners->find({el.marker, ch}); oit != owners->end()) {
                         h7 = oit->second.cc7 >= 0 ? oit->second.cc7 : kDefault7;
-                        h11 = oit->second.cc11 >= 0 ? oit->second.cc11 : kDefault11;
+                        h11 = oit->second.cc11 >= 0 ? oit->second.cc11 : sectionMedianCc11;
                         if (oit->second.conflict) ++st.owner_conflicts;
                         if (!tick0Cc[ch].count(7) || !tick0Cc[ch].count(11)) ++st.owner_levels_applied;
                     }
