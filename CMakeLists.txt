@@ -208,6 +208,22 @@ target_sources(test_nf_canonical PRIVATE src/media/panative/canonical_style.cpp)
 target_link_libraries(test_nf_canonical exporter-korg)
 target_sources(test_nf_native_stg PRIVATE src/media/panative/canonical_style.cpp src/media/panative/stg_native_writer.cpp src/media/panative/stg_validator.cpp)
 target_link_libraries(test_nf_native_stg exporter-korg)
+add_library(panative-ccr-stg-bridge STATIC
+    src/media/panative/canonical_style.cpp
+    src/media/panative/stg_native_writer.cpp
+    src/media/panative/stg_validator.cpp
+    src/media/panative/ccr_canonical_stg_bridge.cpp)
+target_include_directories(panative-ccr-stg-bridge PUBLIC src)
+target_link_libraries(panative-ccr-stg-bridge PUBLIC exporter-korg)
+set_source_files_properties(src/media/panative/ccr_canonical_stg_bridge.cpp PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror>")
+if(TARGET test_ccr_canonical_stg_bridge)
+    target_link_libraries(test_ccr_canonical_stg_bridge panative-ccr-stg-bridge importer-sff1)
+    target_compile_options(test_ccr_canonical_stg_bridge PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>
+        $<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object>)
+    target_compile_definitions(test_ccr_canonical_stg_bridge PRIVATE REPO_DIR="${CMAKE_SOURCE_DIR}")
+endif()
 if(TARGET test_native_kst_resource_graph_integration)
     # GCC 15 libstdc++ emits a known false-positive -Wfree-nonheap-object when inlining
     # std::vector<Edge> destructors from resource_graph.h under -O2 (GCC PR 104336 / 114329).
