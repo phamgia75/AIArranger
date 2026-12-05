@@ -141,15 +141,64 @@ void appendUniqueUnresolvedParam(std::vector<UnresolvedParam>& dst, const Unreso
     dst.push_back(item);
 }
 
+bool isAsciiWordChar(char c) noexcept {
+    const auto u = static_cast<unsigned char>(c);
+    return std::isalnum(u) != 0 || c == '_';
+}
+
+bool hasTokenWithBoundary(
+    const std::string& text,
+    const char* token,
+    bool requireLeftWordBoundary,
+    bool requireRightWordBoundary,
+    bool allowRightDigits = false,
+    bool allowRightUnderscore = false) {
+    const size_t tokLen = std::strlen(token);
+    if (tokLen == 0 || text.size() < tokLen) return false;
+    size_t pos = 0;
+    while ((pos = text.find(token, pos)) != std::string::npos) {
+        bool leftOk = true;
+        if (requireLeftWordBoundary && pos > 0) {
+            leftOk = !isAsciiWordChar(text[pos - 1]);
+        }
+        bool rightOk = true;
+        const size_t end = pos + tokLen;
+        if (requireRightWordBoundary && end < text.size()) {
+            const char next = text[end];
+            const auto u = static_cast<unsigned char>(next);
+            if (allowRightDigits && std::isdigit(u) != 0) {
+                rightOk = true;
+            } else if (allowRightUnderscore && next == '_') {
+                rightOk = true;
+            } else {
+                rightOk = !isAsciiWordChar(next);
+            }
+        }
+        if (leftOk && rightOk) return true;
+        pos += 1;
+    }
+    return false;
+}
+
 bool containsForbiddenSoundToken(const std::string& lowerText) {
-    return lowerText.find(".pcg") != std::string::npos ||
-           lowerText.find(".kmp") != std::string::npos ||
-           lowerText.find(".ksf") != std::string::npos ||
-           lowerText.find(".pcm") != std::string::npos ||
-           lowerText.find("pcm/") != std::string::npos ||
-           lowerText.find("pcm\\") != std::string::npos ||
-           lowerText.find("userdk") != std::string::npos ||
-           lowerText.find("oc31") != std::string::npos;
+    // Directory path components: PCM/ or PCM\ must begin on a non-word boundary (never mid-word like ADPCM/).
+    if (hasTokenWithBoundary(lowerText, "pcm/", true, false) ||
+        hasTokenWithBoundary(lowerText, "pcm\\", true, false)) {
+        return true;
+    }
+    // Artifact file extensions must terminate on a non-word boundary (never mid-word like .pcmx).
+    if (hasTokenWithBoundary(lowerText, ".pcg", false, true) ||
+        hasTokenWithBoundary(lowerText, ".kmp", false, true) ||
+        hasTokenWithBoundary(lowerText, ".ksf", false, true) ||
+        hasTokenWithBoundary(lowerText, ".pcm", false, true)) {
+        return true;
+    }
+    // Standalone Pa5X User DrumKit / OC31 identifiers (allow bank suffix digits/underscore, reject mid-word collisions).
+    if (hasTokenWithBoundary(lowerText, "userdk", true, true, /*allowRightDigits=*/true, /*allowRightUnderscore=*/true) ||
+        hasTokenWithBoundary(lowerText, "oc31", true, true, /*allowRightDigits=*/false, /*allowRightUnderscore=*/true)) {
+        return true;
+    }
+    return false;
 }
 
 bool containsForbiddenSoundArtifactNode(const roottree::Node& node, const std::string& path, std::string& offender) {

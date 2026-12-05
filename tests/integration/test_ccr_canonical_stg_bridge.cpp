@@ -1425,11 +1425,40 @@ void testRound1AuditRegressions() {
 
         // Round-2 Audit P1-2 regressions: PCM/, PCM\, .KSF, .KMP, .PCM references in opaque XML/text leaves.
         checkTemplateOpaqueArtifactRejected("SampleRefKsf.xml", "<PARAMS file=\"PCM/SAMPLE.KSF\"/>");
-        checkTemplateOpaqueArtifactRejected("SampleRefBackslash.xml", "<PARAMS file=\"PCM\\SAMPLE.KSF\"/>");
+        checkTemplateOpaqueArtifactRejected("SampleRefBackslash.xml", "<PARAMS file=\"PCM\\SAMPLE.PCM\"/>");
         checkTemplateOpaqueArtifactRejected("SampleRefKmp.xml", "<PARAMS file=\"BANK/CUSTOM.KMP\"/>");
+        checkTemplateOpaqueArtifactRejected("SampleRefRamKmp.xml", "<PARAMS file=\"RAM.KMP\"/>");
         checkTemplateOpaqueArtifactRejected("SampleRefPcm.xml", "<PARAMS file=\"AUDIO/HIT.PCM\"/>");
         checkTemplateOpaqueArtifactRejected("SampleDirRef.xml", "<PARAMS dir=\"PCM/\"/>");
         checkTemplateOpaqueArtifactRejected("OpaqueText.txt", "sample=PCM/SAMPLE.KSF");
+
+        // Round-3 Audit P2 regression: benign mid-word text (e.g. ADPCM/, LPCM/, .pcmx, doc310)
+        // in opaque XML leaves MUST NOT trigger false-positive ForbiddenSoundArtifactDetected.
+        auto checkTemplateBenignOpaqueLeafAccepted = [&](const std::string& leafName, const std::string& payload) {
+            auto t = roottree::parse(reinterpret_cast<const uint8_t*>(base.stgBytes.data()), base.stgBytes.size());
+            auto* session = findStyleSession(t.root);
+            auto* var1Bass = findChild(*findChild(*session, "Var1.scn"), "Bass.pdc");
+            var1Bass->children.push_back(build::detail::leaf(leafName, payload));
+            std::string tmplBytes, err;
+            const bool wrote = roottree::write(t.root, tmplBytes, err);
+
+            NativeStgBridgeOptions opts;
+            opts.templateBytes = tmplBytes;
+            const auto res = exportKorgStyleToNativeStg(makeBassOnlyKorgStyle(), MapReport{}, opts);
+            CHECK(("R3-P2: template with benign opaque leaf '" + leafName + "' passes cleanly").c_str(),
+                  wrote && res.ok() && validateStgBytes(res.stgBytes).ok());
+            if (res.ok()) {
+                auto outTree = roottree::parse(
+                    reinterpret_cast<const uint8_t*>(res.stgBytes.data()), res.stgBytes.size());
+                auto* outSession = findStyleSession(outTree.root);
+                auto* outLeaf = findChild(*findChild(*findChild(*outSession, "Var1.scn"), "Bass.pdc"), leafName);
+                CHECK(("R3-P2: benign opaque leaf '" + leafName + "' preserved byte-for-byte").c_str(),
+                      outLeaf != nullptr && outLeaf->payload == payload);
+            }
+        };
+
+        checkTemplateBenignOpaqueLeafAccepted("BenignAdpcm.xml", "<PARAMS comment=\"ADPCM/decoder documentation\"/>");
+        checkTemplateBenignOpaqueLeafAccepted("BenignTokens.xml", "<PARAMS note=\"LPCM\\codec ext=.pcmx ref=doc310 myuserdkinfo\"/>");
     }
 
     // Round-2 Audit P1-1 regression: Unmatched template Drum track containing ONLY tick-0 bank/PC +
