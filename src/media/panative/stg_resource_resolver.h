@@ -24,4 +24,5 @@ std::string formatManifestText(const ResourceDependencyManifest&);
 std::string formatManifestJson(const ResourceDependencyManifest&);
 bool applyResolvedFactorySounds(CanonicalStyle&, const ResourceDependencyManifest&);
 StgBuildResult resolveBeforeWrite(const CanonicalStyle&);
+StgBuildResult resolveBeforePatch(const std::string& templateBytes, const CanonicalStyle&, bool strict=true);
 }
