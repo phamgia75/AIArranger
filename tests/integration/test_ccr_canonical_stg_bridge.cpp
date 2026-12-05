@@ -677,6 +677,174 @@ void verifyStgLeavesMatchCanonical(
     }
 }
 
+// P2-2: Direct independent raw KorgStyle -> re-parsed .stg MIDI leaf parity verifier
+// (bypasses CanonicalStyle completely so any event dropped/altered in the adapter is caught).
+void verifyStgLeavesMatchRawKorgStyle(
+    const std::string& label,
+    const std::string& stgBytes,
+    const KorgStyle& rawKorgStyle,
+    bool verifyIntroEndingPresent = false) {
+    auto tree = roottree::parse(reinterpret_cast<const uint8_t*>(stgBytes.data()), stgBytes.size());
+    CHECK((label + " [raw-parity]: RootTree parses cleanly").c_str(), tree.ok);
+    auto* session = findStyleSession(tree.root);
+    CHECK((label + " [raw-parity]: style session exists").c_str(), session != nullptr);
+    if (!tree.ok || !session) return;
+
+    auto markerToElementIdx = [](const std::string& marker) -> int {
+        if (marker == "br") return 11;
+        if (marker.size() != 5) return -1;
+        const int num = marker[1] - '1';
+        switch (marker[0]) {
+            case 'i': return num;
+            case 'v': return 3 + num;
+            case 'f': return 7 + num;
+            case 'e': return 12 + num;
+            default: return -1;
+        }
+    };
+
+    auto scaleExact = [&](uint32_t tick) -> uint32_t {
+        return static_cast<uint32_t>((uint64_t(tick) * 384ull) / rawKorgStyle.ppqn);
+    };
+
+    struct RawTrackExpectation {
+        int bankMsb = -1;
+        int bankLsb = -1;
+        int program = -1;
+        std::vector<ParsedLeafNote> notes;
+        std::vector<std::tuple<uint32_t, uint8_t, uint8_t>> ccs;
+        std::vector<std::pair<uint32_t, int>> pitchBends;
+        bool hasMusical = false;
+    };
+
+    std::map<int, std::map<int, RawTrackExpectation>> expectedBySceneRole;
+    std::map<int, std::tuple<uint8_t, uint8_t, uint32_t>> expectedSceneMeta;
+
+    for (const auto& el : rawKorgStyle.elements) {
+        const int idx = markerToElementIdx(el.marker);
+        CHECK((label + " [raw-parity]: valid raw marker '" + el.marker + "'").c_str(), idx >= 0 && idx < 15);
+        if (idx < 0 || idx >= 15) continue;
+        expectedSceneMeta[idx] = {el.num, el.den, scaleExact(el.length)};
+
+        std::map<int, RawTrackExpectation> tracks;
+        std::map<std::pair<int, uint8_t>, std::pair<uint32_t, uint8_t>> active;
+        for (const auto& ev : el.events) {
+            const uint8_t hi = ev.status & 0xF0u;
+            const int role = int(ev.status & 0x0Fu) - 7; // ch0 8..15 -> role 1..8
+            auto& tr = tracks[role];
+            const uint32_t tk = scaleExact(ev.tick);
+            if (hi == 0xB0u) {
+                if (ev.d1 == 0 && ev.tick == 0) tr.bankMsb = ev.d2;
+                else if (ev.d1 == 32 && ev.tick == 0) tr.bankLsb = ev.d2;
+                else {
+                    tr.ccs.emplace_back(tk, ev.d1, ev.d2);
+                    tr.hasMusical = true;
+                }
+            } else if (hi == 0xC0u && ev.tick == 0) {
+                tr.program = ev.d1;
+            } else if (hi == 0x90u && ev.d2 > 0) {
+                active[{role, ev.d1}] = {tk, ev.d2};
+            } else if (hi == 0x80u || (hi == 0x90u && ev.d2 == 0)) {
+                auto it = active.find({role, ev.d1});
+                CHECK((label + " [raw-parity]: raw NoteOff matches NoteOn").c_str(), it != active.end());
+                if (it != active.end()) {
+                    tr.notes.push_back({it->second.first, tk - it->second.first, ev.d1, it->second.second});
+                    tr.hasMusical = true;
+                    active.erase(it);
+                }
+            } else if (hi == 0xE0u) {
+                tr.pitchBends.emplace_back(tk, int(ev.d1) | (int(ev.d2) << 7));
+                tr.hasMusical = true;
+            }
+        }
+        bool anyMusical = false;
+        for (const auto& [r, tr] : tracks) {
+            (void)r;
+            if (tr.hasMusical) anyMusical = true;
+        }
+        for (auto& [r, tr] : tracks) {
+            std::sort(tr.notes.begin(), tr.notes.end());
+            if (tr.hasMusical || !anyMusical) {
+                expectedBySceneRole[idx].emplace(r, std::move(tr));
+            }
+        }
+    }
+
+    size_t introNotesVerified = 0;
+    size_t endingNotesVerified = 0;
+
+    // Walk ALL 15 scenes in emitted .stg to verify exact 1:1 raw KorgStyle parity AND zero ghost tracks/scenes!
+    for (size_t i = 0; i < kElementMappings.size(); ++i) {
+        const std::string elName = kElementMappings[i].name;
+        auto* scene = findChild(*session, elName + ".scn");
+        CHECK((label + " [raw-parity]: scene " + elName + ".scn exists").c_str(), scene != nullptr);
+        if (!scene) continue;
+
+        const auto expSceneIt = expectedBySceneRole.find(static_cast<int>(i));
+        std::set<std::string> emittedPdcNames;
+        for (auto& ch : scene->children) {
+            if (ch.kind == roottree::Node::Branch && ch.name.size() > 4 &&
+                ch.name.compare(ch.name.size() - 4, 4, ".pdc") == 0) {
+                emittedPdcNames.insert(ch.name);
+            }
+        }
+
+        if (expSceneIt == expectedBySceneRole.end()) {
+            // Scene absent from raw KorgStyle must contain zero musical tracks.
+            for (const auto& pdcName : emittedPdcNames) {
+                auto* pdc = findChild(*scene, pdcName);
+                auto* mid = pdc ? findChild(*pdc, "Main.mid") : nullptr;
+                const auto parsed = mid ? parseLeafSmf(mid->payload) : ParsedLeafMidi{};
+                CHECK((label + " [raw-parity]: absent scene " + elName + "/" + pdcName + " has zero ghost events").c_str(),
+                      parsed.ok && parsed.notes.empty() && parsed.ccs.empty() && parsed.pitchBends.empty());
+            }
+            continue;
+        }
+
+        const auto [expNum, expDen, expLen] = expectedSceneMeta.at(static_cast<int>(i));
+        std::set<std::string> expectedPdcNames;
+        for (const auto& [role, expTrack] : expSceneIt->second) {
+            const std::string pdcName = std::string(roleTrackName(role)) + ".pdc";
+            expectedPdcNames.insert(pdcName);
+            auto* pdc = findChild(*scene, pdcName);
+            auto* mid = pdc ? findChild(*pdc, "Main.mid") : nullptr;
+            CHECK((label + " [raw-parity]: " + elName + "/" + pdcName + "/Main.mid exists").c_str(), mid != nullptr);
+            if (!mid) continue;
+
+            const auto parsed = parseLeafSmf(mid->payload);
+            CHECK((label + " [raw-parity]: " + elName + "/" + pdcName + " 384 PPQN & exact meter/length").c_str(),
+                  parsed.ok && parsed.ppqn == 384 && parsed.timeSigNum == expNum &&
+                      parsed.timeSigDen == expDen && parsed.endTick == expLen);
+            CHECK((label + " [raw-parity]: " + elName + "/" + pdcName + " exact raw bank/PC").c_str(),
+                  parsed.bankMsb == expTrack.bankMsb && parsed.bankLsb == expTrack.bankLsb &&
+                      parsed.program == expTrack.program);
+            CHECK((label + " [raw-parity]: " + elName + "/" + pdcName + " exact raw notes (tick/dur/pitch/vel)").c_str(),
+                  parsed.notes == expTrack.notes);
+            CHECK((label + " [raw-parity]: " + elName + "/" + pdcName + " exact raw CCs").c_str(),
+                  parsed.ccs == expTrack.ccs);
+            CHECK((label + " [raw-parity]: " + elName + "/" + pdcName + " exact raw PitchBends").c_str(),
+                  parsed.pitchBends == expTrack.pitchBends);
+
+            if (i <= 2) introNotesVerified += parsed.notes.size();
+            if (i >= 12) endingNotesVerified += parsed.notes.size();
+        }
+        // Any extra .pdc in an active scene not in rawKorgStyle must have zero ghost musical events.
+        for (const auto& pdcName : emittedPdcNames) {
+            if (expectedPdcNames.count(pdcName)) continue;
+            auto* pdc = findChild(*scene, pdcName);
+            auto* mid = pdc ? findChild(*pdc, "Main.mid") : nullptr;
+            const auto parsed = mid ? parseLeafSmf(mid->payload) : ParsedLeafMidi{};
+            CHECK((label + " [raw-parity]: extra track " + elName + "/" + pdcName + " has zero ghost events").c_str(),
+                  parsed.ok && parsed.notes.empty() && parsed.ccs.empty() && parsed.pitchBends.empty());
+        }
+    }
+
+    if (verifyIntroEndingPresent) {
+        CHECK((label + " [raw-parity]: authored Intro and Ending notes verified directly against raw KorgStyle").c_str(),
+              introNotesVerified > 0 && endingNotesVerified > 0);
+    }
+}
+
 void testEndToEndSyntheticSff1ToNativeStg() {
     std::printf("\n[Suite 1] E2E Synthetic SFF1 -> REFERENCE_TRANSLATOR_V1 -> CanonicalStyle -> Native .stg (Structural + Template)\n");
 
@@ -732,6 +900,7 @@ void testEndToEndSyntheticSff1ToNativeStg() {
               paramNames.count("KorgSysExSubtypes") == 1);
 
     verifyStgLeavesMatchCanonical("Structural", structRes.stgBytes, structRes.canonicalStyle);
+    verifyStgLeavesMatchRawKorgStyle("Structural", structRes.stgBytes, mapped.style, true);
 
     // Optional diagnostic SMF must NOT alter stgBytes.
     NativeStgBridgeOptions diagOpts = structOpts;
@@ -789,7 +958,6 @@ void testEndToEndSyntheticSff1ToNativeStg() {
 
     NativeStgBridgeOptions patchOpts = structOpts;
     patchOpts.templateBytes = templateBytes;
-    patchOpts.strictTemplatePatch = true;
 
     const auto patchRes = exportKorgStyleToNativeStg(mapped.style, mapped.report, patchOpts);
     CHECK("Template Patcher exportKorgStyleToNativeStg succeeds", patchRes.ok());
@@ -798,6 +966,7 @@ void testEndToEndSyntheticSff1ToNativeStg() {
     CHECK("Template Patcher validateStgBytes passes", validateStgBytes(patchRes.stgBytes).ok());
 
     verifyStgLeavesMatchCanonical("TemplatePatcher", patchRes.stgBytes, patchRes.canonicalStyle);
+    verifyStgLeavesMatchRawKorgStyle("TemplatePatcher", patchRes.stgBytes, mapped.style, true);
 
     // Verify opaque XML leaves and Korg SysEx event survived byte-for-byte!
     auto patchedTree = roottree::parse(
@@ -887,6 +1056,7 @@ void testAll15MarkersAndAll8TrackRoles() {
               res.summary.activeTrackCount == 120 &&
               res.summary.totalNoteCount == 120);
     verifyStgLeavesMatchCanonical("All15x8", res.stgBytes, res.canonicalStyle);
+    verifyStgLeavesMatchRawKorgStyle("All15x8", res.stgBytes, s, true);
 }
 
 void testRepoSyntheticFixtureEndToEnd() {
@@ -915,6 +1085,7 @@ void testRepoSyntheticFixtureEndToEnd() {
     CHECK("SYNTH_FULL_SFF2.sty exportKorgStyleToNativeStg succeeds", stgRes.ok());
     CHECK("SYNTH_FULL_SFF2.sty validateStgBytes passes", validateStgBytes(stgRes.stgBytes).ok());
     verifyStgLeavesMatchCanonical("SYNTH_FULL_SFF2", stgRes.stgBytes, stgRes.canonicalStyle, false);
+    verifyStgLeavesMatchRawKorgStyle("SYNTH_FULL_SFF2", stgRes.stgBytes, mapped.style, true);
 }
 
 void testAdversarialFailClosedGates() {
@@ -1135,6 +1306,164 @@ void testAdversarialFailClosedGates() {
     }
 }
 
+void testRound1AuditRegressions() {
+    std::printf("\n[Suite 5] Round-1 Cross-Model Audit Regressions (P1-1..P1-4, P2-1)\n");
+
+    auto makeBassOnlyKorgStyle = [](uint8_t num = 4, uint8_t den = 4, uint32_t len = 1536, uint16_t ppqn = 384) {
+        KorgStyle s;
+        s.ppqn = ppqn;
+        s.mpqn = 500000;
+        Element v1;
+        v1.marker = "v1cv1";
+        v1.num = num;
+        v1.den = den;
+        v1.length = len;
+        v1.events.push_back({0, static_cast<uint8_t>(0xB0u | kBassCh), 0, 121});
+        v1.events.push_back({0, static_cast<uint8_t>(0xB0u | kBassCh), 32, 0});
+        v1.events.push_back({0, static_cast<uint8_t>(0xC0u | kBassCh), 33, 0});
+        v1.events.push_back({0, static_cast<uint8_t>(0x90u | kBassCh), 36, 100});
+        v1.events.push_back({static_cast<uint32_t>(ppqn), static_cast<uint8_t>(0x80u | kBassCh), 36, 0});
+        s.elements.push_back(std::move(v1));
+        return s;
+    };
+
+    // P1-1: Exporting a bass-only style over a template with Bass+Drum retains unrelated drum notes -> MUST fail closed.
+    {
+        const auto bassDrumTmpl = exportKorgStyleToNativeStg(makeMinimalValidKorgStyle(), MapReport{});
+        CHECK("P1-1: baseline Bass+Drum template built", bassDrumTmpl.ok());
+
+        NativeStgBridgeOptions opts;
+        opts.templateBytes = bassDrumTmpl.stgBytes;
+        const auto res = exportKorgStyleToNativeStg(makeBassOnlyKorgStyle(), MapReport{}, opts);
+        CHECK("P1-1: bass-only source over Bass+Drum template rejected fail-closed with empty stgBytes",
+              !res.ok() && res.error == BridgeError::TemplateCoverageMismatch && res.stgBytes.empty());
+    }
+    // P1-1b: Exporting a Var1-only style over a template that also contains non-empty Var2 -> MUST fail closed.
+    {
+        KorgStyle twoVar = makeMinimalValidKorgStyle();
+        Element v2 = twoVar.elements[0];
+        v2.marker = "v2cv1";
+        twoVar.elements.push_back(std::move(v2));
+        const auto twoVarTmpl = exportKorgStyleToNativeStg(twoVar, MapReport{});
+        CHECK("P1-1b: baseline Var1+Var2 template built", twoVarTmpl.ok());
+
+        NativeStgBridgeOptions opts;
+        opts.templateBytes = twoVarTmpl.stgBytes;
+        const auto res = exportKorgStyleToNativeStg(makeMinimalValidKorgStyle(), MapReport{}, opts);
+        CHECK("P1-1b: Var1-only source over Var1+Var2 template rejected fail-closed with empty stgBytes",
+              !res.ok() && res.error == BridgeError::TemplateCoverageMismatch && res.stgBytes.empty());
+    }
+
+    // P1-2: Missing target element/track in template MUST always fail closed (no non-strict silent omission).
+    {
+        const auto bassOnlyTmpl = exportKorgStyleToNativeStg(makeBassOnlyKorgStyle(), MapReport{});
+        CHECK("P1-2: baseline Bass-only template built", bassOnlyTmpl.ok());
+
+        NativeStgBridgeOptions opts;
+        opts.templateBytes = bassOnlyTmpl.stgBytes;
+        const auto res = exportKorgStyleToNativeStg(makeMinimalValidKorgStyle(), MapReport{}, opts);
+        CHECK("P1-2: Bass+Drum source over Bass-only template rejected fail-closed with empty stgBytes",
+              !res.ok() && res.error == BridgeError::TemplateCoverageMismatch && res.stgBytes.empty());
+    }
+    {
+        const auto var1OnlyTmpl = exportKorgStyleToNativeStg(makeMinimalValidKorgStyle(), MapReport{});
+        KorgStyle var1And2 = makeMinimalValidKorgStyle();
+        Element v2 = var1And2.elements[0];
+        v2.marker = "v2cv1";
+        var1And2.elements.push_back(std::move(v2));
+
+        NativeStgBridgeOptions opts;
+        opts.templateBytes = var1OnlyTmpl.stgBytes;
+        const auto res = exportKorgStyleToNativeStg(var1And2, MapReport{}, opts);
+        CHECK("P1-2b: Var1+Var2 source over Var1-only template rejected fail-closed with empty stgBytes",
+              !res.ok() && res.error == BridgeError::TemplateCoverageMismatch && res.stgBytes.empty());
+    }
+
+    // P1-3: 3/4 source patched onto 4/4 template MUST fail closed in BOTH exportKorgStyleToNativeStg and patchStgTemplate.
+    {
+        const auto tmpl44 = exportKorgStyleToNativeStg(makeBassOnlyKorgStyle(4, 4, 1536), MapReport{});
+        CHECK("P1-3: baseline 4/4 template built", tmpl44.ok());
+
+        const KorgStyle src34 = makeBassOnlyKorgStyle(3, 4, 1152);
+        NativeStgBridgeOptions opts;
+        opts.templateBytes = tmpl44.stgBytes;
+        const auto bridgeRes = exportKorgStyleToNativeStg(src34, MapReport{}, opts);
+        CHECK("P1-3: 3/4 source over 4/4 template rejected by exportKorgStyleToNativeStg with empty stgBytes",
+              !bridgeRes.ok() && bridgeRes.error == BridgeError::TemplateMeterMismatch && bridgeRes.stgBytes.empty());
+
+        const auto canon34 = buildCanonicalStyleFromKorgStyle(src34, MapReport{});
+        CHECK("P1-3: 3/4 CanonicalStyle builds cleanly", canon34.ok());
+        const auto rawPatchRes = patchStgTemplate(tmpl44.stgBytes, canon34.canonicalStyle, true);
+        CHECK("P1-3: 3/4 source over 4/4 template rejected directly by patchStgTemplate with empty bytes",
+              !rawPatchRes.ok() && rawPatchRes.error == StgBuildError::InvalidTemplate && rawPatchRes.bytes.empty());
+    }
+
+    // P1-4: Structurally valid template with USERDK or OC31 opaque leaf MUST be rejected unconditionally.
+    {
+        const auto base = exportKorgStyleToNativeStg(makeBassOnlyKorgStyle(), MapReport{});
+        CHECK("P1-4: baseline Bass-only .stg built", base.ok());
+
+        auto checkTemplateOpaqueArtifactRejected = [&](const std::string& leafName, const std::string& payload) {
+            auto t = roottree::parse(reinterpret_cast<const uint8_t*>(base.stgBytes.data()), base.stgBytes.size());
+            auto* session = findStyleSession(t.root);
+            auto* var1Bass = findChild(*findChild(*session, "Var1.scn"), "Bass.pdc");
+            var1Bass->children.push_back(build::detail::leaf(leafName, payload));
+            std::string tmplBytes, err;
+            const bool wrote = roottree::write(t.root, tmplBytes, err);
+
+            NativeStgBridgeOptions opts;
+            opts.templateBytes = tmplBytes;
+            const auto res = exportKorgStyleToNativeStg(makeBassOnlyKorgStyle(), MapReport{}, opts);
+            CHECK(("P1-4: template with opaque leaf '" + leafName + "' rejected unconditionally with empty stgBytes").c_str(),
+                  wrote && !res.ok() && res.error == BridgeError::ForbiddenSoundArtifactDetected && res.stgBytes.empty());
+        };
+
+        checkTemplateOpaqueArtifactRejected("USERDK_opaque.xml", "<PARAMS tag=\"1\"/>");
+        checkTemplateOpaqueArtifactRejected("OC31_opaque.xml", "<PARAMS tag=\"1\"/>");
+        checkTemplateOpaqueArtifactRejected("OpaqueRef.xml", "<PARAMS file=\"SOUND/USERDK01.PCG\"/>");
+        checkTemplateOpaqueArtifactRejected("OpaqueBin.dat", std::string("OC31\x00\x00\x00\x04body", 12));
+    }
+
+    // P2-1: Non-384 PPQN exact integer scaling enforcement (reject fractional ticks/lengths; accept lossless integer scaling).
+    {
+        // 480 PPQN with note starting at tick 1 -> (1 * 384) % 480 != 0 -> MUST fail closed.
+        KorgStyle fracTick = makeBassOnlyKorgStyle(4, 4, 1920, 480);
+        for (auto& ev : fracTick.elements[0].events) {
+            if ((ev.status & 0xF0u) == 0x90u) ev.tick = 1;
+        }
+        std::stable_sort(fracTick.elements[0].events.begin(), fracTick.elements[0].events.end(),
+                         [](const Event& a, const Event& b) { return a.tick < b.tick; });
+        NativeStgBridgeOptions opts;
+        opts.canonical.require384Ppqn = false;
+        const auto resFrac = exportKorgStyleToNativeStg(fracTick, MapReport{}, opts);
+        CHECK("P2-1: 480 PPQN tick-1 event rejected fail-closed with NonIntegralPpqnScaling and empty stgBytes",
+              !resFrac.ok() && resFrac.error == BridgeError::NonIntegralPpqnScaling && resFrac.stgBytes.empty());
+
+        // 480 PPQN with exact lossless tick 5..485 -> 4..388 at 384 PPQN (duration 384, bar 1920 -> 1536) -> MUST pass!
+        KorgStyle exact480 = makeBassOnlyKorgStyle(4, 4, 1920, 480);
+        for (auto& ev : exact480.elements[0].events) {
+            if ((ev.status & 0xF0u) == 0x90u) ev.tick = 5;
+            else if ((ev.status & 0xF0u) == 0x80u) ev.tick = 485;
+        }
+        std::stable_sort(exact480.elements[0].events.begin(), exact480.elements[0].events.end(),
+                         [](const Event& a, const Event& b) { return a.tick < b.tick; });
+        const auto resExact = exportKorgStyleToNativeStg(exact480, MapReport{}, opts);
+        CHECK("P2-1: 480 PPQN exact lossless tick 5..485 scales cleanly to 384 PPQN (4..388)",
+              resExact.ok() && validateStgBytes(resExact.stgBytes).ok());
+        if (resExact.ok()) {
+            verifyStgLeavesMatchRawKorgStyle("P2-1-Exact480", resExact.stgBytes, exact480, false);
+            auto tree = roottree::parse(
+                reinterpret_cast<const uint8_t*>(resExact.stgBytes.data()), resExact.stgBytes.size());
+            auto* session = findStyleSession(tree.root);
+            auto* mid = findChild(*findChild(*findChild(*session, "Var1.scn"), "Bass.pdc"), "Main.mid");
+            const auto parsed = parseLeafSmf(mid->payload);
+            CHECK("P2-1: re-parsed .pdc/Main.mid has exact scaled tick=4, duration=384, endTick=1536",
+                  parsed.ok && parsed.notes.size() == 1 &&
+                      parsed.notes[0].tick == 4 && parsed.notes[0].duration == 384 && parsed.endTick == 1536);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1142,6 +1471,7 @@ int main() {
     testAll15MarkersAndAll8TrackRoles();
     testRepoSyntheticFixtureEndToEnd();
     testAdversarialFailClosedGates();
+    testRound1AuditRegressions();
 
     std::printf("\n=== CCR-06 Canonical STG Bridge Test Summary ===\n");
     std::printf("Passed: %d, Failed: %d\n", g_passes, g_failures);

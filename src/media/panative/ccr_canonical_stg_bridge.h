@@ -26,6 +26,7 @@ enum class BridgeError {
     InvalidMarker,
     UnsupportedChannel,
     NonIntegralBarLength,
+    NonIntegralPpqnScaling,
     MultiCvUnresolved,
     UserBankRejected,
     UnresolvedSoundSelection,
@@ -33,6 +34,8 @@ enum class BridgeError {
     MidClipBankSwitchRejected,
     UnsupportedEvent,
     CanonicalValidationFailed,
+    TemplateCoverageMismatch,
+    TemplateMeterMismatch,
     StgBuildFailed,
     StgValidationFailed,
     ForbiddenSoundArtifactDetected
@@ -53,18 +56,19 @@ struct CanonicalBridgeOptions {
     std::string identity = "CCR-06 Translated Style";
     std::string provenance = "REFERENCE_TRANSLATOR_V1";
     SourceKind source = SourceKind::YamahaSff;
-    bool require384Ppqn = true;
+    bool require384Ppqn = true;      // When false, only exact lossless integer scaling to 384 PPQN is accepted.
     bool rejectMultiCv = true;
-    bool enforceNativeSoundWriteHold = true;
     bool rejectBankRoleMismatch = true;
     bool includeSilentTracks = false;
+    // NATIVE_SOUND_WRITE_HOLD is strictly mandatory and non-disableable.
 };
 
 struct NativeStgBridgeOptions {
     CanonicalBridgeOptions canonical;
-    std::string templateBytes;          // Empty -> buildStructuralStg(); non-empty -> patchStgTemplate()
-    bool strictTemplatePatch = true;    // Passed to patchStgTemplate(..., strict)
+    std::string templateBytes;          // Empty -> buildStructuralStg(); non-empty -> strict coverage-verified patchStgTemplate()
     bool emitDiagnosticSmf = false;     // Optional diagnostic intermediate SMF (untouched by stgBytes)
+    // Template patching is strictly fail-closed on missing source targets, unpatched non-empty
+    // template tracks/scenes, and SceneDescription.xml meter mismatches (no non-strict bypass).
 };
 
 struct CanonicalBridgeResult {
@@ -111,24 +115,25 @@ struct NativeStgBridgeResult {
 const char* bridgeErrorName(BridgeError error) noexcept;
 
 // Independent fail-closed validator for emitted .stg bytes (delegates to NF-07 validateNativeStg
-// and enforces defense-in-depth rejection of forbidden sound artifacts under NATIVE_SOUND_WRITE_HOLD).
-StgValidationResult validateStgBytes(const std::string& bytes, bool enforceNativeSoundWriteHold = true);
+// with NATIVE_SOUND_WRITE_HOLD unconditionally enforced, plus defense-in-depth scan rejecting
+// forbidden sound artifacts across all leaves including opaque template leaves).
+StgValidationResult validateStgBytes(const std::string& bytes);
 
 // Deterministic adapter converting REFERENCE_TRANSLATOR_V1 output (KorgStyle at 384 PPQN)
-// and its MapReport into CanonicalStyle, failing closed on HOLD/sound/multi-CV/event violations.
+// and its MapReport into CanonicalStyle, failing closed on HOLD/sound/multi-CV/event/scaling violations.
 CanonicalBridgeResult buildCanonicalStyleFromKorgStyle(
     const KorgStyle& korgStyle,
     const MapReport& report,
     const CanonicalBridgeOptions& options = {});
 
-// Fail-closed native .stg emitter from CanonicalStyle (structural builder or template patcher)
-// with mandatory independent post-emission validateStgBytes() verification.
+// Fail-closed native .stg emitter from CanonicalStyle (structural builder or strict coverage-verified
+// template patcher) with mandatory independent post-emission validateStgBytes() verification.
 NativeStgBridgeResult exportCanonicalStyleToNativeStg(
     const CanonicalStyle& canonicalStyle,
     const NativeStgBridgeOptions& options = {});
 
 // End-to-end CCR-06 bridge: KorgStyle + MapReport -> CanonicalStyle -> Native Pa5X .stg
-// (structural builder or template patcher) -> mandatory independent validateStgBytes() gate.
+// (structural builder or strict coverage-verified template patcher) -> mandatory validateStgBytes() gate.
 NativeStgBridgeResult exportKorgStyleToNativeStg(
     const KorgStyle& korgStyle,
     const MapReport& report,
