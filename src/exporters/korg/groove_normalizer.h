@@ -196,7 +196,16 @@ inline RubatoWarpMap buildRubatoWarpMap(
             }
         }
 
-        if (!overflow && distinct_mpqns.size() >= 2u) {
+        // Allow a 1-segment warp when the section's single active tempo differs
+        // from the style base tempo (e.g., 120 BPM style with a 90 BPM Ending).
+        const bool singleDiffersFromBase = [&]() {
+            if (segs.empty() || segs[0].mpqn == 0u || base_mpqn == 0u || segs[0].mpqn == base_mpqn) return false;
+            const double seg_bpm = 60'000'000.0 / static_cast<double>(segs[0].mpqn);
+            const double base_bpm = 60'000'000.0 / static_cast<double>(base_mpqn);
+            return std::abs(seg_bpm - base_bpm) > 0.01;
+        }();
+
+        if (!overflow && !segs.empty() && (distinct_mpqns.size() >= 2u || singleDiffersFromBase)) {
             const uint64_t base_m = static_cast<uint64_t>(base_mpqn);
             const uint64_t total_warped = groove_detail::roundDivHalfUpU64(running_acc, base_m);
             const uint64_t bt = static_cast<uint64_t>(bar_ticks);

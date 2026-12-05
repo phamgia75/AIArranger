@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <map>
 #include <set>
 #include <sstream>
@@ -302,20 +303,37 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
         }
         const bool haveProvenanceAudits = rep.intro_ending_audit_populated || !rep.intro_ending_pitch_audits.empty();
 
+        const uint32_t baseMpqn = (in.final_style && in.final_style->mpqn > 0)
+            ? in.final_style->mpqn
+            : ((in.source && in.source->tempo_bpm > 0)
+                ? ((60'000'000u + in.source->tempo_bpm / 2) / in.source->tempo_bpm)
+                : 500000u);
+        auto tempoDiffersFromBase = [&](uint32_t mpqn) {
+            if (mpqn == 0u || baseMpqn == 0u || mpqn == baseMpqn) return false;
+            const double segBpm = 60'000'000.0 / static_cast<double>(mpqn);
+            const double baseBpm = 60'000'000.0 / static_cast<double>(baseMpqn);
+            return std::abs(segBpm - baseBpm) > 0.01;
+        };
+
         for (const auto& sec : in.source->sections) {
             const bool ie = (sec.type <= uasf::SectionType::Intro3) ||
                             (sec.type >= uasf::SectionType::Ending1 && sec.type <= uasf::SectionType::Ending3);
             if (!ie) continue;
             const char* m = korgMarkerFor(sec.type);
             if (!m) continue;
-            // Per-section multi-tempo preservation check (independent of melodic track presence):
-            // verify THIS specific section marker `m` was baked whenever `sec.tempos` has >= 2 distinct tempos.
+            // Per-section tempo preservation check (independent of melodic track presence):
+            // verify THIS specific section marker `m` was baked whenever `sec.tempos` has >= 2
+            // distinct tempos OR a single active tempo differing from the style base tempo.
             std::set<uint32_t> distinctMpqns;
+            bool differsFromBase = false;
             for (const auto& [tk, mpqn] : sec.tempos) {
                 (void)tk;
-                if (mpqn > 0) distinctMpqns.insert(mpqn);
+                if (mpqn > 0) {
+                    distinctMpqns.insert(mpqn);
+                    if (tempoDiffersFromBase(mpqn)) differsFromBase = true;
+                }
             }
-            if (distinctMpqns.size() >= 2u && !rep.rubato_baked_markers.count(m)) {
+            if ((distinctMpqns.size() >= 2u || differsFromBase) && !rep.rubato_baked_markers.count(m)) {
                 ++tempoDrops;
             }
 

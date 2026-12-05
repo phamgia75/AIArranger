@@ -4,6 +4,7 @@
 #include "engine/uasf/types.h"
 #include "importers/sff1/sff1_types.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -107,6 +108,23 @@ sectionTemposFromSff1(const importers::sff1::ParseResult& p) {
                          return a.tick < b.tick;
                      });
 
+    // Compute the style's base tempo (same earliest-tick rule as Sff1ToUasfMapper)
+    // so a section inheriting a single non-base tempo (e.g., 120->90 BPM right before
+    // an Intro/Ending marker) is preserved rather than dropped.
+    uint32_t baseMpqn = 500000u;
+    if (!tempos.empty() && tempos.front().mpqn > 0) {
+        const uint64_t bpm = (60'000'000ull + tempos.front().mpqn / 2) / tempos.front().mpqn;
+        if (bpm >= uasf::kMinTempoBpm && bpm <= uasf::kMaxTempoBpm) {
+            baseMpqn = static_cast<uint32_t>((60'000'000ull + bpm / 2) / bpm);
+        }
+    }
+    auto tempoDiffers = [](uint32_t a, uint32_t b) {
+        if (a == 0u || b == 0u || a == b) return false;
+        const double bpmA = 60'000'000.0 / static_cast<double>(a);
+        const double bpmB = 60'000'000.0 / static_cast<double>(b);
+        return std::abs(bpmA - bpmB) > 0.01;
+    };
+
     std::set<T> seen;
     for (size_t i = 0; i < p.markers.size(); ++i) {
         T st{};
@@ -124,13 +142,18 @@ sectionTemposFromSff1(const importers::sff1::ParseResult& p) {
             if (tm.tick <= start && tm.mpqn > 0) activeAtStart = tm.mpqn;
         }
         std::vector<std::pair<uint32_t, uint32_t>> secList;
-        secList.emplace_back(0u, activeAtStart);
+        if (activeAtStart > 0) secList.emplace_back(0u, activeAtStart);
         for (const auto& tm : tempos) {
             if (tm.tick > start && tm.tick < end && tm.mpqn > 0) {
                 secList.emplace_back(tm.tick - start, tm.mpqn);
             }
         }
-        if (secList.size() >= 2) {
+        bool hasDistinct = false;
+        for (size_t k = 1; k < secList.size(); ++k) {
+            if (secList[k].second != secList[0].second) { hasDistinct = true; break; }
+        }
+        const bool differsFromBase = !secList.empty() && tempoDiffers(secList[0].second, baseMpqn);
+        if (hasDistinct || differsFromBase) {
             out.emplace(st, std::move(secList));
         }
     }

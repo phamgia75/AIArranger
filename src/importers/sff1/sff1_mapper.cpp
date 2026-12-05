@@ -2,6 +2,7 @@
 #include "engine/uasf/note_closure.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <map>
 #include <set>
 
@@ -153,9 +154,18 @@ SffToUasfResult Sff1ToUasfMapper::map(const ParseResult& parseResult) noexcept {
             }
         }
     }
+    const uint32_t baseMpqn = (style.tempo_bpm > 0)
+        ? ((60'000'000u + style.tempo_bpm / 2) / style.tempo_bpm)
+        : 500000u;
     std::vector<SmfTempo> sortedTempos = parseResult.tempos;
     std::stable_sort(sortedTempos.begin(), sortedTempos.end(),
                      [](const SmfTempo& a, const SmfTempo& b) { return a.tick < b.tick; });
+    auto tempoDiffers = [](uint32_t a, uint32_t b) {
+        if (a == 0u || b == 0u || a == b) return false;
+        const double bpmA = 60'000'000.0 / static_cast<double>(a);
+        const double bpmB = 60'000'000.0 / static_cast<double>(b);
+        return std::abs(bpmA - bpmB) > 0.01;
+    };
     auto extractSectionTempos = [&](uint32_t startTick, uint32_t endTick) {
         std::vector<std::pair<uint32_t, uint32_t>> secList;
         if (sortedTempos.size() < 2 || endTick <= startTick) return secList;
@@ -169,12 +179,15 @@ SffToUasfResult Sff1ToUasfMapper::map(const ParseResult& parseResult) noexcept {
                 secList.emplace_back(tm.tick - startTick, tm.mpqn);
             }
         }
-        // Only retain when >= 2 distinct tempos exist in this section.
+        // Retain when >= 2 distinct tempos exist in this section OR when the
+        // section's active start tempo differs from the style base tempo
+        // (e.g., tempo switched right before an Intro/Ending marker).
         bool hasDistinct = false;
         for (size_t k = 1; k < secList.size(); ++k) {
             if (secList[k].second != secList[0].second) { hasDistinct = true; break; }
         }
-        if (!hasDistinct) secList.clear();
+        const bool differsFromBase = !secList.empty() && tempoDiffers(secList[0].second, baseMpqn);
+        if (!hasDistinct && !differsFromBase) secList.clear();
         return secList;
     };
 

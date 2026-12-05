@@ -1905,6 +1905,135 @@ void test_ccr05_round2_audit_regressions() {
               !de.deserialize(badZeroMpqn).success);
     }
 
+    // ── T8g (R4 P2): Single inherited non-base tempo (120 -> 90 BPM right before Ending A) ──
+    {
+        const uint16_t ppqn = 480;
+        const uint32_t bar = 4 * ppqn; // 1920 source ticks (1536 ticks at 384 PPQN)
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 120.0); // 500000 us/q style base
+        addMeta(evs, 0, 0x06, "SFF1");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 11, 0, 0, 0);
+
+        // Main A: bar 0..1 at 120 BPM, with tempo switching to 90 BPM (666667 us/q) right BEFORE Ending A.
+        addMeta(evs, 0, 0x06, "Main A");
+        addNote(evs, 0, 240, 9, 36, 100);
+        addNote(evs, 0, 480, 11, 60, 90);
+        addTempo(evs, bar - 1, 90.0); // switches right before Ending A -> Ending A inherits single 90 BPM!
+
+        // Ending A: bar 1..2 (NO second tempo change inside Ending A; single inherited 90 BPM)
+        addMeta(evs, bar, 0x06, "Ending A");
+        addNote(evs, bar, bar + 480, 11, 64, 90);        // rel [0, 480] -> 384ppqn [0, 384] -> warped [0, 512]
+        addCc(evs, bar + 960, 11, 64, 127);              // rel 960 -> 384ppqn 768 -> warped 1024 (~1.333x)
+        addCc(evs, bar + 960, 11, 11, 96);               // rel 960 -> 384ppqn 768 -> warped 1024 (~1.333x)
+        addNote(evs, bar + 960, bar + 1440, 11, 67, 88); // rel [960, 1440] -> 384ppqn [768, 1152] -> warped [1024, 1536]
+        addCc(evs, bar + 1440, 11, 64, 0);               // rel 1440 -> 384ppqn 1152 -> warped 1536 (~1.333x)
+
+        const fs::path pSty = work / "SYNTH_R4_P2_INHERITED_ENDING_TEMPO.sty";
+        writeBytes(pSty, buildSty(ppqn, evs, bar * 2, {}));
+
+        importers::sff1::Sff1Reader reader;
+        importers::sff1::Sff1ToUasfMapper mapper;
+        const auto parsed = reader.parseFile(pSty.string());
+        const auto canon = mapper.map(parsed);
+        const auto sffTempos = sectionTemposFromSff1(parsed);
+
+        bool mapperKeptEndingTempo = false;
+        for (const auto& s : canon.style.sections) {
+            if (s.type == uasf::SectionType::Ending1 && s.tempos.size() == 1 &&
+                s.tempos[0].first == 0u && s.tempos[0].second == 666667u) {
+                mapperKeptEndingTempo = true;
+            }
+        }
+        const auto sit = sffTempos.find(uasf::SectionType::Ending1);
+        const bool routeKeptEndingTempo =
+            (sit != sffTempos.end() && sit->second.size() == 1 &&
+             sit->second[0].first == 0u && sit->second[0].second == 666667u);
+
+        auto verifyWarpedEnding = [](const exporters::korg::Style& st,
+                                     const validator::Result& vr) -> bool {
+            if (!validate(st).empty()) return false;
+            const auto* k10 = vr.find("KSV-010");
+            if (!k10 || k10->status != "PASS") return false;
+            const Element* e1 = nullptr;
+            for (const auto& el : st.elements) {
+                if (el.marker == "e1cv1") { e1 = &el; break; }
+            }
+            if (!e1 || e1->length != 3072u || (e1->length % 1536u) != 0u) return false;
+            uint32_t note67Tick = 0, cc64OnTick = 0, cc11Tick = 0, cc64OffTick = 0;
+            bool sawNote67 = false, sawCc64On = false, sawCc11 = false, sawCc64Off = false;
+            for (const auto& e : e1->events) {
+                const uint8_t hi = e.status & 0xF0u, ch = e.status & 0x0Fu;
+                if (ch != 11) continue;
+                if (hi == 0x90u && e.d1 == 67 && e.d2 > 0) { sawNote67 = true; note67Tick = e.tick; }
+                if (hi == 0xB0u && e.d1 == 64 && e.d2 >= 64) { sawCc64On = true; cc64OnTick = e.tick; }
+                if (hi == 0xB0u && e.d1 == 11 && e.d2 == 96) { sawCc11 = true; cc11Tick = e.tick; }
+                if (hi == 0xB0u && e.d1 == 64 && e.d2 == 0 && e.tick > 0) { sawCc64Off = true; cc64OffTick = e.tick; }
+            }
+            // Exact 120/90 = 1.3333x warp: 768 -> 1024, 1152 -> 1536
+            return sawNote67 && sawCc64On && sawCc11 && sawCc64Off &&
+                   note67Tick == 1024u && cc64OnTick == 1024u && cc11Tick == 1024u && cc64OffTick == 1536u;
+        };
+
+        // Path 1: Direct export (sectionTemposFromSff1 + mapToKorg)
+        MapOptions directOpt = MapOptions::referenceTranslatorV1();
+        directOpt.section_tempos = sffTempos;
+        const auto directMapped = mapToKorg(canon.style, directOpt);
+        const auto directW = write(directMapped.style);
+        const auto directBack = parse(directW.bytes);
+        const auto directV = validator::validateBytes(directW.bytes);
+        const bool directOk = directMapped.ok && directBack.ok &&
+                              directMapped.report.rubato_baked_markers.count("e1cv1") == 1 &&
+                              verifyWarpedEnding(directBack.style, directV) &&
+                              evalDim11(canon.style, directBack.style, directMapped.report, directV) == "PASS";
+
+        // Path 2: .uasf STMP save -> reopen -> exportPa5xSmf() AND mapToKorg() (using only reopened STMP)
+        uasf::UasfSerializer ser;
+        uasf::UasfDeserializer de;
+        const auto serRes = ser.serialize(canon.style);
+        const auto deRes = de.deserialize(serRes.data);
+        bool uasfKeptEndingTempo = false;
+        if (deRes.success) {
+            for (const auto& s : deRes.style.sections) {
+                if (s.type == uasf::SectionType::Ending1 && s.tempos.size() == 1 &&
+                    s.tempos[0].first == 0u && s.tempos[0].second == 666667u) {
+                    uasfKeptEndingTempo = true;
+                }
+            }
+        }
+        const auto expB = style_edit::exportPa5xSmf(deRes.style);
+        const auto backB = parse(expB.bytes);
+        const auto vB = validator::validateBytes(expB.bytes);
+        const auto uasfMapped = mapToKorg(deRes.style, MapOptions::referenceTranslatorV1());
+        const auto uasfW = write(uasfMapped.style);
+        const auto uasfBack = parse(uasfW.bytes);
+        const auto uasfV = validator::validateBytes(uasfW.bytes);
+        const bool uasfExportOk = serRes.success && deRes.success && uasfKeptEndingTempo &&
+                                  expB.ok && backB.ok && verifyWarpedEnding(backB.style, vB) &&
+                                  uasfMapped.ok && uasfBack.ok &&
+                                  uasfMapped.report.rubato_baked_markers.count("e1cv1") == 1 &&
+                                  verifyWarpedEnding(uasfBack.style, uasfV) &&
+                                  evalDim11(deRes.style, uasfBack.style, uasfMapped.report, uasfV) == "PASS";
+
+        // Negative gate check: unbaked single-tempo Ending differing from base MUST FAIL Dim #11
+        MapOptions unbakedOpt = MapOptions::referenceTranslatorV1();
+        unbakedOpt.auto_bake_intro_ending_rubato = false;
+        unbakedOpt.enable_bake_rubato = false;
+        const auto unbakedMapped = mapToKorg(canon.style, unbakedOpt);
+        const auto unbakedW = write(unbakedMapped.style);
+        const auto unbakedBack = parse(unbakedW.bytes);
+        const auto unbakedV = validator::validateBytes(unbakedW.bytes);
+        const bool gateCatchesUnbaked =
+            unbakedMapped.ok && unbakedBack.ok &&
+            evalDim11(canon.style, unbakedBack.style, unbakedMapped.report, unbakedV) == "FAIL";
+
+        CHECK("T8g (R4 P2): Single inherited 90 BPM Ending in 120 BPM style warps notes+CCs 1.333x on BOTH direct & .uasf STMP paths",
+              parsed.success && canon.success && mapperKeptEndingTempo && routeKeptEndingTempo &&
+              directOk && uasfExportOk && gateCatchesUnbaked);
+    }
+
     std::error_code ec;
     fs::remove_all(work, ec);
 }
