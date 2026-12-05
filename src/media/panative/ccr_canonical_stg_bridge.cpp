@@ -141,22 +141,25 @@ void appendUniqueUnresolvedParam(std::vector<UnresolvedParam>& dst, const Unreso
     dst.push_back(item);
 }
 
+bool containsForbiddenSoundToken(const std::string& lowerText) {
+    return lowerText.find(".pcg") != std::string::npos ||
+           lowerText.find(".kmp") != std::string::npos ||
+           lowerText.find(".ksf") != std::string::npos ||
+           lowerText.find(".pcm") != std::string::npos ||
+           lowerText.find("pcm/") != std::string::npos ||
+           lowerText.find("pcm\\") != std::string::npos ||
+           lowerText.find("userdk") != std::string::npos ||
+           lowerText.find("oc31") != std::string::npos;
+}
+
 bool containsForbiddenSoundArtifactNode(const roottree::Node& node, const std::string& path, std::string& offender) {
     if (node.kind != roottree::Node::Root) {
         const std::string lowerName = toLowerAscii(node.name);
         const std::string lowerPath = toLowerAscii(path);
-        if (endsWithAscii(lowerName, ".pcg") ||
-            endsWithAscii(lowerName, ".kmp") ||
-            endsWithAscii(lowerName, ".pcm") ||
-            endsWithAscii(lowerName, ".ksf") ||
-            lowerName == "pcm" ||
-            lowerPath.find(".pcg") != std::string::npos ||
-            lowerPath.find(".kmp") != std::string::npos ||
-            lowerPath.find(".pcm") != std::string::npos ||
-            lowerPath.find("/pcm/") != std::string::npos ||
-            lowerPath.find("ram.kmp") != std::string::npos ||
-            lowerPath.find("userdk") != std::string::npos ||
-            lowerPath.find("oc31") != std::string::npos) {
+        if (lowerName == "pcm" ||
+            endsWithAscii(lowerPath, "/pcm") ||
+            containsForbiddenSoundToken(lowerName) ||
+            containsForbiddenSoundToken(lowerPath)) {
             offender = path;
             return true;
         }
@@ -167,13 +170,9 @@ bool containsForbiddenSoundArtifactNode(const roottree::Node& node, const std::s
                 offender = path + " (forbidden sound container payload)";
                 return true;
             }
-            if (endsWithAscii(lowerName, ".xml")) {
-                const std::string lowerXml = toLowerAscii(node.payload);
-                if (lowerXml.find(".pcg") != std::string::npos ||
-                    lowerXml.find("ram.kmp") != std::string::npos ||
-                    lowerXml.find("userdk") != std::string::npos ||
-                    lowerXml.find("oc31") != std::string::npos) {
-                    offender = path + " (forbidden sound artifact reference in XML leaf)";
+            if (!endsWithAscii(lowerName, ".mid")) {
+                if (containsForbiddenSoundToken(toLowerAscii(node.payload))) {
+                    offender = path + " (forbidden sound/sample artifact reference in opaque leaf)";
                     return true;
                 }
             }
@@ -211,8 +210,9 @@ const roottree::Node* findStyleSessionNode(const roottree::Node& root) {
     return stc ? findChildNode(*stc, "Main.ssn") : nullptr;
 }
 
-// Inspects a MIDI leaf and returns false on malformed SMF; sets hasMusical=true if any NoteOn (vel>0),
-// non-bank-select CC, PitchBend, or pressure event exists (i.e. anything beyond silent bank/tempo scaffolding).
+// Inspects a MIDI leaf and returns false on malformed SMF; sets hasMusical=true if ANY SysEx (0xF0/0xF7),
+// any timed channel event (tick > 0), or any non-bank/non-program channel event (Note, CC != 0/32,
+// PitchBend, Aftertouch) exists (i.e. anything beyond silent tick-0 bank/PC + meta scaffolding).
 bool inspectMidiLeafMusicalContent(const std::string& bytes, bool& hasMusical) {
     hasMusical = false;
     const auto* p = reinterpret_cast<const uint8_t*>(bytes.data());
@@ -239,9 +239,11 @@ bool inspectMidiLeafMusicalContent(const std::string& bytes, bool& hasMusical) {
         const size_t end = o + 8 + be32(o + 4);
         o += 8;
         uint8_t status = 0;
+        uint64_t tick = 0;
         while (o < end) {
             uint32_t delta = 0;
             if (!vlq(o, end, delta) || o >= end) return false;
+            tick += delta;
             const uint8_t b0 = p[o];
             if (b0 == 0xFF) {
                 o += 2;
@@ -254,6 +256,7 @@ bool inspectMidiLeafMusicalContent(const std::string& bytes, bool& hasMusical) {
                 uint32_t slen = 0;
                 if (!vlq(o, end, slen) || slen > end - o) return false;
                 o += slen;
+                hasMusical = true; // Any SysEx command on an unmatched template track is active content.
                 status = 0;
             } else {
                 if (b0 & 0x80u) {
@@ -263,11 +266,10 @@ bool inspectMidiLeafMusicalContent(const std::string& bytes, bool& hasMusical) {
                 const uint8_t hi = status & 0xF0u;
                 const size_t count = (hi == 0xC0u || hi == 0xD0u) ? 1u : 2u;
                 if (count > end - o) return false;
-                if (hi == 0x90u && p[o + 1] > 0) {
-                    hasMusical = true;
-                } else if (hi == 0xB0u && p[o] != 0 && p[o] != 32) {
-                    hasMusical = true;
-                } else if (hi == 0xE0u || hi == 0xA0u || hi == 0xD0u) {
+                const bool isTickZeroBankOrPc =
+                    (tick == 0) &&
+                    ((hi == 0xB0u && (p[o] == 0 || p[o] == 32)) || hi == 0xC0u);
+                if (!isTickZeroBankOrPc) {
                     hasMusical = true;
                 }
                 o += count;

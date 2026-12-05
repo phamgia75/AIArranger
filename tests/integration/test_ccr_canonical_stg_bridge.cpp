@@ -1422,6 +1422,67 @@ void testRound1AuditRegressions() {
         checkTemplateOpaqueArtifactRejected("OC31_opaque.xml", "<PARAMS tag=\"1\"/>");
         checkTemplateOpaqueArtifactRejected("OpaqueRef.xml", "<PARAMS file=\"SOUND/USERDK01.PCG\"/>");
         checkTemplateOpaqueArtifactRejected("OpaqueBin.dat", std::string("OC31\x00\x00\x00\x04body", 12));
+
+        // Round-2 Audit P1-2 regressions: PCM/, PCM\, .KSF, .KMP, .PCM references in opaque XML/text leaves.
+        checkTemplateOpaqueArtifactRejected("SampleRefKsf.xml", "<PARAMS file=\"PCM/SAMPLE.KSF\"/>");
+        checkTemplateOpaqueArtifactRejected("SampleRefBackslash.xml", "<PARAMS file=\"PCM\\SAMPLE.KSF\"/>");
+        checkTemplateOpaqueArtifactRejected("SampleRefKmp.xml", "<PARAMS file=\"BANK/CUSTOM.KMP\"/>");
+        checkTemplateOpaqueArtifactRejected("SampleRefPcm.xml", "<PARAMS file=\"AUDIO/HIT.PCM\"/>");
+        checkTemplateOpaqueArtifactRejected("SampleDirRef.xml", "<PARAMS dir=\"PCM/\"/>");
+        checkTemplateOpaqueArtifactRejected("OpaqueText.txt", "sample=PCM/SAMPLE.KSF");
+    }
+
+    // Round-2 Audit P1-1 regression: Unmatched template Drum track containing ONLY tick-0 bank/PC +
+    // tick-100 Korg SysEx (or tick-100 channel event, zero notes) MUST fail closed with empty stgBytes.
+    {
+        const auto bassDrumTmpl = exportKorgStyleToNativeStg(makeMinimalValidKorgStyle(), MapReport{});
+        CHECK("R2-P1-1: baseline Bass+Drum template built", bassDrumTmpl.ok());
+
+        // Case A: unmatched Drum track has ONLY tick-0 bank/PC + tick-100 Korg SysEx (zero notes).
+        {
+            auto t = roottree::parse(
+                reinterpret_cast<const uint8_t*>(bassDrumTmpl.stgBytes.data()), bassDrumTmpl.stgBytes.size());
+            auto* session = findStyleSession(t.root);
+            auto* drumMid = findChild(*findChild(*findChild(*session, "Var1.scn"), "Drum.pdc"), "Main.mid");
+            auto head = build::detail::head(true, 120);
+            build::detail::select(head, {120, 0, 0});
+            head.push_back({100, 6, std::string("\xf0\x04\x42\x7f\x01\xf7", 6)});
+            drumMid->payload = build::detail::smf(1, {build::detail::track(head, 1536),
+                                                      build::detail::notesTrack({}, 1536)});
+            std::string tmplBytes, err;
+            const bool wrote = roottree::write(t.root, tmplBytes, err);
+            CHECK("R2-P1-1: SysEx-only unmatched Drum template is structurally valid before export",
+                  wrote && validateStgBytes(tmplBytes).ok());
+
+            NativeStgBridgeOptions opts;
+            opts.templateBytes = tmplBytes;
+            const auto res = exportKorgStyleToNativeStg(makeBassOnlyKorgStyle(), MapReport{}, opts);
+            CHECK("R2-P1-1: bass-only source over template with SysEx-only unmatched Drum track rejected with empty stgBytes",
+                  !res.ok() && res.error == BridgeError::TemplateCoverageMismatch && res.stgBytes.empty());
+        }
+
+        // Case B: unmatched Drum track has ONLY tick-0 bank/PC + tick-100 Program Change (zero notes).
+        {
+            auto t = roottree::parse(
+                reinterpret_cast<const uint8_t*>(bassDrumTmpl.stgBytes.data()), bassDrumTmpl.stgBytes.size());
+            auto* session = findStyleSession(t.root);
+            auto* drumMid = findChild(*findChild(*findChild(*session, "Var1.scn"), "Drum.pdc"), "Main.mid");
+            auto head = build::detail::head(true, 120);
+            build::detail::select(head, {120, 0, 0});
+            head.push_back({100, 5, {char(0xC0), char(1)}});
+            drumMid->payload = build::detail::smf(1, {build::detail::track(head, 1536),
+                                                      build::detail::notesTrack({}, 1536)});
+            std::string tmplBytes, err;
+            const bool wrote = roottree::write(t.root, tmplBytes, err);
+            CHECK("R2-P1-1b: tick-100 PC unmatched Drum template is structurally valid before export",
+                  wrote && validateStgBytes(tmplBytes).ok());
+
+            NativeStgBridgeOptions opts;
+            opts.templateBytes = tmplBytes;
+            const auto res = exportKorgStyleToNativeStg(makeBassOnlyKorgStyle(), MapReport{}, opts);
+            CHECK("R2-P1-1b: bass-only source over template with tick-100 PC unmatched Drum track rejected with empty stgBytes",
+                  !res.ok() && res.error == BridgeError::TemplateCoverageMismatch && res.stgBytes.empty());
+        }
     }
 
     // P2-1: Non-384 PPQN exact integer scaling enforcement (reject fractional ticks/lengths; accept lossless integer scaling).
