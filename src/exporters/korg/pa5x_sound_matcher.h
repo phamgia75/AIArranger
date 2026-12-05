@@ -44,6 +44,7 @@ namespace ai_arranger::exporters::korg::quality {
 inline constexpr const char* kEpistemicUserVerified      = "USER_VERIFIED";
 inline constexpr const char* kEpistemicTargetKstOccupied = "TARGET_KST_OCCUPIED_UNVERIFIED_EAR";
 inline constexpr const char* kEpistemicFactoryDocumented = "DOCUMENTED_NOT_HW_VERIFIED";
+inline constexpr const char* kEpistemicGm2FamilyFallback = "GM2_FAMILY_FALLBACK";
 inline constexpr const char* kL3StatusNotTested          = "NOT_TESTED";
 
 inline constexpr const char* kPa5xK8K9Caveat =
@@ -322,6 +323,7 @@ struct TrackSoundMatch {
 struct SoundMatchOptions {
     bool    enable_factory_catalog    = false; // opt-in (--auto-sound-map); default OFF preserves UNRESOLVED!
     bool    prefer_target_user_sounds = false; // opt-in (--prefer-target-user-sounds)
+    bool    enable_gm2_family_fallback = false; // CCR-02/03: emit deterministic GM2_FAMILY_FALLBACK (121/0/pc or 120/0/0) when no catalog match
     uint8_t min_auto_select_score     = 70;    // below 70 stays UNRESOLVED (fail-closed!)
     uint8_t target_user_bonus         = 10;    // tie-breaker bonus for high-confidence Target KST matches
     size_t  max_candidates            = 3;     // top-N candidates retained per track
@@ -820,6 +822,52 @@ inline std::vector<SoundCandidate> scoreCandidatesForProfile(
 
 } // namespace matcher_detail
 
+// Deterministic GM2_FAMILY_FALLBACK generator: guarantees every active channel ch9..ch16
+// receives a valid, family-matched (CC0, CC32, PC) triple when no Pa5X-verified catalog entry matches.
+inline SoundCandidate makeGm2FamilyFallbackCandidate(const TrackTimbreProfile& profile) {
+    SoundCandidate cand{};
+    const bool want_drum = matcher_detail::wantsDrumKit(profile);
+    if (want_drum) {
+        cand.ref          = SoundRef{120, 0, 0};
+        cand.display_name = "GM2 Standard Drum/Perc Kit (GM2_FAMILY_FALLBACK)";
+    } else {
+        uint8_t gm_pc = 0;
+        const bool is_gm_bank = (profile.yamaha_msb == 0 || profile.yamaha_msb == 121 || profile.yamaha_msb < 0);
+        if (profile.inferred.family != TimbreFamily::Unknown) {
+            if (is_gm_bank && profile.yamaha_pc >= 0 && profile.yamaha_pc <= 119) {
+                const auto gm_sub = timbre_detail::classifyGmProgramChange(profile.yamaha_pc);
+                if (gm_sub.family == profile.inferred.family) {
+                    gm_pc = static_cast<uint8_t>(profile.yamaha_pc);
+                } else {
+                    gm_pc = gm2FallbackProgramForFamily(profile.inferred.family);
+                }
+            } else {
+                gm_pc = gm2FallbackProgramForFamily(profile.inferred.family);
+            }
+        } else if (profile.korg_ch == kBassCh) {
+            gm_pc = 33; // Finger Electric Bass
+        } else if (profile.evidence.signal_family != TimbreFamily::Unknown) {
+            gm_pc = gm2FallbackProgramForFamily(profile.evidence.signal_family);
+        } else if (is_gm_bank && profile.yamaha_pc >= 0 && profile.yamaha_pc <= 119) {
+            gm_pc = static_cast<uint8_t>(profile.yamaha_pc);
+        } else {
+            gm_pc = 0; // Acoustic Grand Piano GM2
+        }
+        cand.ref          = SoundRef{121, 0, gm_pc};
+        cand.display_name = "GM2 Program " + std::to_string(gm_pc) + " (GM2_FAMILY_FALLBACK)";
+    }
+    cand.origin            = MatchOrigin::Pa5xFactoryCatalog;
+    cand.match_class       = MatchClass::ApproximateSameFamily;
+    cand.score             = 55;
+    cand.rank_tiebreak     = 55;
+    cand.epistemic_tag     = kEpistemicGm2FamilyFallback;
+    cand.hardware_verified = false;
+    cand.l3_status         = kL3StatusNotTested;
+    cand.caveat            = kPa5xK8K9Caveat;
+    cand.rationale         = "gm2_family_fallback:guaranteed-active-channel-voice";
+    return cand;
+}
+
 // Matches a single profiled track against:
 //   1. User `--sound-map` override (ALWAYS wins unconditionally if present for `profile.korg_ch`)
 //   2. Optional read-only Target-KST catalog (`target_catalog`)
@@ -893,6 +941,14 @@ inline TrackSoundMatch matchTrackSound(
         }
         if (!result.selected.has_value() && !candidates.empty()) {
             result.selected_match_class = candidates.front().match_class;
+        }
+        if (!result.selected.has_value() && opt.enable_gm2_family_fallback && profile.korg_ch != 0xFF) {
+            SoundCandidate fb = makeGm2FamilyFallbackCandidate(profile);
+            result.selected               = fb.ref;
+            result.selected_origin        = fb.origin;
+            result.selected_match_class   = fb.match_class;
+            result.selected_epistemic_tag = fb.epistemic_tag;
+            candidates.insert(candidates.begin(), std::move(fb));
         }
     }
 

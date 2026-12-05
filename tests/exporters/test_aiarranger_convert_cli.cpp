@@ -77,7 +77,7 @@ int main(int argc, char** argv) {
                                   'M', 'T', 'r', 'k', 0, 0, 0, static_cast<uint8_t>(trk.size())};
         b.insert(b.end(), trk.begin(), trk.end());
         writeBytes(dir / "break_only.sty", b);
-        TEST("conversion failure exits 2", run("--input " + q(dir / "break_only.sty") + " --target pa5x --output " +
+        TEST("conversion failure exits 2", run("--input " + q(dir / "break_only.sty") + " --target pa5x --break-policy withhold --output " +
                                                q(dir / "break.mid")) == 2);
         TEST("no output file on exit 2", !fs::exists(dir / "break.mid"));
     }
@@ -184,13 +184,13 @@ int main(int argc, char** argv) {
         const fs::path rubatoSty = genos_corpus::synthetic("SYNTH_MIXED_METER_RUBATO");
         const fs::path bOff = dir / "rubato_off";
         const fs::path bOn = dir / "rubato_on";
-        TEST("rubato default (off) exits 0",
-             run("--input " + q(rubatoSty) + " --out-bundle " + q(bOff) + " --ppqn 384 --break-policy cap") == 0);
+        TEST("rubato --bake-rubato off exits 0",
+             run("--input " + q(rubatoSty) + " --out-bundle " + q(bOff) + " --ppqn 384 --break-policy cap --bake-rubato off") == 0);
         TEST("rubato --bake-rubato (on) exits 0",
              run("--input " + q(rubatoSty) + " --out-bundle " + q(bOn) + " --ppqn 384 --break-policy cap --bake-rubato") == 0);
         const std::string mOff = readTextFile(bOff / "manifest.json");
         const std::string mOn = readTextFile(bOn / "manifest.json");
-        TEST("P1-W3 rubato default off leaves rubatoElementsBaked=0, --bake-rubato bakes >=1 element",
+        TEST("P1-W3 rubato explicit off leaves rubatoElementsBaked=0, --bake-rubato bakes >=1 element",
              mOff.find("\"bake_rubato\": false") != std::string::npos &&
              mOff.find("\"rubatoElementsBaked\": 0") != std::string::npos &&
              mOn.find("\"bake_rubato\": true") != std::string::npos &&
@@ -253,10 +253,19 @@ int main(int argc, char** argv) {
         writeBytes(exp15Like, sty);
 
         const fs::path unresBundle = dir / "unres_bundle";
-        TEST("EXP15-style private-bank conversion exits 0 (fail-closed unresolved)",
+        // CCR-02: REFERENCE_TRANSLATOR_V1 default emits deterministic GM2_FAMILY_FALLBACK (zero silent drops);
+        // legacy --quality-mode quality retains fail-closed UNRESOLVED_LOW_CONFIDENCE / UNSUPPORTED reporting.
+        TEST("EXP15-style private-bank default conversion exits 0 with GM2_FAMILY_FALLBACK",
              run("--input " + q(exp15Like) + " --out-bundle " + q(unresBundle) + " --ppqn 384") == 0);
-        const std::string unresMd = readTextFile(unresBundle / "unresolved_sounds.md");
-        const std::string unresManifest = readTextFile(unresBundle / "manifest.json");
+        const std::string defManifest = readTextFile(unresBundle / "manifest.json");
+        TEST("EXP15-style default emits deterministic GM2_FAMILY_FALLBACK (0 silent drops)",
+             defManifest.find("\"status\": \"GM2_FAMILY_FALLBACK\"") != std::string::npos);
+
+        const fs::path legacyUnresBundle = dir / "legacy_unres_bundle";
+        TEST("EXP15-style private-bank legacy --quality-mode quality exits 0 (fail-closed unresolved)",
+             run("--input " + q(exp15Like) + " --out-bundle " + q(legacyUnresBundle) + " --ppqn 384 --quality-mode quality") == 0);
+        const std::string unresMd = readTextFile(legacyUnresBundle / "unresolved_sounds.md");
+        const std::string unresManifest = readTextFile(legacyUnresBundle / "manifest.json");
         TEST("private-bank & GM SFX reported fail-closed in unresolved_sounds.md & manifest.json",
              unresMd.find("UNRESOLVED_LOW_CONFIDENCE") != std::string::npos &&
              unresMd.find("UNSUPPORTED") != std::string::npos &&
@@ -508,11 +517,11 @@ int main(int argc, char** argv) {
              accAJson.find("\"hardwareVerified\": true") != std::string::npos &&
              accAJson.find("\"l3Status\": \"VERIFIED\"") != std::string::npos);
 
-        // EXP15-style unresolved private-bank style -> Grade C offline -> Grade U after --sound-map!
+        // EXP15-style unresolved private-bank style (legacy --quality-mode quality) -> Grade C offline -> Grade U after --sound-map!
         const fs::path exp15Like = dir / "private_bank.sty";
         const fs::path vbExp15Unres = dir / "vb_exp15_unres";
-        TEST("EXP15-style unresolved sound in --validation-bundle exits 0 and assigns Grade C",
-             run("--input " + q(exp15Like) + " --ppqn 384 --validation-bundle " + q(vbExp15Unres)) == 0 &&
+        TEST("EXP15-style unresolved sound in --validation-bundle (--quality-mode quality) exits 0 and assigns Grade C",
+             run("--input " + q(exp15Like) + " --ppqn 384 --quality-mode quality --validation-bundle " + q(vbExp15Unres)) == 0 &&
              readTextFile(vbExp15Unres / "acceptance_report.json").find("\"grade\": \"C\"") != std::string::npos);
 
         const fs::path manualMap = dir / "manual.soundmap";

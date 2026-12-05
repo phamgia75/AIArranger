@@ -787,6 +787,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
 
         stage5MatchOpt.enable_factory_catalog = opt.enable_sound_matching;
         stage5MatchOpt.prefer_target_user_sounds = opt.enable_sound_matching && opt.prefer_target_user_sounds;
+        stage5MatchOpt.enable_gm2_family_fallback = opt.enable_sound_matching && opt.enable_gm2_family_fallback;
         stage5MatchOpt.min_auto_select_score = std::max<uint8_t>(opt.min_sound_match_score, uint8_t{40u});
 
         stage5StyleMatch = quality::matchStyleSounds(
@@ -818,8 +819,11 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 const bool isDrumKch = (m.korg_ch == kDrumCh || m.korg_ch == kPercCh);
 
                 if (m.selected.has_value() && m.selected_origin != quality::MatchOrigin::UserSoundMap) {
-                    const bool lowConf = (m.profile.confidence < 40u);
-                    const bool familyOk = isTargetSoundFamilyCompatible(*m.selected, m.profile, isDrumKch);
+                    const bool isGm2Fallback = (m.selected_epistemic_tag == quality::kEpistemicGm2FamilyFallback);
+                    const bool lowConf = (!isGm2Fallback) && (m.profile.confidence < 40u);
+                    const bool familyOk = isGm2Fallback
+                                              ? (isDrumKch ? (m.selected->msb == 120u) : (m.selected->msb == 121u))
+                                              : isTargetSoundFamilyCompatible(*m.selected, m.profile, isDrumKch);
                     if (lowConf || !familyOk) {
                         m.selected.reset();
                         m.selected_epistemic_tag.clear();
@@ -926,12 +930,23 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
     // P7.1-M4: per-source-owner section-start CC7/CC11 (mode of the owner's own non-zero tick-0 values), keyed by
     // source channel; the per-element owner levels derived from it feed the section-entry controller pass.
     std::map<uint8_t, std::map<int, std::map<int, uint32_t>>> ownerTick0Hist;   // src ch -> cc -> value -> count
+    std::map<std::tuple<size_t, uint8_t, int>, int> secOwnerTick0Cc;            // (secIdx, srcCh, cc) -> last tick-0 value > 0
     quality::ControllerOwnerHints controllerOwnerHints;
-    for (const auto& sec0 : style.sections)
-        for (const auto& tr0 : sec0.tracks)
-            for (const auto& e : tr0.events)
-                if (e.type == MidiEventType::ControlChange && e.tick == 0 && (e.data1 == 7 || e.data1 == 11) && e.data2 > 0)
+    for (size_t s0 = 0; s0 < style.sections.size(); ++s0) {
+        const auto& sec0 = style.sections[s0];
+        for (const auto& tr0 : sec0.tracks) {
+            bool trHasNotes = false;
+            for (const auto& e : tr0.events) {
+                if (e.type == MidiEventType::NoteOn && e.data2 > 0) { trHasNotes = true; break; }
+            }
+            for (const auto& e : tr0.events) {
+                if (e.type == MidiEventType::ControlChange && e.tick == 0 && (e.data1 == 7 || e.data1 == 11) && e.data2 > 0) {
                     ++ownerTick0Hist[tr0.midi_channel][e.data1][e.data2];
+                    if (trHasNotes) secOwnerTick0Cc[{s0, tr0.midi_channel, e.data1}] = e.data2;
+                }
+            }
+        }
+    }
     auto ownerMode = [&](uint8_t srcCh, int cc) {
         const auto a = ownerTick0Hist.find(srcCh);
         if (a == ownerTick0Hist.end()) return -1;
@@ -1117,8 +1132,9 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             uint64_t trackNoteOnCount = 0, trackOtherEvCount = 0;
             countTrackSourceEvents(tr, trackNoteOnCount, trackOtherEvCount);
             const bool dropZeroNoteGhostCcs =
-                opt.enable_casm_track_allocator && (trackNoteOnCount == 0) &&
-                (suppressedFxSrcChannels.count(srcCh) > 0 ||
+                (opt.enable_casm_track_allocator || opt.suppress_zero_note_sint_ghosts) && (trackNoteOnCount == 0) &&
+                (opt.suppress_zero_note_sint_ghosts ||
+                 suppressedFxSrcChannels.count(srcCh) > 0 ||
                  (activeOwnersBySecAndKch.count({secIdx, kch}) > 0 &&
                   activeOwnersBySecAndKch[{secIdx, kch}].count(srcCh) == 0));
 
@@ -1330,7 +1346,7 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 mvOpt.mode = (opt.megavoice_mode == quality::MegaVoiceMode::Preserve)
                                  ? quality::MegaVoiceConversionMode::Mode0_Reference
                                  : quality::MegaVoiceConversionMode::ModeA_Faithful;
-                mvOpt.preserve_authored_performance = opt.faithful_semantics;
+                mvOpt.preserve_authored_performance = opt.faithful_semantics && !opt.translate_megavoice_velocities;
                 mvOpt.ppqn = dst;
                 mvOpt.tempo_mpqn = r.style.mpqn ? r.style.mpqn : 500000u;
 
@@ -1448,6 +1464,12 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                     rep.warnings.push_back(d.code + " (" + d.section + "): " + d.detail);
                 }
             }
+        } else if (opt.reference_translator_v1) {
+            splitPlan = quality::planSingleCvMajor(sec.type, sec.name, splitInputs, baseMarker);
+            rep.shadowed_tracks_dropped += splitPlan.shadowed_tracks_dropped;
+            for (const auto& d : splitPlan.diagnostics) {
+                addUniqueDiag(rep.quality_diagnostics, d.code);
+            }
         } else {
             quality::CvBucket single;
             single.cv_index = (sec.type == SectionType::Break) ? 0 : 1;
@@ -1509,8 +1531,11 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                         ", HighZone NTR=" + std::to_string(a.high_zone.ntr) + "/NTT=" + std::to_string(a.high_zone.ntt) + ")";
                 }
                 if (mixEnabled && opt.enable_xg_sysex_mix_injection) {
-                    if (const auto xgit = style.xg_sysex.parts.find(pt.srcCh);
-                        xgit != style.xg_sysex.parts.end()) {
+                    auto xgit = style.xg_sysex.parts.find(pt.srcCh);
+                    if (xgit == style.xg_sysex.parts.end() && pt.casm.has_casm && pt.casm.dest_ch <= 15) {
+                        xgit = style.xg_sysex.parts.find(pt.casm.dest_ch);
+                    }
+                    if (xgit != style.xg_sysex.parts.end()) {
                         // Keyed by post-route, post-swap Korg channel (first source channel wins on merge).
                         bucketXgParams.try_emplace(pt.kch, toXgPartMixParams(xgit->second));
                     }
@@ -1639,31 +1664,53 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                     auto& v = ownersByKch[prepared[idxIt->second].kch];
                     if (std::find(v.begin(), v.end(), prepared[idxIt->second].srcCh) == v.end()) v.push_back(prepared[idxIt->second].srcCh);
                 }
+                auto ownerSecLevel = [&](uint8_t srcCh, uint8_t kch, int cc) -> int {
+                    if (const auto sit = secOwnerTick0Cc.find({secIdx, srcCh, cc}); sit != secOwnerTick0Cc.end()) {
+                        return sit->second;
+                    }
+                    if (cc == 7 && mixEnabled && opt.enable_xg_sysex_mix_injection) {
+                        if (const auto xit = bucketXgParams.find(kch);
+                            xit != bucketXgParams.end() && xit->second.volume.has_value()) {
+                            return static_cast<int>(std::min<uint8_t>(*xit->second.volume, 127u));
+                        }
+                    }
+                    return ownerMode(srcCh, cc);
+                };
                 for (const auto& [kch, srcs] : ownersByKch) {
                     quality::OwnerLevel lv;
-                    lv.cc7 = ownerMode(srcs.front(), 7);
-                    lv.cc11 = ownerMode(srcs.front(), 11);
+                    lv.cc7 = ownerSecLevel(srcs.front(), kch, 7);
+                    lv.cc11 = ownerSecLevel(srcs.front(), kch, 11);
                     for (size_t k = 1; k < srcs.size(); ++k)
-                        if (ownerMode(srcs[k], 7) != lv.cc7 || ownerMode(srcs[k], 11) != lv.cc11) lv.conflict = true;
+                        if (ownerSecLevel(srcs[k], kch, 7) != lv.cc7 || ownerSecLevel(srcs[k], kch, 11) != lv.cc11) lv.conflict = true;
                     controllerOwnerHints[{bucket.marker, kch}] = lv;
                 }
             }
 
             // ── Stage 6a (Q5-Wire groove_normalizer.h) — ONCE per (CV bucket, Korg track) before NoteOn/NoteOff ──
             const uint32_t barTicks = static_cast<uint32_t>(barNum / den);
+            const bool bakeThisSection =
+                opt.enable_bake_rubato ||
+                (opt.auto_bake_intro_ending_rubato && isMelodicIntroOrEnding(sec.type));
             quality::GrooveNormalizeOptions gopt{};
             gopt.preserve_anticipations = true;
             gopt.deoverlap_same_pitch = true;
-            gopt.bake_rubato = opt.enable_bake_rubato;
+            gopt.bake_rubato = bakeThisSection;
             gopt.is_looping_main = (sec.type >= SectionType::Main1 && sec.type <= SectionType::Main4);
             gopt.base_mpqn = r.style.mpqn ? r.style.mpqn : 500000u;
             gopt.ppqn = dst;
 
             std::vector<std::pair<uint32_t, uint32_t>> secTemposDst;
-            if (grooveEnabled && opt.enable_bake_rubato) {
-                if (const auto tit = opt.section_tempos.find(sec.type); tit != opt.section_tempos.end()) {
-                    secTemposDst.reserve(tit->second.size());
-                    for (const auto& [srcTk, mpqn] : tit->second) {
+            if (grooveEnabled && bakeThisSection) {
+                const std::vector<std::pair<uint32_t, uint32_t>>* srcTemposPtr = nullptr;
+                if (const auto tit = opt.section_tempos.find(sec.type);
+                    tit != opt.section_tempos.end() && !tit->second.empty()) {
+                    srcTemposPtr = &tit->second;
+                } else if (!sec.tempos.empty()) {
+                    srcTemposPtr = &sec.tempos;
+                }
+                if (srcTemposPtr) {
+                    secTemposDst.reserve(srcTemposPtr->size());
+                    for (const auto& [srcTk, mpqn] : *srcTemposPtr) {
                         const uint64_t dstTk = conv(srcTk);
                         if (dstTk < len && mpqn > 0) {
                             secTemposDst.emplace_back(static_cast<uint32_t>(dstTk), mpqn);
@@ -1809,6 +1856,20 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                                                  (candLabel.empty() ? " (auto match)" : (" (" + candLabel + ", auto match)"));
                             rep.element_sounds.push_back(std::move(swLine));
                         }
+                    }
+                }
+            }
+            if (opt.enable_sound_matching && opt.enable_gm2_family_fallback) {
+                for (const auto& [kch, kchNotes] : bucketNotesByKch) {
+                    if (kchNotes.empty() || sounds.count(kch)) continue;
+                    if (kch == kDrumCh || kch == kPercCh) {
+                        sounds[kch] = SoundRef{120, 0, 0};
+                    } else {
+                        uint8_t gmPc = (kch == kBassCh) ? 33u : 0u;
+                        if (const auto kit = matchByKorgCh.find(kch); kit != matchByKorgCh.end()) {
+                            gmPc = quality::makeGm2FamilyFallbackCandidate(kit->second.profile).ref.pc;
+                        }
+                        sounds[kch] = SoundRef{121, 0, gmPc};
                     }
                 }
             }
@@ -2034,16 +2095,21 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 if (mPtr && mPtr->selected.has_value()) {
                     const SoundRef& sel = *mPtr->selected;
                     const bool isDrumKch = (row.korg_ch == kDrumCh || row.korg_ch == kPercCh);
-                    const bool familyOk = isTargetSoundFamilyCompatible(sel, mPtr->profile, isDrumKch);
+                    const bool isGm2Fallback = (mPtr->selected_epistemic_tag == quality::kEpistemicGm2FamilyFallback);
+                    const bool familyOk = isGm2Fallback
+                                              ? (isDrumKch ? (sel.msb == 120u) : (sel.msb == 121u))
+                                              : isTargetSoundFamilyCompatible(sel, mPtr->profile, isDrumKch);
                     if (!familyOk) ++rep.sound_match_stats.cross_family_contaminations;
-                    if (mPtr->profile.confidence < 40u) ++rep.sound_match_stats.low_confidence_auto_selects;
+                    if (!isGm2Fallback && mPtr->profile.confidence < 40u) ++rep.sound_match_stats.low_confidence_auto_selects;
 
                     std::string candName;
                     uint8_t candScore = 0;
                     quality::MatchClass candMatchClass = mPtr->selected_match_class;
-                    std::string originLabel = (mPtr->selected_origin == quality::MatchOrigin::TargetKstUserSound)
-                                                  ? "target-kst"
-                                                  : "auto-factory";
+                    std::string originLabel = isGm2Fallback
+                                                  ? "gm2-fallback"
+                                                  : ((mPtr->selected_origin == quality::MatchOrigin::TargetKstUserSound)
+                                                         ? "target-kst"
+                                                         : "auto-factory");
                     for (const auto& c : mPtr->top_candidates) {
                         if (c.origin == mPtr->selected_origin &&
                             c.ref.msb == sel.msb && c.ref.lsb == sel.lsb && c.ref.pc == sel.pc) {
@@ -2057,14 +2123,17 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                         }
                     }
 
+                    const std::string statusStr = isGm2Fallback
+                                                      ? std::string(quality::kEpistemicGm2FamilyFallback)
+                                                      : std::string(quality::matchClassStatusString(candMatchClass));
                     row.target = "MSB " + std::to_string(sel.msb) + " LSB " + std::to_string(sel.lsb) +
                                  " PC " + std::to_string(sel.pc) + " (" +
                                  (candName.empty() ? std::string("Pa5X Sound") : candName) + ", " +
                                  originLabel + ", score=" + std::to_string(candScore) + ", " +
-                                 quality::matchClassStatusString(candMatchClass) + ", " +
+                                 statusStr + ", " +
                                  mPtr->selected_epistemic_tag + ")";
                     row.match_class = candMatchClass;
-                    row.match_status = quality::matchClassStatusString(candMatchClass);
+                    row.match_status = statusStr;
                     row.match_score = candScore;
                     row.target_sound_name = candName.empty() ? std::string("Pa5X Sound") : candName;
                     row.target_msb = sel.msb;

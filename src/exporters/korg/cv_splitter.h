@@ -256,6 +256,90 @@ inline bool betterForFamily(const RankedEntry& a, const RankedEntry& b,
 
 } // namespace cv_detail
 
+// Computes a deterministic single-CV (`cv1` / `br`) plan without multi-CV cloning.
+// When mutually exclusive Yamaha `chord_mute_mask` tracks share a Korg channel,
+// deterministically selects the Major-family (`kMaskMajor`) track(s) for `cv1`
+// without merging conflicting chord-variant tracks or cloning bars into cv2..cv6.
+// Channels without mutually exclusive conflicts keep all tracks intact.
+inline CvSplitPlan planSingleCvMajor(
+    uasf::SectionType section_type,
+    const std::string& section_name,
+    const std::vector<SectionTrackInput>& tracks,
+    const char* base_marker) noexcept {
+
+    CvSplitPlan plan;
+    CvBucket single;
+    single.cv_index = (section_type == uasf::SectionType::Break) ? 0 : 1;
+    single.marker = base_marker ? std::string(base_marker) : korgMarkerForCv(section_type, single.cv_index);
+    single.reference_chord = ChordType::Major;
+
+    std::map<uint8_t, std::vector<cv_detail::RankedEntry>> by_ch;
+    for (size_t i = 0; i < tracks.size(); ++i) {
+        const auto& t = tracks[i];
+        if (!cv_detail::isValidKorgChannel(t.korg_ch)) continue;
+        if (cv_detail::effectiveChordMask(t) == 0 || cv_detail::effectiveNoteMask(t) == 0) {
+            ++plan.shadowed_tracks_dropped;
+            continue;
+        }
+        by_ch[t.korg_ch].push_back({&t, i});
+    }
+
+    std::vector<cv_detail::RankedEntry> chosen;
+    for (const auto& [kch, group] : by_ch) {
+        bool has_clash = false;
+        for (size_t a = 0; a < group.size() && !has_clash; ++a) {
+            for (size_t b = a + 1; b < group.size(); ++b) {
+                if (cv_detail::areMutuallyExclusive(*group[a].ptr, *group[b].ptr)) {
+                    has_clash = true;
+                    break;
+                }
+            }
+        }
+        if (!has_clash) {
+            for (const auto& e : group) chosen.push_back(e);
+            continue;
+        }
+
+        // Deterministic Major-family winner selection for cv1:
+        // Prefer tracks active on kMaskMajor (highest Major-family coverage, then
+        // best focus on kMaskMajor, then note-mask coverage, then input order).
+        std::vector<cv_detail::RankedEntry> sorted = group;
+        std::stable_sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
+            const uint64_t ca = cv_detail::effectiveChordMask(*a.ptr);
+            const uint64_t cb = cv_detail::effectiveChordMask(*b.ptr);
+            const bool maj_active_a = (ca & kMaskMajor) != 0;
+            const bool maj_active_b = (cb & kMaskMajor) != 0;
+            if (maj_active_a != maj_active_b) return maj_active_a;
+            return cv_detail::betterForFamily(a, b, kMaskMajor);
+        });
+
+        std::vector<const SectionTrackInput*> kept_on_ch;
+        for (const auto& e : sorted) {
+            if (cv_detail::compatibleWithAll(*e.ptr, kept_on_ch)) {
+                kept_on_ch.push_back(e.ptr);
+                chosen.push_back(e);
+            } else {
+                ++plan.shadowed_tracks_dropped;
+                ++plan.clashes_prevented;
+                plan.diagnostics.push_back({
+                    "STYLE_QUAL_SINGLE_CV_MAJOR_SELECTED",
+                    section_name,
+                    kch,
+                    "Single-CV mode selected Major-family track for cv1; excluded mutually exclusive src_ch " +
+                        std::to_string(e.ptr->casm.src_ch)
+                });
+            }
+        }
+    }
+
+    std::stable_sort(chosen.begin(), chosen.end(),
+                     [](const auto& a, const auto& b) { return a.order < b.order; });
+    single.tracks.reserve(chosen.size());
+    for (const auto& e : chosen) single.tracks.push_back(e.ptr);
+    plan.buckets.push_back(std::move(single));
+    return plan;
+}
+
 // Computes a deterministic, conflict-free Pa5X CV split for one section.
 inline CvSplitPlan planSectionCvs(
     uasf::SectionType section_type,

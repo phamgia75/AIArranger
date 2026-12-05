@@ -46,6 +46,7 @@ struct MapOptions {
     quality::MegaVoiceMode megavoice_mode = quality::MegaVoiceMode::Auto; // Stage 3: MegaVoice/S.Art/Guitar
     bool enable_source_chord_normalization = true;                  // Stage 4: Ctb2[18..19] -> C Maj/Min + register audit
     bool enable_sound_matching = true;                              // Stage 5: TimbreProfiler + Pa5XSoundMatcher (fail-closed <40 / <min_score)
+    bool enable_gm2_family_fallback = false;                        // CCR-02: emit deterministic GM2_FAMILY_FALLBACK (121/0/pc or 120/0/0) for active channels without Pa5X catalog match
     bool prefer_target_user_sounds = false;                         // Stage 5: prefer in-spec read-only Target KST User sounds when supplied
     uint8_t min_sound_match_score = 70;                             // Stage 5: fail-closed minimum auto-select score (0..100)
     const quality::IDrumKitKeyMap* target_drum_key_map = nullptr;   // Optional read-only target kit for kDrumCh ONLY (nullptr -> lookup/Factory)
@@ -63,6 +64,7 @@ struct MapOptions {
     bool enable_xg_sysex_mix_injection = true;                      // Stage 6b: synthesize missing tick-0 CC7/10/91/93 from style.xg_sysex
     bool enable_headroom_normalization = true;                      // Stage 6b: active-span CC11 effective loudness headroom [0.20, 0.92]
     bool enable_bake_rubato = false;                                // P1-W3 opt-in (--bake-rubato): warp ticks for multi-tempo rubato sections
+    bool auto_bake_intro_ending_rubato = false;                     // CCR-02: auto-warp multi-tempo Intro/Ending ritardando & rubato from section.tempos
     std::map<uasf::SectionType, std::vector<std::pair<uint32_t, uint32_t>>> section_tempos; // Optional per-section (rel_src_tick, mpqn) for enable_bake_rubato
     bool capture_style_edit_sheet = false;                          // When true, populate Report::style_edit_sheet_md via formatPa5xStyleEditSheetMd()
 
@@ -76,7 +78,50 @@ struct MapOptions {
     bool enable_register_clamp = true;        // per-note octave clamp / LIL mud lift
     bool exempt_intro_ending_rewrite = false; // authored Intro 1..3 / Ending 1..3: no root/quality rewrite and no clamp
     bool faithful_semantics = false;          // keep authored mix/velocity; keep only lifecycle + structural CC hygiene
+    bool translate_megavoice_velocities = false; // CCR-02: translate MegaVoice vel layers even when faithful_semantics==true
+    bool suppress_zero_note_sint_ghosts = false; // CCR-02: never emit dummy tick-0 CC7/CC11 on 0-note SInt ghost channels
+    bool reference_translator_v1 = false;     // CCR-02: REFERENCE_TRANSLATOR_V1 unified export contract active
     bool gate_fx_suppression_on_content = false; // suppress "FX"-named tracks only when their notes are genuine FX-range triggers
+
+    // CCR-02 / CCR-03: REFERENCE_TRANSLATOR_V1 — unified default musical translation contract
+    // shared across Standard Export (StyleConverterController / GUI Path A), Style Studio Export
+    // (exportPa5xSmf / GUI Path B), and aiarranger-convert default mode.
+    //   - Fixed 384 PPQN default (opt-in --ppqn 0 for source passthrough)
+    //   - Single-CV (cv1/br) default: zero multi-CV explosion (opt-in --cv-split on)
+    //   - Deterministic same-pitch de-overlap (0 KSV-010 rejects, 0 musical note loss)
+    //   - Consistent reference-chord normalization on Main/Fill/Break + strict Intro/Ending exemption
+    //   - Automatic Intro/Ending multi-tempo ritardando & rubato baking (section.tempos)
+    //   - Honest track volume balance: XG SysEx mix injection + KSV-016 hygiene + MegaVoice vel translation
+    //   - Guaranteed valid tick-0 (CC0, CC32, PC) on every active channel ch9..ch16 (GM2_FAMILY_FALLBACK)
+    static MapOptions referenceTranslatorV1() noexcept {
+        MapOptions o;
+        o.ppqn = 384;
+        o.break_policy = BreakPolicy::Yamaha1BarCap;
+        o.reference_mode = false;
+        o.reference_translator_v1 = true;
+        o.enable_casm_track_allocator = true;
+        o.enable_cv_split = false;
+        o.enable_drum_remap = true;
+        o.megavoice_mode = quality::MegaVoiceMode::Auto;
+        o.enable_source_chord_normalization = true;
+        o.enable_quality_snapping = true;
+        o.enable_register_clamp = false;
+        o.exempt_intro_ending_rewrite = true;
+        o.enable_sound_matching = true;
+        o.enable_gm2_family_fallback = true;
+        o.enable_mix_groove_normalization = true;
+        o.enable_groove_normalization = true;
+        o.enable_mix_normalization = true;
+        o.enable_xg_sysex_mix_injection = true;
+        o.enable_headroom_normalization = false;
+        o.enable_bake_rubato = false;
+        o.auto_bake_intro_ending_rubato = true;
+        o.faithful_semantics = true;
+        o.translate_megavoice_velocities = true;
+        o.suppress_zero_note_sint_ghosts = true;
+        o.gate_fx_suppression_on_content = true;
+        return o;
+    }
 
     // Default quality pipeline (Stages 1–6 enabled, Mode A Faithful).
     static MapOptions quality() noexcept {

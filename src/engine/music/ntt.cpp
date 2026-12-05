@@ -103,11 +103,13 @@ int nearestRepresentative(int rel, const PcSet& s) noexcept {
 
 uint8_t transpose(uint8_t note, Chord target,
                   NtrRule ntr, NttMode ntt,
-                  uint8_t srcRootMidi, RegisterLimits limits) noexcept {
+                  uint8_t srcRootMidi, RegisterLimits limits,
+                  ChordType srcChordType) noexcept {
     if (target.type == ChordType::NoChord) return note;
     if (ntr == NtrRule::Bypass || ntt == NttMode::Bypass) return note;
 
     const PcSet ct = chordTones(target.type);
+    const PcSet srcCt = chordTones(srcChordType);
     const PcSet sc = scaleFor(ntt, target.type);
 
     int rel = (static_cast<int>(note) - static_cast<int>(srcRootMidi)) % 12;
@@ -135,10 +137,18 @@ uint8_t transpose(uint8_t note, Chord target,
 
     // ── NTT remap: source pitch class -> target pitch class (signed) ──
     int dstRel;
-    const int degree = indexOf(kSourceChordTones, rel);
+    const int degree = indexOf(srcCt, rel);
     if (degree >= 0) {
         // Source chord tone -> target chord tone of the same degree.
-        dstRel = ct.v[degree < ct.n ? degree : ct.n - 1];
+        // In Melody NTT, if the target chord has fewer tones (e.g. Maj7 -> Major triad)
+        // and the source tone is still in the target scale, keep it instead of snapping B -> G.
+        if (degree < ct.n) {
+            dstRel = ct.v[degree];
+        } else if (ntt == NttMode::Melody && contains(sc, rel)) {
+            dstRel = rel;
+        } else {
+            dstRel = ct.v[ct.n - 1];
+        }
     } else if (contains(sc, rel)) {
         // Valid tension in the target scale -> keep it.
         dstRel = rel;

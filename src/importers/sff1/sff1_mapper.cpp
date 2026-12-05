@@ -147,12 +147,36 @@ SffToUasfResult Sff1ToUasfMapper::map(const ParseResult& parseResult) noexcept {
         }
         for (const auto& t : parseResult.tempos) {
             if (t.mpqn != first->mpqn) {
-                result.warnings.push_back("Later tempo changes ignored (no tempo map); "
+                result.warnings.push_back("Additional tempo change(s) preserved in per-section tempo maps; "
                                           "style tempo is the initial tempo");
                 break;
             }
         }
     }
+    std::vector<SmfTempo> sortedTempos = parseResult.tempos;
+    std::stable_sort(sortedTempos.begin(), sortedTempos.end(),
+                     [](const SmfTempo& a, const SmfTempo& b) { return a.tick < b.tick; });
+    auto extractSectionTempos = [&](uint32_t startTick, uint32_t endTick) {
+        std::vector<std::pair<uint32_t, uint32_t>> secList;
+        if (sortedTempos.size() < 2 || endTick <= startTick) return secList;
+        uint32_t activeAtStart = sortedTempos.front().mpqn;
+        for (const auto& tm : sortedTempos) {
+            if (tm.tick <= startTick && tm.mpqn > 0) activeAtStart = tm.mpqn;
+        }
+        if (activeAtStart > 0) secList.emplace_back(0u, activeAtStart);
+        for (const auto& tm : sortedTempos) {
+            if (tm.tick > startTick && tm.tick < endTick && tm.mpqn > 0) {
+                secList.emplace_back(tm.tick - startTick, tm.mpqn);
+            }
+        }
+        // Only retain when >= 2 distinct tempos exist in this section.
+        bool hasDistinct = false;
+        for (size_t k = 1; k < secList.size(); ++k) {
+            if (secList[k].second != secList[0].second) { hasDistinct = true; break; }
+        }
+        if (!hasDistinct) secList.clear();
+        return secList;
+    };
 
     // Resolution (PPQN) must match the source so the playback clock plays the
     // event ticks at the correct tempo. The MThd-derived section carries the
@@ -521,6 +545,7 @@ SffToUasfResult Sff1ToUasfMapper::map(const ParseResult& parseResult) noexcept {
                 return result;
             }
             section.bars = static_cast<uint32_t>(bars);
+            section.tempos = extractSectionTempos(r.start, r.end);
             fillTracks(section, evs, secCfg.empty() ? nullptr : &secCfg);
             // A note whose NoteOff fell past this marker range (into the next
             // section) would never be closed by this section: end it here.

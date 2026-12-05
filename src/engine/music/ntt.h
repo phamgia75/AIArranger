@@ -70,11 +70,14 @@ struct VoicingOptions {
 };
 
 // Transpose one recorded note into `target`. `srcRootMidi` is the MIDI root of
-// the style's source reference chord (60 = C by convention). Returns a clamped
-// MIDI note (0..127).
+// the style's source reference chord (60 = C by convention), and `srcChordType`
+// is its recorded chord quality (defaults to Maj7 for legacy callers; StylePlayer
+// passes each track's actual CASM source_chord_type, e.g. Major {0,4,7} vs Maj7).
+// Returns a clamped MIDI note (0..127).
 uint8_t transpose(uint8_t note, Chord target,
                   NtrRule ntr, NttMode ntt,
-                  uint8_t srcRootMidi = 60, RegisterLimits limits = {}) noexcept;
+                  uint8_t srcRootMidi = 60, RegisterLimits limits = {},
+                  ChordType srcChordType = ChordType::Maj7) noexcept;
 
 // Realtime-safe stack-only batch voicing transform (max 16 simultaneous notes,
 // zero heap allocations). Returns number of output notes written into `outNotes`.

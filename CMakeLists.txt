@@ -197,6 +197,13 @@ foreach(test_file ${SHELL_TEST_SRC})
     target_link_libraries(${test_name} ${PLATFORM_LIBS} arranger-engine Threads::Threads)
     add_test(NAME ${test_name} COMMAND ${test_name})
 endforeach()
+if(TARGET test_ccr_reference_translator)
+    target_link_libraries(test_ccr_reference_translator style-edit exporter-korg importer-sff1)
+    target_compile_definitions(test_ccr_reference_translator PRIVATE REPO_DIR="${CMAKE_SOURCE_DIR}")
+    if(APPLE)
+        target_link_libraries(test_ccr_reference_translator ${AUDIOTOOLBOX} ${AUDIOUNIT} ${COREAUDIO})
+    endif()
+endif()
 if(TARGET test_native_kst_resource_graph_integration)
     # GCC 15 libstdc++ emits a known false-positive -Wfree-nonheap-object when inlining
     # std::vector<Edge> destructors from resource_graph.h under -O2 (GCC PR 104336 / 114329).

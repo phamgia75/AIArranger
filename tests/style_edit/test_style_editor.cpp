@@ -24,8 +24,9 @@ static bool operator==(const Event& a, const Event& b) {
 }
 }
 
-static constexpr size_t GOLDEN_SIZE = 363;
-static constexpr uint64_t GOLDEN_HASH = 0x78e3ed371b92ab6eull;
+// CCR-02/03: Re-pinned for unified REFERENCE_TRANSLATOR_V1 exportPa5xSmf() (384 PPQN + tick-0 Bank/PC).
+static constexpr size_t GOLDEN_SIZE = 429;
+static constexpr uint64_t GOLDEN_HASH = 0x3847b7228daca534ull;
 
 using namespace ai_arranger;
 using namespace ai_arranger::style_edit;
@@ -418,7 +419,8 @@ static void testRoundTrip() {
         TEST("read-back equals the written Korg style", equal);
         TEST("compareStyles finds no difference", korg::compareStyles(x.korg, back.style).differences.empty());
         if (edited) {
-            TEST("edited meter exported", back.style.elements[1].num == 6 && back.style.elements[1].length == 2 * 2880);
+            // CCR-02: exportPa5xSmf() defaults to 384 PPQN (6/4 bar = 6 * 384 = 2304 ticks; 2 bars = 4608).
+            TEST("edited meter exported", back.style.elements[1].num == 6 && back.style.elements[1].length == 2 * 2304);
             TEST("edited tempo exported", back.style.mpqn == 612245);
         }
         // UASF binary round trip of the edited style too.
@@ -658,16 +660,19 @@ static void testKorgSmfImport() {
     ed.setSound(korg::kDrumCh, uasf::KorgSound{120, 0, 16}, std::nullopt);
     const auto x = exportPa5xSmf(ed.style());
     const auto in = importKorgSmf(x.bytes, "Back");
-    TEST("import ok", in.ok && in.style.name == "Back" && in.style.tempo_bpm == 120 && in.style.resolution == 480);
+    TEST("import ok", in.ok && in.style.name == "Back" && in.style.tempo_bpm == 120 && in.style.resolution == 384);
     TEST("elements by marker", in.style.sections.size() == 4 && in.style.sections[2].type == uasf::SectionType::Fill2 &&
                                in.style.sections[3].name == "Ending 1" && in.style.sections[0].bars == 2);
     TEST("tracks with Korg roles", in.style.sections[0].tracks.size() == 3 && in.style.sections[0].tracks[0].role == uasf::TrackRole::Bass &&
                                    in.style.sections[0].tracks[1].is_drum && in.style.sections[0].tracks[1].midi_channel == 9);
     const auto& kx = in.style.korg_export;
-    TEST("same sound in every element -> style-wide, taken out of the events", kx.sounds.size() == 1 && kx.element_sounds.empty() &&
+    // CCR-03: REFERENCE_TRANSLATOR_V1 emits tick-0 Bank/PC on all 3 active tracks, and importKorgSmf()
+    // preserves tick-0 CC0/CC32/PC in t.events so LiveHost StylePlayer plays real voices (not Piano).
+    TEST("same sound in every element -> style-wide, tick-0 voice preserved in events for StylePlayer",
+         kx.sounds.size() == 3 && kx.element_sounds.empty() &&
          kx.sounds.at(korg::kDrumCh) == (uasf::KorgSound{120, 0, 16}) &&
-         std::none_of(in.style.sections[0].tracks[1].events.begin(), in.style.sections[0].tracks[1].events.end(),
-                      [](const auto& e) { return e.type == MidiEventType::ProgramChange || (e.type == MidiEventType::ControlChange && e.data1 != 7 && e.data1 != 11); }));   // CC7/CC11: explicit tick-0 init (Round-2 P1-1)
+         std::any_of(in.style.sections[0].tracks[1].events.begin(), in.style.sections[0].tracks[1].events.end(),
+                     [](const auto& e) { return e.tick == 0 && e.type == MidiEventType::ProgramChange && e.data1 == 16; }));
     const auto y = exportPa5xSmf(in.style);
     TEST("re-export equals the first export", y.ok && korg::compareStyles(x.korg, y.korg).differences.empty() && y.bytes == x.bytes);
     // A Chord Variation 2 element is reported, not imported.
@@ -682,7 +687,7 @@ static void testKorgSmfImport() {
         for (auto& e : ks.elements[1].events) if (e.status == (0xC0 | korg::kDrumCh)) e.d1 = 25;
         const auto bytes = korg::write(ks).bytes;
         const auto diff = importKorgSmf(bytes, "Diff");
-        TEST("r1#2: per-element sounds kept per element", diff.ok && diff.style.korg_export.sounds.empty() &&
+        TEST("r1#2: per-element sounds kept per element", diff.ok && diff.style.korg_export.sounds.size() == 2 &&
              diff.style.korg_export.element_sounds.size() == 4 &&
              diff.style.korg_export.element_sounds.at({uasf::SectionType::Main2, korg::kDrumCh}) == (uasf::KorgSound{120, 0, 25}) &&
              diff.style.korg_export.element_sounds.at({uasf::SectionType::Main1, korg::kDrumCh}) == (uasf::KorgSound{120, 0, 16}));

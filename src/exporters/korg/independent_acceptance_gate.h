@@ -33,6 +33,7 @@ struct GateInputs {
     std::string genre_evidence = "Unspecified";      // Unspecified|UnknownAbstain|Jazz|Other
     bool user_jazz_opt_in = false;
     bool break_withheld_by_policy = false;           // --break-policy withhold in force (library and CLI default)
+    bool sound_matching_disabled = false;            // explicit --no-auto-sound-map override
     bool sidecars_match_final_style = true;
     bool hardware_verified = false;
     std::string l3_status = "NOT_TESTED";
@@ -140,10 +141,32 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
                 if (t.role == uasf::TrackRole::Bass || t.role == uasf::TrackRole::Drum) ++unresCrit;
             }
         }
+        // CCR-02/04: Scan final_style directly for active note-bearing channels (ch 8..15) lacking tick-0 (CC0,CC32,PC).
+        uint32_t activeMissingBankPc = 0;
+        for (const auto& el : in.final_style->elements) {
+            std::set<uint8_t> activeChs;
+            std::map<uint8_t, uint8_t> bankBits; // bit0=CC0, bit1=CC32, bit2=PC
+            for (const auto& e : el.events) {
+                const uint8_t hi = e.status & 0xF0u;
+                const uint8_t ch = e.status & 0x0Fu;
+                if (ch < 8 || ch > 15) continue;
+                if (hi == 0x90u && e.d2 > 0) activeChs.insert(ch);
+                if (e.tick == 0) {
+                    if (hi == 0xB0u && e.d1 == 0) bankBits[ch] |= 1u;
+                    else if (hi == 0xB0u && e.d1 == 32) bankBits[ch] |= 2u;
+                    else if (hi == 0xC0u) bankBits[ch] |= 4u;
+                }
+            }
+            for (uint8_t ch : activeChs) {
+                if ((bankBits[ch] & 7u) != 7u) ++activeMissingBankPc;
+            }
+        }
         const std::string m2 = "family contaminations=" + std::to_string(conflict) + ", surfaced signal conflicts=" + std::to_string(surfaced) + ", uncalibrated EXACT claims=" + std::to_string(uncal);
         if (conflict) setv(D[1], "FAIL", m2); else if (uncal || surfaced) setv(D[1], "WARN", m2); else setv(D[1], "PASS", m2);
-        const std::string m3 = "unresolved exported tracks=" + std::to_string(unres) + " (critical Bass/Drum=" + std::to_string(unresCrit) + ")";
-        if (unresCrit) setv(D[2], "FAIL", m3); else if (unres) setv(D[2], "WARN", m3); else setv(D[2], "PASS", m3);
+        const std::string m3 = "unresolved exported tracks=" + std::to_string(unres) + " (critical Bass/Drum=" + std::to_string(unresCrit) + "), active channels missing tick-0 Bank/PC=" + std::to_string(activeMissingBankPc);
+        if (unresCrit || (activeMissingBankPc > 0 && !in.sound_matching_disabled && in.effective_mode != "reference" && in.effective_mode != "raw")) setv(D[2], "FAIL", m3);
+        else if (unres || (activeMissingBankPc > 0 && !in.sound_matching_disabled)) setv(D[2], "WARN", m3);
+        else setv(D[2], "PASS", m3);
     }
     // 4 megavoice_articulation_safety: raw high-register FX keys on MegaVoice tracks in playable modes
     {
@@ -203,43 +226,128 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
            << ", max similarity increase=" << colRaw.max_delta << ", sections using raw fallback=" << R.matched_fallback_sections << "]";
         setv(D[6], col.collapsed_pairs ? "FAIL" : "PASS", m7.str());
     }
-    // 8 chord_variation_fidelity
+    // 8 chord_variation_fidelity (CCR-02/04: also catches minor-3rd-in-CV1 collapse on Major v1cv1..v4cv1)
     {
         bool jazz = false;
         for (const auto& r : in.mode_b_rule_ids) if (r.find("jazz_cv_melody_split") != std::string::npos) jazz = true;
         const bool allowed = in.user_jazz_opt_in || in.genre_evidence == "Jazz" || in.genre_evidence == "Unspecified";
-        const std::string m = std::string("jazz_cv_melody_split applied=") + (jazz ? "yes" : "no") + ", genre evidence=" + in.genre_evidence;
-        if (jazz && !allowed) setv(D[7], "FAIL", m + " (genre-inappropriate CV split)"); else setv(D[7], "PASS", m);
+        uint32_t minorInCv1Violations = 0;
+        if (in.effective_mode != "reference" && in.effective_mode != "raw") {
+            for (const auto& sec : in.source->sections) {
+                if (sec.type < uasf::SectionType::Main1 || sec.type > uasf::SectionType::Main4) continue;
+                bool hasMinorCasm = false;
+                for (const auto& tr : sec.tracks) {
+                    if (tr.is_drum || !tr.articulation.has_casm_meta) continue;
+                    const uint8_t st = tr.articulation.source_chord_type;
+                    if (st >= 0x08u && st <= 0x10u) { hasMinorCasm = true; break; }
+                }
+                if (!hasMinorCasm) continue;
+                const char* m = korgMarkerFor(sec.type);
+                if (!m) continue;
+                for (const auto& el : in.final_style->elements) {
+                    if (el.marker != m) continue;
+                    uint32_t ebCount = 0, eCount = 0;
+                    for (const auto& ev : el.events) {
+                        const uint8_t hi = ev.status & 0xF0u;
+                        const uint8_t ch = ev.status & 0x0Fu;
+                        if (hi != 0x90u || ev.d2 == 0 || !isChordDriven(ch)) continue;
+                        const int pc = ev.d1 % 12;
+                        if (pc == 3) ++ebCount;
+                        else if (pc == 4) ++eCount;
+                    }
+                    if (ebCount > 0 && eCount == 0) ++minorInCv1Violations;
+                }
+            }
+        }
+        const std::string m = std::string("jazz_cv_melody_split applied=") + (jazz ? "yes" : "no") +
+                              ", genre evidence=" + in.genre_evidence +
+                              ", minor-3rd-in-CV1 collapses=" + std::to_string(minorInCv1Violations);
+        if ((jazz && !allowed) || minorInCv1Violations > 0) setv(D[7], "FAIL", m + (minorInCv1Violations ? " (minor-3rd-in-CV1 collapse)" : " (genre-inappropriate CV split)"));
+        else setv(D[7], "PASS", m);
     }
     // 9 / 10 / 12 from the independent validator
     const auto ksv = [&](const char* id) -> const validator::CheckResult* { return in.smf ? in.smf->find(id) : nullptr; };
     if (!in.smf) {
         for (int i : {8, 9, 11}) setv(D[i], "FAIL", "independent Pa5X SMF validator result missing (fail-closed)");
     } else {
-        const auto* c13 = ksv("KSV-013"); const auto* c14 = ksv("KSV-014");
+        const auto* c13 = ksv("KSV-013"); const auto* c14 = ksv("KSV-014"); const auto* c16 = ksv("KSV-016");
+        const bool k16Bad = (c16 && c16->status != "PASS");
         const std::string m9 = "same-tick conflict groups=" + std::to_string(in.smf->summary.same_tick_cc_conflict_groups) +
-                               ", controller-after-NoteOn=" + std::to_string(in.smf->summary.cc_after_note_on_count);
-        setv(D[8], (c13->status == "FAIL" || c14->status == "FAIL") ? "FAIL" : "PASS", m9);
+                               ", controller-after-NoteOn=" + std::to_string(in.smf->summary.cc_after_note_on_count) +
+                               ", KSV-016=" + (c16 ? c16->status : std::string("N/A"));
+        const bool fail9 = (c13 && c13->status == "FAIL") || (c14 && c14->status == "FAIL") ||
+                           (k16Bad && in.effective_mode != "reference" && in.effective_mode != "raw");
+        setv(D[8], fail9 ? "FAIL" : (k16Bad ? "WARN" : "PASS"), m9);
         const auto* c15 = ksv("KSV-015"); const auto* c11 = ksv("KSV-011");
         const std::string m10 = "CC7/CC11==0 carry-over notes=" + std::to_string(in.smf->summary.silent_cc11_carry_over_notes) +
                                 ", intentional in-section fade notes allowed=" + std::to_string(in.smf->summary.in_section_fade_zero_notes) +
                                 ", unclosed sustain channels=" + std::to_string(in.smf->summary.unclosed_sustain_channels);
         setv(D[9], (c15->status == "FAIL" || c11->status == "FAIL") ? "FAIL" : (c15->status == "WARN" ? "WARN" : "PASS"), m10);
-        setv(D[11], in.smf->verdict == "FAIL" ? "FAIL" : (in.smf->verdict == "WARN" ? "WARN" : "PASS"),
-             "KSV-001..020 verdict " + in.smf->verdict + " (fail=" + std::to_string(in.smf->summary.fail_count) +
+        const auto* c10 = ksv("KSV-010");
+        const bool k10Fail = (c10 && c10->status == "FAIL");
+        setv(D[11], (in.smf->verdict == "FAIL" || k10Fail) ? "FAIL" : (in.smf->verdict == "WARN" ? "WARN" : "PASS"),
+             "KSV-001..020 verdict " + in.smf->verdict + " (KSV-010=" + (c10 ? c10->status : std::string("N/A")) +
+                 ", fail=" + std::to_string(in.smf->summary.fail_count) +
                  ", warn=" + std::to_string(in.smf->summary.warn_count) + ")");
     }
-    // 11 melodic intro/ending preservation
+    // 11 melodic intro/ending preservation (CCR-02/04: real pitch & tempo preservation check, not hardcoded bool!)
     {
-        uint32_t unprotected = 0, melodic = 0;
-        for (const auto& s : rep.fidelity_ledger.sections) {
-            const bool ie = s.section <= uasf::SectionType::Intro3 || (s.section >= uasf::SectionType::Ending1 && s.section <= uasf::SectionType::Ending3);
-            if (!ie || s.source_notes == 0) continue;
+        uint32_t melodic = 0, pitchMismatches = 0, tempoDrops = 0;
+        for (const auto& sec : in.source->sections) {
+            const bool ie = (sec.type <= uasf::SectionType::Intro3) ||
+                            (sec.type >= uasf::SectionType::Ending1 && sec.type <= uasf::SectionType::Ending3);
+            if (!ie) continue;
+            const char* m = korgMarkerFor(sec.type);
+            if (!m) continue;
+            std::set<uint8_t> srcPitches;
+            auto collectTrackPitches = [&](bool cv1MajorOnly) {
+                for (const auto& tr : sec.tracks) {
+                    if (tr.is_drum) continue;
+                    if (cv1MajorOnly && tr.articulation.has_casm_meta) {
+                        const uint64_t mask = tr.articulation.chord_mute_mask & 0x3FFFFFFFFull;
+                        if (mask != 0 && (mask & 1ull) == 0) continue; // CV2+ minor/7th-only track excluded from cv1
+                    }
+                    const uint8_t dest = (tr.articulation.has_casm_meta && tr.articulation.dest_channel <= 15)
+                                             ? tr.articulation.dest_channel : tr.midi_channel;
+                    const uint8_t kch = korgChannelFor(dest);
+                    if (kch == 0xFF || !isChordDriven(kch)) continue;
+                    const bool isMv = (tr.articulation.profile == uasf::ArticulationProfile::MegaLike);
+                    for (const auto& ev : tr.events) {
+                        if (ev.type != uasf::MidiEventType::NoteOn || ev.data2 == 0) continue;
+                        if (ev.data1 <= kChordEventNoteMax) continue;
+                        if (isMv && ev.data1 >= 72) continue; // MegaVoice FX keys legitimately stripped
+                        srcPitches.insert(ev.data1);
+                    }
+                }
+            };
+            collectTrackPitches(true);
+            if (srcPitches.empty()) collectTrackPitches(false);
+            if (srcPitches.empty()) continue;
             ++melodic;
-            if (!s.melodic_protection_applied) ++unprotected;
+            std::set<uint8_t> outPitches;
+            for (const auto& el : in.final_style->elements) {
+                if (el.marker != m) continue;
+                for (const auto& ev : el.events) {
+                    if ((ev.status & 0xF0u) == 0x90u && ev.d2 > 0 && isChordDriven(ev.status & 0x0Fu)) {
+                        outPitches.insert(ev.d1);
+                    }
+                }
+            }
+            // Check whether every non-FX source pitch survived (detects root-shift / quality-snap / register-clamp rewrites)
+            for (uint8_t p : srcPitches) {
+                if (!outPitches.count(p)) { ++pitchMismatches; break; }
+            }
+            // Check multi-tempo Intro/Ending preservation (section.tempos has >= 2 distinct tempos)
+            if (sec.tempos.size() >= 2 && rep.rubato_elements_baked == 0) {
+                ++tempoDrops;
+            }
         }
-        const std::string m = "melodic Intro/Ending sections=" + std::to_string(melodic) + ", without melodic protection=" + std::to_string(unprotected);
-        setv(D[10], unprotected ? "WARN" : "PASS", m);
+        const std::string m = "melodic Intro/Ending sections=" + std::to_string(melodic) +
+                              ", pitch_rewrites=" + std::to_string(pitchMismatches) +
+                              ", flattened_tempo_curves=" + std::to_string(tempoDrops);
+        if (pitchMismatches > 0 && in.effective_mode != "reference" && in.effective_mode != "raw") setv(D[10], "FAIL", m);
+        else if (pitchMismatches > 0 || tempoDrops > 0) setv(D[10], "WARN", m);
+        else setv(D[10], "PASS", m);
     }
     // 13 honest mode separation / epistemic status
     {

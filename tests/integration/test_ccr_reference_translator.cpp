@@ -1,0 +1,1220 @@
+// Track A CCR-02 + CCR-03 + CCR-04: Failing-first acceptance tests for REFERENCE_TRANSLATOR_V1
+// and all 6 Owner Musical Fidelity FAILs documented in CCR-01.
+//
+// Strictly clean-room: uses ONLY in-repo fixtures/synthetic/*.sty and self-contained synthetic
+// SFF1/SFF2 styles. Zero private filenames, zero private song/style/bank/sound names,
+// zero hardcoded user or temp paths.
+
+#include "engine/arranger/chord_input.h"
+#include "engine/arranger/style_player.h"
+#include "engine/midi/panic.h"
+#include "engine/midi/scheduler.h"
+#include "engine/music/ntt.h"
+#include "engine/realtime/clock.h"
+#include "exporters/korg/genos_to_korg.h"
+#include "exporters/korg/independent_acceptance_gate.h"
+#include "exporters/korg/korg_style_smf.h"
+#include "exporters/korg/pa5x_smf_validator.h"
+#include "exporters/korg/phase7_bundle.h"
+#include "exporters/korg/sff1_route.h"
+#include "importers/sff1/sff1_mapper.h"
+#include "importers/sff1/sff1_reader.h"
+#include "style_edit/style_editor.h"
+#include "ui/studio/style_converter_controller.h"
+
+#ifdef __APPLE__
+#include <AudioToolbox/AudioToolbox.h>
+#endif
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <string>
+#include <tuple>
+#include <vector>
+
+using namespace ai_arranger;
+using namespace ai_arranger::exporters::korg;
+namespace fs = std::filesystem;
+
+namespace {
+
+int g_passes = 0;
+int g_failures = 0;
+int g_suite_failures = 0;
+
+#define CHECK(name, expr) do { \
+    if (!(expr)) { \
+        std::fprintf(stderr, "  FAIL: %s (line %d)\n", (name), __LINE__); \
+        ++g_failures; \
+        ++g_suite_failures; \
+    } else { \
+        std::printf("  PASS: %s\n", (name)); \
+        ++g_passes; \
+    } \
+} while (0)
+
+fs::path freshTempDir(const char* tag) {
+    const fs::path d = fs::temp_directory_path() / (std::string("ccr_ref_v1_") + tag + "_" + std::to_string(std::rand()));
+    std::error_code ec;
+    fs::remove_all(d, ec);
+    fs::create_directories(d, ec);
+    return d;
+}
+
+std::vector<uint8_t> readBytes(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(f), {}};
+}
+
+bool writeBytes(const fs::path& p, const std::vector<uint8_t>& b) {
+    std::ofstream f(p, std::ios::binary);
+    if (!b.empty()) f.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+    return static_cast<bool>(f);
+}
+
+fs::path syntheticFixture(const char* name) {
+    return fs::path(REPO_DIR) / "fixtures" / "synthetic" / name;
+}
+
+// ── Minimal deterministic SFF1/SFF2 binary builder for self-contained repros ──
+struct RawMidiEv {
+    uint32_t tick = 0;
+    std::vector<uint8_t> bytes;
+};
+
+void appendVlq(std::vector<uint8_t>& out, uint32_t v) {
+    uint8_t buf[5];
+    int n = 0;
+    buf[n++] = static_cast<uint8_t>(v & 0x7Fu);
+    while ((v >>= 7u) != 0) buf[n++] = static_cast<uint8_t>((v & 0x7Fu) | 0x80u);
+    while (n > 0) out.push_back(buf[--n]);
+}
+
+void appendBe32(std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+    out.push_back(static_cast<uint8_t>(v & 0xFF));
+}
+
+void addMeta(std::vector<RawMidiEv>& evs, uint32_t tick, uint8_t type, const std::string& data) {
+    std::vector<uint8_t> b = {0xFF, type};
+    appendVlq(b, static_cast<uint32_t>(data.size()));
+    b.insert(b.end(), data.begin(), data.end());
+    evs.push_back({tick, std::move(b)});
+}
+
+void addTempo(std::vector<RawMidiEv>& evs, uint32_t tick, double bpm) {
+    const uint32_t mpqn = static_cast<uint32_t>(std::llround(60'000'000.0 / bpm));
+    std::vector<uint8_t> b = {0xFF, 0x51, 0x03,
+                              static_cast<uint8_t>((mpqn >> 16) & 0xFF),
+                              static_cast<uint8_t>((mpqn >> 8) & 0xFF),
+                              static_cast<uint8_t>(mpqn & 0xFF)};
+    evs.push_back({tick, std::move(b)});
+}
+
+void addTimeSig(std::vector<RawMidiEv>& evs, uint32_t tick, uint8_t num, uint8_t den) {
+    uint8_t dd = 2;
+    if (den == 2) dd = 1;
+    else if (den == 4) dd = 2;
+    else if (den == 8) dd = 3;
+    else if (den == 16) dd = 4;
+    evs.push_back({tick, {0xFF, 0x58, 0x04, num, dd, 24, 8}});
+}
+
+void addCc(std::vector<RawMidiEv>& evs, uint32_t tick, uint8_t ch, uint8_t cc, uint8_t val) {
+    evs.push_back({tick, {static_cast<uint8_t>(0xB0u | (ch & 0x0Fu)), cc, val}});
+}
+
+void addPc(std::vector<RawMidiEv>& evs, uint32_t tick, uint8_t ch, uint8_t pc) {
+    evs.push_back({tick, {static_cast<uint8_t>(0xC0u | (ch & 0x0Fu)), pc}});
+}
+
+void addVoice(std::vector<RawMidiEv>& evs, uint32_t tick, uint8_t ch, uint8_t msb, uint8_t lsb, uint8_t pc) {
+    addCc(evs, tick, ch, 0, msb);
+    addCc(evs, tick, ch, 32, lsb);
+    addPc(evs, tick, ch, pc);
+}
+
+void addNote(std::vector<RawMidiEv>& evs, uint32_t on, uint32_t off, uint8_t ch, uint8_t pitch, uint8_t vel) {
+    evs.push_back({on, {static_cast<uint8_t>(0x90u | (ch & 0x0Fu)), pitch, vel}});
+    evs.push_back({off, {static_cast<uint8_t>(0x80u | (ch & 0x0Fu)), pitch, 0}});
+}
+
+void addXgSysEx(std::vector<RawMidiEv>& evs, uint32_t tick, const std::vector<uint8_t>& bodyWithoutF0) {
+    std::vector<uint8_t> b;
+    b.push_back(0xF0);
+    appendVlq(b, static_cast<uint32_t>(bodyWithoutF0.size()));
+    b.insert(b.end(), bodyWithoutF0.begin(), bodyWithoutF0.end());
+    evs.push_back({tick, std::move(b)});
+}
+
+void addXgPartParam(std::vector<RawMidiEv>& evs, uint32_t tick, uint8_t part, uint8_t param, uint8_t val) {
+    addXgSysEx(evs, tick, {0x43, 0x10, 0x4C, 0x08, part, param, val, 0xF7});
+}
+
+struct Ctb2Spec {
+    uint8_t src_ch = 0;
+    std::string name;
+    uint8_t dest_ch = 0;
+    uint8_t editable = 1;
+    uint16_t note_mask = 0x0FFF;
+    uint64_t chord_mask = 0x3FFFFFFFFULL;
+    uint8_t src_root = 0;
+    uint8_t src_type = 0x00;
+    uint8_t ntr = 0;
+    uint8_t ntt = 1;
+    bool ntt_bass = false;
+    uint8_t high_key = 11;
+    uint8_t note_low = 0;
+    uint8_t note_high = 127;
+    uint8_t rtr = 0;
+};
+
+std::vector<uint8_t> buildCtb2Chunk(const Ctb2Spec& c) {
+    std::vector<uint8_t> p(34, 0);
+    p[0] = c.src_ch;
+    for (size_t i = 0; i < 8; ++i) p[1 + i] = (i < c.name.size()) ? static_cast<uint8_t>(c.name[i]) : ' ';
+    p[9] = c.dest_ch;
+    p[10] = c.editable;
+    p[11] = static_cast<uint8_t>((c.note_mask >> 8) & 0x0Fu);
+    p[12] = static_cast<uint8_t>(c.note_mask & 0xFFu);
+    p[13] = static_cast<uint8_t>((c.chord_mask >> 32) & 0x03u);
+    p[14] = static_cast<uint8_t>((c.chord_mask >> 24) & 0xFFu);
+    p[15] = static_cast<uint8_t>((c.chord_mask >> 16) & 0xFFu);
+    p[16] = static_cast<uint8_t>((c.chord_mask >> 8) & 0xFFu);
+    p[17] = static_cast<uint8_t>(c.chord_mask & 0xFFu);
+    p[18] = c.src_root;
+    p[19] = c.src_type;
+    // Main zone [20..33]: zone_low=0, zone_high=127, then middle sub-table at [28..33]
+    p[20] = 0; p[21] = 127;
+    p[28] = c.ntr;
+    p[29] = static_cast<uint8_t>((c.ntt & 0x7Fu) | (c.ntt_bass ? 0x80u : 0u));
+    p[30] = c.high_key;
+    p[31] = c.note_low;
+    p[32] = c.note_high;
+    p[33] = c.rtr;
+
+    std::vector<uint8_t> out = {'C', 't', 'b', '2'};
+    appendBe32(out, static_cast<uint32_t>(p.size()));
+    out.insert(out.end(), p.begin(), p.end());
+    return out;
+}
+
+std::vector<uint8_t> buildCseg(const std::string& sdecName, const std::vector<Ctb2Spec>& specs) {
+    std::vector<uint8_t> body;
+    body.insert(body.end(), {'S', 'd', 'e', 'c'});
+    appendBe32(body, static_cast<uint32_t>(sdecName.size()));
+    body.insert(body.end(), sdecName.begin(), sdecName.end());
+    for (const auto& s : specs) {
+        const auto ctb = buildCtb2Chunk(s);
+        body.insert(body.end(), ctb.begin(), ctb.end());
+    }
+    std::vector<uint8_t> out = {'C', 'S', 'E', 'G'};
+    appendBe32(out, static_cast<uint32_t>(body.size()));
+    out.insert(out.end(), body.begin(), body.end());
+    return out;
+}
+
+std::vector<uint8_t> buildSty(uint16_t ppqn, std::vector<RawMidiEv> evs, uint32_t eotTick,
+                              const std::vector<std::vector<uint8_t>>& csegs) {
+    std::stable_sort(evs.begin(), evs.end(), [](const RawMidiEv& a, const RawMidiEv& b) { return a.tick < b.tick; });
+    std::vector<uint8_t> mtrk;
+    uint32_t cur = 0;
+    for (const auto& e : evs) {
+        const uint32_t dt = (e.tick >= cur) ? (e.tick - cur) : 0u;
+        appendVlq(mtrk, dt);
+        mtrk.insert(mtrk.end(), e.bytes.begin(), e.bytes.end());
+        if (e.tick > cur) cur = e.tick;
+    }
+    const uint32_t eotDt = (eotTick >= cur) ? (eotTick - cur) : 0u;
+    appendVlq(mtrk, eotDt);
+    mtrk.insert(mtrk.end(), {0xFF, 0x2F, 0x00});
+
+    std::vector<uint8_t> out = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1,
+                                static_cast<uint8_t>((ppqn >> 8) & 0xFF), static_cast<uint8_t>(ppqn & 0xFF)};
+    out.insert(out.end(), {'M', 'T', 'r', 'k'});
+    appendBe32(out, static_cast<uint32_t>(mtrk.size()));
+    out.insert(out.end(), mtrk.begin(), mtrk.end());
+
+    if (!csegs.empty()) {
+        std::vector<uint8_t> casmBody;
+        for (const auto& cs : csegs) casmBody.insert(casmBody.end(), cs.begin(), cs.end());
+        out.insert(out.end(), {'C', 'A', 'S', 'M'});
+        appendBe32(out, static_cast<uint32_t>(casmBody.size()));
+        out.insert(out.end(), casmBody.begin(), casmBody.end());
+    }
+    return out;
+}
+
+struct StdExportRun {
+    ui::studio::StyleConvertSnapshot snap;
+    std::vector<uint8_t> mid_bytes;
+    exporters::korg::Style korg_style;
+    validator::Result smf_val;
+    bool parsed_ok = false;
+};
+
+StdExportRun runStandardExportOnSty(const fs::path& styPath, const char* tag) {
+    StdExportRun out{};
+    const fs::path work = freshTempDir(tag);
+    const fs::path dest = work / "out";
+    const fs::path diag = work / "diag";
+    fs::create_directories(dest);
+
+    ui::studio::StyleConvertRequest req{};
+    req.source_path = styPath;
+    req.output_dir = dest;
+    req.allow_overwrite = true;
+    req.diagnostic_export = true;
+    req.diagnostic_dir = diag;
+
+    ui::studio::StyleConverterController ctl;
+    std::string err;
+    if (ctl.start(req, {}, &err)) {
+        ctl.waitForCompletion();
+    }
+    out.snap = ctl.snapshot();
+    if (out.snap.ok && fs::exists(out.snap.output_mid_path)) {
+        out.mid_bytes = readBytes(out.snap.output_mid_path);
+        const auto p = parse(out.mid_bytes);
+        out.parsed_ok = p.ok;
+        if (p.ok) out.korg_style = p.style;
+        out.smf_val = validator::validateBytes(out.mid_bytes);
+    }
+    std::error_code ec;
+    fs::remove_all(work, ec);
+    return out;
+}
+
+const Element* findElement(const exporters::korg::Style& s, const std::string& marker) {
+    for (const auto& el : s.elements) {
+        if (el.marker == marker) return &el;
+    }
+    return nullptr;
+}
+
+#ifdef __APPLE__
+// Minimal offline Apple DLSMusicDevice renderer (identical setup to AuGmSynth.cpp) for solo track RMS checks.
+double renderSoloChannelRmsDb(const Element& el, uint16_t ppqn, uint32_t mpqn, uint8_t targetCh) {
+    AudioComponentDescription d{kAudioUnitType_MusicDevice, kAudioUnitSubType_DLSSynth,
+                                kAudioUnitManufacturer_Apple, 0, 0};
+    AudioComponent comp = AudioComponentFindNext(nullptr, &d);
+    if (!comp) return -120.0;
+    AudioUnit unit = nullptr;
+    if (AudioComponentInstanceNew(comp, &unit) != noErr || !unit) return -120.0;
+    const double sr = 44100.0;
+    const UInt32 maxBlock = 512;
+    AudioStreamBasicDescription f{};
+    f.mSampleRate = sr;
+    f.mFormatID = kAudioFormatLinearPCM;
+    f.mFormatFlags = static_cast<UInt32>(kAudioFormatFlagsNativeFloatPacked) |
+                     static_cast<UInt32>(kAudioFormatFlagIsNonInterleaved);
+    f.mBytesPerPacket = f.mBytesPerFrame = sizeof(float);
+    f.mFramesPerPacket = 1;
+    f.mChannelsPerFrame = 2;
+    f.mBitsPerChannel = 32;
+    if (AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &f, sizeof f) != noErr ||
+        AudioUnitSetProperty(unit, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, 0, &maxBlock, sizeof maxBlock) != noErr ||
+        AudioUnitInitialize(unit) != noErr) {
+        AudioComponentInstanceDispose(unit);
+        return -120.0;
+    }
+
+    const double secsPerTick = (static_cast<double>(mpqn ? mpqn : 500000u) / 1e6) / static_cast<double>(ppqn ? ppqn : 384u);
+    const uint64_t totalFrames = std::min<uint64_t>(
+        static_cast<uint64_t>(std::ceil(static_cast<double>(el.length) * secsPerTick * sr)),
+        static_cast<uint64_t>(sr * 8.0));
+
+    std::vector<std::pair<uint64_t, Event>> sched;
+    for (const auto& ev : el.events) {
+        if ((ev.status & 0x0Fu) != targetCh) continue;
+        const uint64_t frame = static_cast<uint64_t>(std::llround(static_cast<double>(ev.tick) * secsPerTick * sr));
+        sched.emplace_back(frame, ev);
+    }
+    std::stable_sort(sched.begin(), sched.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    struct Abl { UInt32 n; AudioBuffer b[2]; };
+    std::vector<float> bufL(maxBlock, 0.0f), bufR(maxBlock, 0.0f);
+    double sumSq = 0.0;
+    uint64_t sampleCount = 0;
+    size_t evIdx = 0;
+    for (uint64_t pos = 0; pos < totalFrames; pos += maxBlock) {
+        const UInt32 n = static_cast<UInt32>(std::min<uint64_t>(maxBlock, totalFrames - pos));
+        while (evIdx < sched.size() && sched[evIdx].first < pos + n) {
+            const auto& ev = sched[evIdx].second;
+            const UInt32 offset = (sched[evIdx].first > pos) ? static_cast<UInt32>(sched[evIdx].first - pos) : 0u;
+            MusicDeviceMIDIEvent(unit, ev.status, ev.d1, ev.d2, offset);
+            ++evIdx;
+        }
+        Abl abl{};
+        abl.n = 2;
+        abl.b[0] = {1, n * static_cast<UInt32>(sizeof(float)), bufL.data()};
+        abl.b[1] = {1, n * static_cast<UInt32>(sizeof(float)), bufR.data()};
+        AudioUnitRenderActionFlags flags = 0;
+        AudioTimeStamp ts{};
+        ts.mFlags = kAudioTimeStampSampleTimeValid;
+        ts.mSampleTime = static_cast<Float64>(pos);
+        if (AudioUnitRender(unit, &flags, &ts, 0, n, reinterpret_cast<AudioBufferList*>(&abl)) == noErr) {
+            for (UInt32 i = 0; i < n; ++i) {
+                sumSq += static_cast<double>(bufL[i]) * bufL[i] + static_cast<double>(bufR[i]) * bufR[i];
+            }
+            sampleCount += 2ULL * n;
+        }
+    }
+    AudioUnitUninitialize(unit);
+    AudioComponentInstanceDispose(unit);
+    if (sampleCount == 0 || sumSq <= 1e-18) return -120.0;
+    const double rms = std::sqrt(sumSq / static_cast<double>(sampleCount));
+    return 20.0 * std::log10(rms);
+}
+#endif
+
+// ── Test 1: Zero KSV-010 Rejects on 1920-PPQN Rescale Flams & Drum Collisions ──
+void test_zero_ksv010_rejects_on_real_ppqn_rescale_and_flams() {
+    std::printf("\n[1/6] test_zero_ksv010_rejects_on_real_ppqn_rescale_and_flams\n");
+    const uint16_t ppqn = 1920;
+    const uint32_t bar = ppqn * 4;
+    std::vector<RawMidiEv> evs;
+    addTimeSig(evs, 0, 4, 4);
+    addTempo(evs, 0, 100.0);
+    addMeta(evs, 0, 0x06, "SFF2");
+    addMeta(evs, 0, 0x06, "SInt");
+    addVoice(evs, 0, 9, 127, 0, 0);
+    addVoice(evs, 0, 10, 0, 0, 33);
+    addVoice(evs, 0, 11, 0, 0, 0);
+
+    // Main A (2 bars): 1-tick flams at 1920 PPQN collapse to equal ticks at 384 PPQN (÷5)!
+    const uint32_t m1 = 0;
+    addMeta(evs, m1, 0x06, "Main A");
+    // Equal-tick / 1-tick flam on ch11 (Acc1) pitch 60 at t=0 and t=1 (both round to t=0 at 384 PPQN!)
+    addNote(evs, m1 + 0, m1 + 960, 11, 60, 88);
+    addNote(evs, m1 + 1, m1 + 1200, 11, 60, 92);
+    // Same-pitch staggered retrigger on ch10 (Bass)
+    addNote(evs, m1 + 0, m1 + 2000, 10, 36, 96);
+    addNote(evs, m1 + 1920, m1 + 3840, 10, 36, 94);
+    // Equal-tick drum flam on ch9 (Drum) pitch 36 at t=0 and t=2
+    addNote(evs, m1 + 0, m1 + 480, 9, 36, 100);
+    addNote(evs, m1 + 2, m1 + 480, 9, 36, 108);
+    addNote(evs, m1 + 1920, m1 + 2400, 9, 38, 104);
+
+    // Fill In AA (1 bar): equal-tick drum flam at beat 2
+    const uint32_t f1 = bar * 2;
+    addMeta(evs, f1, 0x06, "Fill In AA");
+    addNote(evs, f1 + 960, f1 + 1200, 9, 38, 96);
+    addNote(evs, f1 + 961, f1 + 1200, 9, 38, 105);
+
+    std::vector<Ctb2Spec> specs = {
+        {9, "Rhythm2", 9, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 1, 0, false},
+        {10, "Bass", 10, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, true},
+        {11, "Piano", 11, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, false},
+    };
+    const auto styBytes = buildSty(ppqn, evs, f1 + bar, {buildCseg("Main A,Fill In AA", specs)});
+    const fs::path work = freshTempDir("t1_in");
+    const fs::path styPath = work / "SYNTH_FLAM_1920.sty";
+    writeBytes(styPath, styBytes);
+
+    const auto run = runStandardExportOnSty(styPath, "t1_run");
+    const auto* k10 = run.smf_val.find("KSV-010");
+    CHECK("T1a: Standard Export succeeds (not REJECTED) on 1920-PPQN flams",
+          run.snap.ok && run.snap.status != ui::studio::ExportStatus::Rejected && run.parsed_ok);
+    CHECK("T1b: Output PPQN is 384 and KSV-010 == PASS (0 overlapping NoteOns / orphan NoteOffs)",
+          run.parsed_ok && run.korg_style.ppqn == 384 && k10 && k10->status == "PASS");
+
+    // Verify zero non-FX notes dropped (all 9 source notes preserved across v1cv1 + f1cv1)
+    uint32_t emittedNotes = 0;
+    for (const auto& el : run.korg_style.elements) {
+        for (const auto& e : el.events) {
+            if ((e.status & 0xF0u) == 0x90u && e.d2 > 0) ++emittedNotes;
+        }
+    }
+    CHECK("T1c: Zero musical notes dropped by de-overlap (9 source notes -> 9 emitted)",
+          emittedNotes == 9);
+
+    // Also verify GUI Path B (exportPa5xSmf) passes KSV-010 at 384 PPQN
+    importers::sff1::Sff1Reader reader;
+    importers::sff1::Sff1ToUasfMapper mapper;
+    const auto parsed = reader.parseFile(styPath.string());
+    const auto canon = mapper.map(parsed);
+    const auto expB = style_edit::exportPa5xSmf(canon.style);
+    const auto valB = expB.ok ? validator::validateBytes(expB.bytes) : validator::Result{};
+    const auto* k10B = valB.find("KSV-010");
+    CHECK("T1d: GUI Path B exportPa5xSmf() enforces 384 PPQN and KSV-010 == PASS",
+          expB.ok && expB.korg.ppqn == 384 && k10B && k10B->status == "PASS");
+
+    // T1e: Direct MapOptions::referenceTranslatorV1() contract verification
+    const auto rtv1 = MapOptions::referenceTranslatorV1();
+    CHECK("T1e: MapOptions::referenceTranslatorV1() enforces unified clean-room defaults",
+          rtv1.ppqn == 384u &&
+          !rtv1.enable_cv_split &&
+          rtv1.exempt_intro_ending_rewrite &&
+          rtv1.enable_groove_normalization &&
+          rtv1.enable_mix_normalization &&
+          rtv1.enable_xg_sysex_mix_injection &&
+          rtv1.auto_bake_intro_ending_rubato &&
+          rtv1.translate_megavoice_velocities &&
+          rtv1.enable_gm2_family_fallback &&
+          rtv1.suppress_zero_note_sint_ghosts &&
+          rtv1.reference_translator_v1);
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
+// ── Test 2: No Spurious Chord Progressions (Single-CV Default) & No Minor-3rd in CV1 ──
+void test_no_spurious_chord_progression_or_minor_in_cv1() {
+    std::printf("\n[2/6] test_no_spurious_chord_progression_or_minor_in_cv1\n");
+    const uint16_t ppqn = 480;
+    const uint32_t bar = ppqn * 4;
+    const fs::path work = freshTempDir("t2_in");
+
+    // Part A: EXP06 repro — Main A authored in A Minor (root=9, type=0x08), Main B in C Major
+    {
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 88.0);
+        addMeta(evs, 0, 0x06, "SFF2");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 9, 127, 0, 40);
+        addVoice(evs, 0, 10, 0, 0, 32);
+        addVoice(evs, 0, 11, 0, 0, 24);
+
+        addMeta(evs, 0, 0x06, "Main A");
+        addNote(evs, 0, 240, 9, 36, 96);
+        addNote(evs, 0, 960, 10, 45, 100);   // A2
+        addNote(evs, 960, 1920, 10, 52, 95); // E3
+        // A Minor chord: A3 (57), C4 (60), E4 (64)
+        addNote(evs, 0, 960, 11, 57, 84);
+        addNote(evs, 0, 960, 11, 60, 84);
+        addNote(evs, 0, 960, 11, 64, 84);
+
+        addMeta(evs, bar, 0x06, "Main B");
+        addNote(evs, bar, bar + 240, 9, 36, 100);
+        addNote(evs, bar + 480, bar + 720, 9, 38, 100);
+        addNote(evs, bar, bar + 960, 10, 36, 100);
+        // C Major chord with different rhythm/voicing
+        addNote(evs, bar + 480, bar + 960, 11, 60, 88);
+        addNote(evs, bar + 480, bar + 960, 11, 64, 88);
+        addNote(evs, bar + 480, bar + 960, 11, 67, 88);
+
+        std::vector<Ctb2Spec> cMainA = {
+            {9, "BrushKit", 9, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 1, 0, false},
+            {10, "AcBass", 10, 1, 0x0FFF, 0x3FFFFFFFFULL, 9, 0x08, 0, 2, true},
+            {11, "NyGtr", 11, 1, 0x0FFF, 0x3FFFFFFFFULL, 9, 0x08, 0, 2, false},
+        };
+        std::vector<Ctb2Spec> cMainB = {
+            {9, "BrushKit", 9, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 1, 0, false},
+            {10, "AcBass", 10, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, true},
+            {11, "NyGtr", 11, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, false},
+        };
+        const fs::path p06 = work / "SYNTH_EXP06_AM_MAIN.sty";
+        writeBytes(p06, buildSty(ppqn, evs, bar * 2, {buildCseg("Main A", cMainA), buildCseg("Main B", cMainB)}));
+
+        const auto run = runStandardExportOnSty(p06, "t2_exp06");
+        const Element* v1 = findElement(run.korg_style, "v1cv1");
+        std::set<int> pcs;
+        if (v1) {
+            for (const auto& e : v1->events) {
+                if ((e.status & 0xF0u) == 0x90u && e.d2 > 0 && ((e.status & 0x0Fu) == 11 || (e.status & 0x0Fu) == kBassCh)) {
+                    pcs.insert(e.d1 % 12);
+                }
+            }
+        }
+        CHECK("T2a: Am Main A normalized to clean C Major {C(0), E(4), G(7)} in v1cv1 (ZERO D#(3) minor-3rd bleed!)",
+              run.snap.ok && v1 != nullptr && pcs.count(0) && pcs.count(4) && pcs.count(7) && !pcs.count(3));
+    }
+
+    // Part B: EXP11 repro — 6 mutually exclusive chord-mute tracks routed to Acc4 (ch14)
+    {
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 116.0);
+        addMeta(evs, 0, 0x06, "SFF2");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 10, 0, 0, 33);
+        for (uint8_t ch = 0; ch < 6; ++ch) addVoice(evs, 0, ch, 0, 0, 4);
+
+        addMeta(evs, 0, 0x06, "Main A");
+        addNote(evs, 0, 240, 9, 36, 100);
+        addNote(evs, 0, 960, 10, 36, 98);
+        // ch0 = Major (C-E-G), ch1 = Minor (C-Eb-G), ch2 = Dom7 (C-E-G-Bb), ch3 = Dim, ch4 = Sus4, ch5 = Power
+        addNote(evs, 0, 960, 0, 60, 88); addNote(evs, 0, 960, 0, 64, 88); addNote(evs, 0, 960, 0, 67, 88);
+        addNote(evs, 0, 960, 1, 60, 88); addNote(evs, 0, 960, 1, 63, 88); addNote(evs, 0, 960, 1, 67, 88);
+        addNote(evs, 0, 960, 2, 60, 88); addNote(evs, 0, 960, 2, 64, 88); addNote(evs, 0, 960, 2, 70, 88);
+        addNote(evs, 0, 960, 3, 60, 88); addNote(evs, 0, 960, 3, 63, 88); addNote(evs, 0, 960, 3, 66, 88);
+        addNote(evs, 0, 960, 4, 60, 88); addNote(evs, 0, 960, 4, 65, 88); addNote(evs, 0, 960, 4, 67, 88);
+        addNote(evs, 0, 960, 5, 60, 88); addNote(evs, 0, 960, 5, 67, 88);
+
+        std::vector<Ctb2Spec> specs = {
+            {9, "Drums", 9, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 1, 0, false},
+            {10, "Bass", 10, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, true},
+            {0, "MajEP", 14, 1, 0x0FFF, quality::kMaskMajor, 0, 0x00, 0, 2, false},
+            {1, "MinEP", 14, 1, 0x0FFF, quality::kMaskMinor, 0, 0x08, 0, 2, false},
+            {2, "DomEP", 14, 1, 0x0FFF, quality::kMaskDom7,  0, 0x13, 0, 2, false},
+            {3, "DimEP", 14, 1, 0x0FFF, quality::kMaskDim,   0, 0x11, 0, 2, false},
+            {4, "SusEP", 14, 1, 0x0FFF, quality::kMaskSus,   0, 0x20, 0, 2, false},
+            {5, "PowEP", 14, 1, 0x0FFF, quality::kMaskOther, 0, 0x1F, 0, 2, false},
+        };
+        const fs::path p11 = work / "SYNTH_EXP11_CV6.sty";
+        writeBytes(p11, buildSty(ppqn, evs, bar, {buildCseg("Main A", specs)}));
+
+        const auto run = runStandardExportOnSty(p11, "t2_exp11");
+        bool anyCv2Plus = false;
+        for (const auto& el : run.korg_style.elements) {
+            if (el.marker.find("cv2") != std::string::npos || el.marker.find("cv3") != std::string::npos ||
+                el.marker.find("cv4") != std::string::npos || el.marker.find("cv5") != std::string::npos ||
+                el.marker.find("cv6") != std::string::npos) {
+                anyCv2Plus = true;
+            }
+        }
+        const Element* v1 = findElement(run.korg_style, "v1cv1");
+        std::set<int> acc4Pcs;
+        if (v1) {
+            for (const auto& e : v1->events) {
+                if ((e.status & 0xF0u) == 0x90u && e.d2 > 0 && (e.status & 0x0Fu) == 14) {
+                    acc4Pcs.insert(e.d1 % 12);
+                }
+            }
+        }
+        CHECK("T2b: Default single-CV mode emits ZERO cv2..cv6 sequential bloat (1 element only)",
+              run.snap.ok && !anyCv2Plus && run.korg_style.elements.size() == 1);
+        CHECK("T2c: Mutually exclusive chord-mute tracks deterministically pick Major-family {C,E,G} on Acc4 (zero Eb/Bb/F#/F merge)",
+              acc4Pcs == std::set<int>({0, 4, 7}));
+    }
+
+    // Part C: in-repo SYNTH_CHORD_MUTE_SPLIT.sty emits ZERO cv2..cv6 by default
+    {
+        const auto run = runStandardExportOnSty(syntheticFixture("SYNTH_CHORD_MUTE_SPLIT.sty"), "t2_synth_cv");
+        bool anyCv2Plus = false;
+        for (const auto& el : run.korg_style.elements) {
+            if (el.marker.size() >= 5 && el.marker.substr(2, 2) == "cv" && el.marker[4] >= '2') {
+                anyCv2Plus = true;
+            }
+        }
+        CHECK("T2d: In-repo SYNTH_CHORD_MUTE_SPLIT.sty emits cv1-only by default (zero cv2..cv6 bloat)",
+              run.snap.ok && !anyCv2Plus && !run.korg_style.elements.empty());
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
+// ── Test 3: Intro / Ending Authored Pitch & Tempo Ritardando Preservation ──
+void test_intro_ending_pitch_and_ritardando_preservation() {
+    std::printf("\n[3/6] test_intro_ending_pitch_and_ritardando_preservation\n");
+    const uint16_t ppqn = 480;
+    const uint32_t bar34 = ppqn * 3; // 1440 ticks per 3/4 bar
+    const fs::path work = freshTempDir("t3_in");
+
+    std::vector<RawMidiEv> evs;
+    addTimeSig(evs, 0, 3, 4);
+    addTempo(evs, 0, 108.0);
+    addMeta(evs, 0, 0x06, "SFF1");
+    addMeta(evs, 0, 0x06, "SInt");
+    addVoice(evs, 0, 9, 127, 0, 40);
+    addVoice(evs, 0, 10, 0, 0, 32);
+    addVoice(evs, 0, 11, 0, 0, 0);
+
+    // Intro A (2 bars): authored I - vi - IV - V - I progression with low LIL third & high melody
+    // Authored in A minor CASM metadata to ensure Intro is NEVER root-shifted or quality-snapped!
+    const uint32_t iStart = 0;
+    addMeta(evs, iStart, 0x06, "Intro A");
+    const std::vector<uint8_t> introPitches = {40, 44, 60, 69, 65, 67, 71, 84};
+    for (size_t k = 0; k < introPitches.size(); ++k) {
+        const uint32_t t = iStart + static_cast<uint32_t>(k * 300);
+        addNote(evs, t, t + 240, 11, introPitches[k], 86);
+    }
+
+    // Main A (1 bar)
+    const uint32_t mStart = bar34 * 2;
+    addMeta(evs, mStart, 0x06, "Main A");
+    addNote(evs, mStart, mStart + 240, 9, 36, 94);
+    addNote(evs, mStart, mStart + 480, 10, 36, 96);
+    addNote(evs, mStart, mStart + 480, 11, 60, 84);
+    addNote(evs, mStart, mStart + 480, 11, 64, 84);
+    addNote(evs, mStart, mStart + 480, 11, 67, 84);
+
+    // Ending A (3 bars): 3-step ritardando 108 -> 92 -> 76 BPM (exact EXP04 curve!)
+    const uint32_t eStart = mStart + bar34;
+    addMeta(evs, eStart, 0x06, "Ending A");
+    addTempo(evs, eStart, 108.0);
+    addTempo(evs, eStart + bar34, 92.0);
+    addTempo(evs, eStart + bar34 * 2, 76.0);
+    // Steady quarter-note pulse on ch11 across all 3 bars (3 beats per bar = 9 notes)
+    const std::vector<uint8_t> endPitches = {72, 71, 69, 67, 65, 64, 62, 67, 60};
+    for (int b = 0; b < 3; ++b) {
+        for (int beat = 0; beat < 3; ++beat) {
+            const uint32_t t = eStart + static_cast<uint32_t>(b) * bar34 + static_cast<uint32_t>(beat) * ppqn;
+            addNote(evs, t, t + 360, 11, endPitches[static_cast<size_t>(b * 3 + beat)], 85);
+        }
+    }
+
+    std::vector<Ctb2Spec> specsIntro = {
+        {11, "Piano", 11, 1, 0x0FFF, 0x3FFFFFFFFULL, 9, 0x08, 0, 2, false}, // A Min CASM must be EXEMPT on Intro!
+    };
+    std::vector<Ctb2Spec> specsMainEnd = {
+        {9, "Brush", 9, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 1, 0, false},
+        {10, "Bass", 10, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, true},
+        {11, "Piano", 11, 1, 0x0FFF, 0x3FFFFFFFFULL, 9, 0x08, 0, 2, false},
+    };
+    const fs::path p04 = work / "SYNTH_EXP04_RITARD.sty";
+    writeBytes(p04, buildSty(ppqn, evs, eStart + bar34 * 3,
+                             {buildCseg("Intro A", specsIntro), buildCseg("Main A,Ending A", specsMainEnd)}));
+
+    // Path A: Standard Export
+    const auto runA = runStandardExportOnSty(p04, "t3_pathA");
+    // Path B: GUI Style Editor exportPa5xSmf()
+    importers::sff1::Sff1Reader reader;
+    importers::sff1::Sff1ToUasfMapper mapper;
+    const auto parsed = reader.parseFile(p04.string());
+    const auto canon = mapper.map(parsed);
+    const auto runB = style_edit::exportPa5xSmf(canon.style);
+
+    auto collectPitches = [](const Element* el, uint8_t ch) {
+        std::multiset<uint8_t> out;
+        if (!el) return out;
+        for (const auto& e : el->events) {
+            if ((e.status & 0xF0u) == 0x90u && e.d2 > 0 && (e.status & 0x0Fu) == ch) out.insert(e.d1);
+        }
+        return out;
+    };
+    const std::multiset<uint8_t> wantIntro(introPitches.begin(), introPitches.end());
+    const std::multiset<uint8_t> wantEnd(endPitches.begin(), endPitches.end());
+
+    CHECK("T3a: Standard Export preserves 100% of authored Intro & Ending pitches untouched",
+          runA.snap.ok &&
+          collectPitches(findElement(runA.korg_style, "i1cv1"), 11) == wantIntro &&
+          collectPitches(findElement(runA.korg_style, "e1cv1"), 11) == wantEnd);
+
+    CHECK("T3b: GUI Path B exportPa5xSmf() preserves 100% of authored Intro & Ending pitches untouched",
+          runB.ok &&
+          collectPitches(findElement(runB.korg, "i1cv1"), 11) == wantIntro &&
+          collectPitches(findElement(runB.korg, "e1cv1"), 11) == wantEnd);
+
+    // Verify Ending A ritardando preserved via microsecond-warped bake_rubato: last-bar IOI >= 1.30x first-bar IOI
+    auto checkRitardIoi = [](const Element* el, uint8_t ch, double& outRatio) {
+        outRatio = 0.0;
+        if (!el) return false;
+        std::vector<uint32_t> onsets;
+        for (const auto& e : el->events) {
+            if ((e.status & 0xF0u) == 0x90u && e.d2 > 0 && (e.status & 0x0Fu) == ch) onsets.push_back(e.tick);
+        }
+        if (onsets.size() < 9) return false;
+        const double firstBarIoi = static_cast<double>(onsets[2] - onsets[0]) / 2.0;
+        const double lastBarIoi = static_cast<double>(onsets[8] - onsets[6]) / 2.0;
+        if (firstBarIoi <= 0.0) return false;
+        outRatio = lastBarIoi / firstBarIoi;
+        return outRatio >= 1.30;
+    };
+    double ratioA = 0.0, ratioB = 0.0;
+    CHECK("T3c: Standard Export preserves Ending A 108->92->76 BPM ritardando (last-bar IOI >= 1.30x first-bar IOI)",
+          checkRitardIoi(findElement(runA.korg_style, "e1cv1"), 11, ratioA));
+    CHECK("T3d: GUI Path B exportPa5xSmf() preserves Ending A ritardando (last-bar IOI >= 1.30x first-bar IOI)",
+          checkRitardIoi(findElement(runB.korg, "e1cv1"), 11, ratioB));
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
+// ── Test 4: Track Volume Balance (XG SysEx, KSV-016, Ghost CCs, CC11 Median, MegaVoice Velocity) ──
+void test_track_volume_balance_xg_sysex_and_megavoice_velocity() {
+    std::printf("\n[4/6] test_track_volume_balance_xg_sysex_and_megavoice_velocity\n");
+    const uint16_t ppqn = 480;
+    const uint32_t bar = ppqn * 4;
+    const fs::path work = freshTempDir("t4_in");
+
+    // Part A: EXP10 repro — XG SysEx part volumes (ch11=94, ch13=82), NRPN/CC94 leakage, SInt ghost on Intro, peer CC11=110
+    {
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 114.0);
+        addMeta(evs, 0, 0x06, "SFF2");
+        addMeta(evs, 0, 0x06, "SInt");
+        addXgSysEx(evs, 0, {0x43, 0x10, 0x4C, 0x00, 0x00, 0x7E, 0x00, 0xF7}); // XG System On
+        addXgPartParam(evs, 0, 11, 0x0B, 94); // Acc1 XG vol = 94
+        addXgPartParam(evs, 0, 13, 0x0B, 82); // Acc3 Pad XG vol = 82
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 10, 0, 0, 33);
+        addVoice(evs, 0, 11, 0, 0, 0);
+        addVoice(evs, 0, 13, 0, 0, 89);
+        addCc(evs, 0, 9, 7, 104); addCc(evs, 0, 9, 11, 110);
+        addCc(evs, 0, 10, 7, 100); addCc(evs, 0, 10, 11, 110);
+        // Intentionally NO CC7 on ch11/ch13 (must come from XG SysEx 94 & 82!), NO CC11 on ch13 (must inherit peer median 110!)
+        // Proprietary Yamaha NRPN + XG Variation Send CC94 (must be stripped for KSV-016 PASS!)
+        addCc(evs, 0, 11, 99, 1); addCc(evs, 0, 11, 98, 32); addCc(evs, 0, 11, 6, 64);
+        addCc(evs, 0, 13, 94, 40);
+
+        // Intro A: ONLY ch9 Drum has notes! ch10/11/13 are 0-note SInt ghosts -> must NOT get dummy tick-0 CC7/CC11 in i1cv1
+        addMeta(evs, 0, 0x06, "Intro A");
+        addNote(evs, 0, 240, 9, 36, 100);
+
+        // Main A: all 4 channels active
+        addMeta(evs, bar, 0x06, "Main A");
+        addNote(evs, bar, bar + 240, 9, 36, 100);
+        addNote(evs, bar, bar + 960, 10, 36, 98);
+        addNote(evs, bar, bar + 960, 11, 60, 86);
+        addNote(evs, bar, bar + 1440, 13, 60, 80);
+        addNote(evs, bar, bar + 1440, 13, 64, 80);
+        addNote(evs, bar, bar + 1440, 13, 67, 80);
+
+        std::vector<Ctb2Spec> specs = {
+            {9, "Drums", 9, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 1, 0, false},
+            {10, "Bass", 10, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, true},
+            {11, "Piano", 11, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, false},
+            {13, "WarmPad", 13, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, false},
+        };
+        const fs::path p10 = work / "SYNTH_EXP10_XG_MIX.sty";
+        writeBytes(p10, buildSty(ppqn, evs, bar * 2, {buildCseg("Intro A,Main A", specs)}));
+
+        const auto run = runStandardExportOnSty(p10, "t4_exp10");
+        const auto* k16 = run.smf_val.find("KSV-016");
+        CHECK("T4a: KSV-016 == PASS (0 leaked Yamaha NRPN CC99/CC98 or XG CC94)",
+              run.snap.ok && k16 && k16->status == "PASS");
+
+        const Element* v1 = findElement(run.korg_style, "v1cv1");
+        int ch11Cc7 = -1, ch13Cc7 = -1, ch13Cc11 = -1;
+        if (v1) {
+            for (const auto& e : v1->events) {
+                if (e.tick == 0 && (e.status & 0xF0u) == 0xB0u) {
+                    const uint8_t ch = e.status & 0x0Fu;
+                    if (ch == 11 && e.d1 == 7) ch11Cc7 = e.d2;
+                    if (ch == 13 && e.d1 == 7) ch13Cc7 = e.d2;
+                    if (ch == 13 && e.d1 == 11) ch13Cc11 = e.d2;
+                }
+            }
+        }
+        CHECK("T4b: XG SysEx part volumes injected (ch12 CC7==94, ch14 Pad CC7==82, not hardcoded 100)",
+              ch11Cc7 == 94 && ch13Cc7 == 82);
+        CHECK("T4c: Missing CC11 inherits section median active CC11 (110) rather than slamming 127",
+              ch13Cc11 == 110);
+
+        const Element* i1 = findElement(run.korg_style, "i1cv1");
+        int ghostIntroCcs = 0;
+        if (i1) {
+            for (const auto& e : i1->events) {
+                if (e.tick == 0 && (e.status & 0xF0u) == 0xB0u && (e.d1 == 7 || e.d1 == 11)) {
+                    const uint8_t ch = e.status & 0x0Fu;
+                    if (ch != kDrumCh) ++ghostIntroCcs;
+                }
+            }
+        }
+        CHECK("T4d: 0-note SInt ghost channels do NOT inject dummy tick-0 CC7/CC11 into i1cv1",
+              i1 != nullptr && ghostIntroCcs == 0);
+
+#ifdef __APPLE__
+        if (v1) {
+            // Compare rendered Pad solo RMS against an identical reference element explicitly at CC7=82
+            Element refEl = *v1;
+            const double gotDb = renderSoloChannelRmsDb(*v1, run.korg_style.ppqn, run.korg_style.mpqn, 13);
+            for (auto& e : refEl.events) {
+                if (e.tick == 0 && e.status == (0xB0u | 13u) && e.d1 == 7) e.d2 = 82;
+                if (e.tick == 0 && e.status == (0xB0u | 13u) && e.d1 == 11) e.d2 = 110;
+            }
+            const double refDb = renderSoloChannelRmsDb(refEl, run.korg_style.ppqn, run.korg_style.mpqn, 13);
+            CHECK("T4e (macOS DLSMusicDevice): ch14 Pad solo RMS within +-2.5 dB of XG vol=82 reference",
+                  std::isfinite(gotDb) && std::isfinite(refDb) && std::abs(gotDb - refDb) <= 2.5);
+        }
+#endif
+    }
+
+    // Part B: EXP14 repro — MegaVoice Bass (63/60/23) & MegaVoice Guitar (63/120/21) velocity layers
+    {
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 102.0);
+        addMeta(evs, 0, 0x06, "SFF2");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 10, 63, 60, 23);  // MegaVoice Finger Bass
+        addVoice(evs, 0, 12, 63, 120, 21); // MegaVoice Steel Guitar
+        addCc(evs, 0, 9, 7, 104); addCc(evs, 0, 10, 7, 102); addCc(evs, 0, 12, 7, 98);
+
+        addMeta(evs, 0, 0x06, "Main A");
+        addNote(evs, 0, 240, 9, 36, 100);
+        // MegaVoice Bass: open-soft (vel 14, 18), open-med (32), dead/mute (78), slide (112)
+        addNote(evs, 0, 480, 10, 36, 14);
+        addNote(evs, 480, 960, 10, 43, 18);
+        addNote(evs, 960, 1440, 10, 36, 32);
+        addNote(evs, 1440, 1680, 10, 40, 78);
+        addNote(evs, 1680, 1920, 10, 43, 112);
+        // MegaVoice Guitar: open-soft (vel 12, 19), open-med (35), open-hard (55), mute (72), slide (118) + FX key (96)
+        addNote(evs, 0, 480, 12, 52, 12);
+        addNote(evs, 0, 480, 12, 55, 19);
+        addNote(evs, 480, 960, 12, 60, 35);
+        addNote(evs, 960, 1440, 12, 64, 55);
+        addNote(evs, 1440, 1680, 12, 55, 72);
+        addNote(evs, 1680, 1920, 12, 60, 118);
+        addNote(evs, 1700, 1800, 12, 96, 100); // FX noise trigger -> stripped!
+
+        std::vector<Ctb2Spec> specs = {
+            {9, "Drums", 9, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 1, 0, false},
+            {10, "MegaBass", 10, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, true},
+            {12, "MegaGtr", 12, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, false},
+        };
+        const fs::path p14 = work / "SYNTH_EXP14_MEGAVOICE.sty";
+        writeBytes(p14, buildSty(ppqn, evs, bar, {buildCseg("Main A", specs)}));
+
+        const auto run = runStandardExportOnSty(p14, "t4_exp14");
+        const Element* v1 = findElement(run.korg_style, "v1cv1");
+        uint8_t bassMinVel = 127, gtrMinVel = 127;
+        int bassLe20 = 0, gtrLe20 = 0, gtrFx96 = 0, bassNotes = 0, gtrNotes = 0;
+        if (v1) {
+            for (const auto& e : v1->events) {
+                if ((e.status & 0xF0u) != 0x90u || e.d2 == 0) continue;
+                const uint8_t ch = e.status & 0x0Fu;
+                if (ch == kBassCh) {
+                    ++bassNotes;
+                    bassMinVel = std::min(bassMinVel, e.d2);
+                    if (e.d2 <= 20) ++bassLe20;
+                } else if (ch == 12) {
+                    ++gtrNotes;
+                    gtrMinVel = std::min(gtrMinVel, e.d2);
+                    if (e.d2 <= 20) ++gtrLe20;
+                    if (e.d1 >= 96) ++gtrFx96;
+                }
+            }
+        }
+        CHECK("T4f: MegaVoice Bass (ch9) & Guitar (ch13) translate open-soft layers (min_vel >= 38, vel<=20 count == 0, FX>=96 stripped)",
+              run.snap.ok && bassNotes == 5 && gtrNotes == 6 &&
+              bassMinVel >= 38 && gtrMinVel >= 38 && bassLe20 == 0 && gtrLe20 == 0 && gtrFx96 == 0);
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
+// ── Test 5: Sound Mapping Zero Silent/Piano Fallbacks (Both Standard Export & exportPa5xSmf) ──
+void test_sound_mapping_zero_silent_piano_fallbacks() {
+    std::printf("\n[5/6] test_sound_mapping_zero_silent_piano_fallbacks\n");
+    const uint16_t ppqn = 480;
+    const uint32_t bar = ppqn * 4;
+    const fs::path work = freshTempDir("t5_in");
+
+    // EXP15 repro: 2 known voices + 5 unknown vendor-private / SFX / unbanked tracks
+    std::vector<RawMidiEv> evs;
+    addTimeSig(evs, 0, 4, 4);
+    addTempo(evs, 0, 110.0);
+    addMeta(evs, 0, 0x06, "SFF2");
+    addMeta(evs, 0, 0x06, "SInt");
+    addVoice(evs, 0, 8, 126, 0, 0);   // Perc
+    addVoice(evs, 0, 9, 127, 0, 0);   // Drum
+    addVoice(evs, 0, 10, 0, 0, 33);   // Finger Bass
+    addVoice(evs, 0, 11, 65, 12, 45); // Unknown vendor-private bank
+    addVoice(evs, 0, 12, 71, 33, 99); // Unknown vendor-private bank
+    addVoice(evs, 0, 13, 66, 7, 122); // Unknown vendor-private Pad
+    addVoice(evs, 0, 14, 0, 0, 125);  // GM SFX range
+    // ch15: unbanked (no Bank/PC at all!)
+
+    addMeta(evs, 0, 0x06, "Main A");
+    addNote(evs, 0, 240, 8, 60, 90);
+    addNote(evs, 0, 240, 9, 36, 105);
+    addNote(evs, 0, 960, 10, 36, 98);
+    addNote(evs, 0, 960, 11, 60, 84); addNote(evs, 0, 960, 11, 64, 84); addNote(evs, 0, 960, 11, 67, 84);
+    addNote(evs, 0, 960, 12, 60, 80); addNote(evs, 0, 960, 12, 67, 80);
+    addNote(evs, 0, 1440, 13, 48, 70); addNote(evs, 0, 1440, 13, 52, 70); addNote(evs, 0, 1440, 13, 55, 70);
+    addNote(evs, 480, 960, 14, 60, 82);
+    addNote(evs, 960, 1440, 15, 64, 78);
+
+    std::vector<Ctb2Spec> specs = {
+        {8, "Perc", 8, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 1, 0, false},
+        {9, "Drums", 9, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 1, 0, false},
+        {10, "Bass", 10, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, true},
+        {11, "Track 1", 11, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, false},
+        {12, "CustomSy", 12, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, false},
+        {13, "Part 3", 13, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, false},
+        {14, "Ring1", 14, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, false},
+        {15, "User 5", 15, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 1, false},
+    };
+    const fs::path p15 = work / "SYNTH_EXP15_UNKNOWN.sty";
+    writeBytes(p15, buildSty(ppqn, evs, bar, {buildCseg("Main A", specs)}));
+
+    auto verifyAllActiveHaveValidBankPc = [](const exporters::korg::Style& s, int& missingCount, int& wrongFamilyCount) {
+        missingCount = 0;
+        wrongFamilyCount = 0;
+        for (const auto& el : s.elements) {
+            std::set<uint8_t> activeChs;
+            std::map<uint8_t, int> msb, lsb, pc;
+            for (const auto& e : el.events) {
+                const uint8_t hi = e.status & 0xF0u;
+                const uint8_t ch = e.status & 0x0Fu;
+                if (hi == 0x90u && e.d2 > 0) activeChs.insert(ch);
+                if (e.tick == 0) {
+                    if (hi == 0xB0u && e.d1 == 0) msb[ch] = e.d2;
+                    else if (hi == 0xB0u && e.d1 == 32) lsb[ch] = e.d2;
+                    else if (hi == 0xC0u) pc[ch] = e.d1;
+                }
+            }
+            for (uint8_t ch : activeChs) {
+                if (!msb.count(ch) || !lsb.count(ch) || !pc.count(ch)) {
+                    ++missingCount;
+                } else {
+                    const bool isDrum = (ch == kDrumCh || ch == kPercCh);
+                    const int wantMsb = isDrum ? 120 : 121;
+                    if (msb[ch] != wantMsb) ++wrongFamilyCount;
+                }
+            }
+        }
+    };
+
+    const auto run15A = runStandardExportOnSty(p15, "t5_exp15_A");
+    int miss15A = 99, wrong15A = 99;
+    verifyAllActiveHaveValidBankPc(run15A.korg_style, miss15A, wrong15A);
+    CHECK("T5a: EXP15 Standard Export emits valid tick-0 (CC0,CC32,PC) on 100% of active channels with right MSB family",
+          run15A.snap.ok && miss15A == 0 && wrong15A == 0);
+
+    // GUI Path B exportPa5xSmf() on BOTH EXP15 and SYNTH_FULL_SFF2.sty
+    importers::sff1::Sff1Reader reader;
+    importers::sff1::Sff1ToUasfMapper mapper;
+    const auto canon15 = mapper.map(reader.parseFile(p15.string()));
+    const auto exp15B = style_edit::exportPa5xSmf(canon15.style);
+    int miss15B = 99, wrong15B = 99;
+    if (exp15B.ok) verifyAllActiveHaveValidBankPc(exp15B.korg, miss15B, wrong15B);
+    CHECK("T5b: EXP15 GUI Path B exportPa5xSmf() emits valid tick-0 (CC0,CC32,PC) on 100% of active channels",
+          exp15B.ok && miss15B == 0 && wrong15B == 0);
+
+    const auto canonFull = mapper.map(reader.parseFile(syntheticFixture("SYNTH_FULL_SFF2.sty").string()));
+    const auto expFullB = style_edit::exportPa5xSmf(canonFull.style);
+    int missFullB = 99, wrongFullB = 99;
+    if (expFullB.ok) verifyAllActiveHaveValidBankPc(expFullB.korg, missFullB, wrongFullB);
+    CHECK("T5c: SYNTH_FULL_SFF2.sty via exportPa5xSmf() emits valid tick-0 (CC0,CC32,PC) on 100% of active channels",
+          expFullB.ok && missFullB == 0 && wrongFullB == 0);
+
+    // T5d: Tightened independent_acceptance_gate catches missing tick-0 Bank/PC and minor-3rd-in-CV1 collapse
+    {
+        uasf::StyleDefinition srcMinor = canon15.style;
+        for (auto& sec : srcMinor.sections) {
+            if (sec.type == uasf::SectionType::Main1) {
+                for (auto& tr : sec.tracks) {
+                    if (!tr.is_drum) {
+                        tr.articulation.has_casm_meta = true;
+                        tr.articulation.source_chord_type = 0x08; // Minor
+                    }
+                }
+            }
+        }
+        exporters::korg::Style broken = exp15B.korg;
+        for (auto& el : broken.elements) {
+            if (el.marker == "v1cv1") {
+                el.events.erase(
+                    std::remove_if(el.events.begin(), el.events.end(), [](const Event& e) {
+                        const uint8_t hi = e.status & 0xF0;
+                        return hi == 0xC0 || (hi == 0xB0 && (e.d1 == 0 || e.d1 == 32));
+                    }),
+                    el.events.end());
+                // Inject minor-3rd D# (63) without major-3rd E (64) on chord-driven channels
+                for (auto& e : el.events) {
+                    if (isChordDriven(e.status & 0x0F) &&
+                        ((e.status & 0xF0) == 0x90 || (e.status & 0xF0) == 0x80) && (e.d1 % 12) == 4) {
+                        e.d1 = static_cast<uint8_t>(e.d1 - 1);
+                    }
+                }
+                el.events.push_back({0, static_cast<uint8_t>(0x90 | 11), 63, 90});
+                el.events.push_back({384, static_cast<uint8_t>(0x80 | 11), 63, 0});
+            }
+        }
+        Report dummyRep{};
+        quality::GateInputs gi{};
+        gi.source = &srcMinor;
+        gi.final_style = &broken;
+        gi.report = &dummyRep;
+        const auto gateRes = quality::evaluateIndependentAcceptance(gi);
+        bool caughtMissingVoice = false;
+        bool caughtMinorInCv1 = false;
+        for (const auto& d : gateRes.dimensions) {
+            if (d.id == "unresolved_critical_voices" && d.verdict == "FAIL") caughtMissingVoice = true;
+            if (d.id == "chord_variation_fidelity" && d.verdict == "FAIL") caughtMinorInCv1 = true;
+        }
+        CHECK("T5d: Tightened independent_acceptance_gate catches missing tick-0 Bank/PC & minor-3rd-in-CV1 collapse",
+              caughtMissingVoice && caughtMinorInCv1);
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
+// ── Test 6: LiveHost importKorgSmf() -> StylePlayer Preserves Voices, Break, Intro/Ending & Chords ──
+void test_livehost_import_korg_smf_preserves_voices_break_and_chords() {
+    std::printf("\n[6/6] test_livehost_import_korg_smf_preserves_voices_break_and_chords\n");
+    const uint16_t ppqn = 480;
+    const uint32_t bar = ppqn * 4;
+    const fs::path work = freshTempDir("t6_in");
+
+    // Direct ntt.cpp contract check: Major source chord MUST NOT snap B (71) -> G (67) over C Major!
+    CHECK("T6a: ntt.cpp honors Major source chord (B4=71 stays B4 over C Major Melody NTT, not snapped to G4=67)",
+          music::transpose(71, arranger::chords::CMaj, music::NtrRule::RootTransposition,
+                           music::NttMode::Melody, 60, {}) == 71 &&
+          music::transpose(71, arranger::chords::CMaj, music::NtrRule::RootTransposition,
+                           music::NttMode::Melody, 60, {}, arranger::ChordType::Major) == 71);
+
+    // Build synthetic style with Intro A (authored progression), Main A (C Maj + B passing tone), Break, Ending A
+    std::vector<RawMidiEv> evs;
+    addTimeSig(evs, 0, 4, 4);
+    addTempo(evs, 0, 120.0);
+    addMeta(evs, 0, 0x06, "SFF2");
+    addMeta(evs, 0, 0x06, "SInt");
+    addVoice(evs, 0, 8, 126, 0, 40);  // Latin Perc (ch8 -> Korg kPercCh=10)
+    addVoice(evs, 0, 9, 127, 0, 0);   // Drum
+    addVoice(evs, 0, 10, 0, 0, 33);   // Finger Bass
+    addVoice(evs, 0, 11, 0, 0, 25);   // Steel Guitar
+    addVoice(evs, 0, 13, 0, 0, 89);   // Warm Pad
+
+    // Intro A (1 bar): authored G-B-D -> C-E-G progression (D=62, F#=66, A=69, B=71!)
+    addMeta(evs, 0, 0x06, "Intro A");
+    addNote(evs, 0, 480, 11, 62, 85);
+    addNote(evs, 0, 480, 11, 66, 85);
+    addNote(evs, 0, 480, 11, 69, 85);
+    addNote(evs, 480, 960, 11, 71, 85);
+
+    // Main A (1 bar): pure C Major + leading tone B4 (71), plus Percussion on ch8
+    const uint32_t m1 = bar;
+    addMeta(evs, m1, 0x06, "Main A");
+    addNote(evs, m1, m1 + 240, 8, 62, 90);  // Conga on ch8 (Korg ch11 Perc!)
+    addNote(evs, m1, m1 + 240, 9, 36, 100);
+    addNote(evs, m1, m1 + 480, 10, 36, 95);
+    addNote(evs, m1, m1 + 480, 11, 60, 88);
+    addNote(evs, m1, m1 + 480, 11, 64, 88);
+    addNote(evs, m1, m1 + 480, 11, 67, 88);
+    addNote(evs, m1 + 480, m1 + 960, 11, 71, 84); // B4 passing tone
+    addNote(evs, m1, m1 + 960, 13, 60, 72);
+    addNote(evs, m1, m1 + 960, 13, 64, 72);
+    addNote(evs, m1, m1 + 960, 13, 67, 72);
+
+    // Fill In BA (Break, 1 bar)
+    const uint32_t br = bar * 2;
+    addMeta(evs, br, 0x06, "Fill In BA");
+    addNote(evs, br, br + 240, 9, 38, 105);
+    addNote(evs, br, br + 480, 11, 60, 90);
+
+    // Ending A (1 bar): authored chromatic descent E-Eb-D-C (64, 63, 62, 60)
+    const uint32_t e1 = bar * 3;
+    addMeta(evs, e1, 0x06, "Ending A");
+    addNote(evs, e1 + 0, e1 + 240, 11, 64, 86);
+    addNote(evs, e1 + 240, e1 + 480, 11, 63, 86);
+    addNote(evs, e1 + 480, e1 + 720, 11, 62, 86);
+    addNote(evs, e1 + 720, e1 + 960, 11, 60, 86);
+
+    std::vector<Ctb2Spec> specs = {
+        {8, "Perc", 8, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 1, 0, false},
+        {9, "Drums", 9, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 1, 0, false},
+        {10, "Bass", 10, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, true},
+        {11, "StGtr", 11, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 1, false},
+        {13, "WarmPad", 13, 1, 0x0FFF, 0x3FFFFFFFFULL, 0, 0x00, 0, 2, false},
+    };
+    const fs::path pLive = work / "SYNTH_LIVEHOST_ROUNDTRIP.sty";
+    writeBytes(pLive, buildSty(ppqn, evs, bar * 4, {buildCseg("Intro A,Main A,Fill In BA,Ending A", specs)}));
+
+    const auto run = runStandardExportOnSty(pLive, "t6_run");
+    CHECK("T6b: Standard Export produces valid .mid with Break 'br'",
+          run.snap.ok && findElement(run.korg_style, "br") != nullptr);
+
+    const auto imp = style_edit::importKorgSmf(run.mid_bytes, "LiveTest", style_edit::SoundLoss::KeepFirst);
+    bool hasBreakSec = false;
+    int introIdx = -1, mainIdx = -1, endIdx = -1;
+    for (size_t i = 0; i < imp.style.sections.size(); ++i) {
+        const auto t = imp.style.sections[i].type;
+        if (t == uasf::SectionType::Break) hasBreakSec = true;
+        if (t == uasf::SectionType::Intro1) introIdx = static_cast<int>(i);
+        if (t == uasf::SectionType::Main1) mainIdx = static_cast<int>(i);
+        if (t == uasf::SectionType::Ending1) endIdx = static_cast<int>(i);
+    }
+    CHECK("T6c: importKorgSmf() loads Break section cleanly (does not drop 'br')",
+          imp.ok && hasBreakSec && introIdx >= 0 && mainIdx >= 0 && endIdx >= 0);
+
+    // Run StylePlayer over Intro1, Main1, Ending1 and capture scheduled MIDI events for that section only!
+    auto runSectionInPlayer = [&](int secIdx, arranger::Chord chord) {
+        realtime::RealtimeClock clock;
+        midi::MidiScheduler sched;
+        midi::PanicHandler panic;
+        std::vector<uasf::MidiEvent> captured;
+        sched.setOutputCallback([&](const uasf::MidiEvent& ev) { captured.push_back(ev); });
+        arranger::StylePlayer player(clock, sched, panic);
+        if (secIdx < 0 || !player.loadStyle(imp.style)) return captured;
+        player.start(secIdx);
+        player.setChord(chord);
+        const int64_t barTicks = std::max<int64_t>(clock.ticksPerBar(), 1);
+        player.tick();
+        sched.advanceTo(clock.getPosition());
+        while (player.isPlaying()) {
+            clock.advance(256);
+            if (clock.getPosition() >= barTicks) break; // stop strictly before handoff to next section
+            player.tick();
+            sched.advanceTo(clock.getPosition());
+        }
+        player.stop();
+        return captured;
+    };
+
+    const auto mainEvs = runSectionInPlayer(mainIdx, arranger::chords::CMaj);
+    int pcSent = 0, cc0Sent = 0, cc32Sent = 0;
+    int percMsb = -1;
+    std::set<int> mainAcc1Pitches;
+    for (const auto& e : mainEvs) {
+        if (e.type == uasf::MidiEventType::ProgramChange) ++pcSent;
+        else if (e.type == uasf::MidiEventType::ControlChange && e.data1 == 0) {
+            ++cc0Sent;
+            if (e.channel == 8) percMsb = e.data2; // Korg kPercCh=10 -> sourceCh=8
+        } else if (e.type == uasf::MidiEventType::ControlChange && e.data1 == 32) {
+            ++cc32Sent;
+        } else if (e.type == uasf::MidiEventType::NoteOn && e.data2 > 0 && e.channel == 11) {
+            mainAcc1Pitches.insert(e.data1);
+        }
+    }
+    CHECK("T6d: StylePlayer dispatches PC, CC0, CC32 on active channels including MSB=120 on Percussion (NEVER Piano!)",
+          pcSent >= 4 && cc0Sent >= 4 && cc32Sent >= 4 && percMsb == 120);
+    CHECK("T6e: Main1 on CMaj keeps C-E-G-B untouched (0 unintended pitch mutations, 0 spurious A/A#)",
+          mainAcc1Pitches == std::set<int>({60, 64, 67, 71}));
+
+    // Verify Bypass (NTR=1, NTT=0) under a NON-C chord (GMaj) so transposition would visibly mutate pitches if Bypass failed!
+    const auto introEvs = runSectionInPlayer(introIdx, arranger::chords::GMaj);
+    std::set<int> introPitches;
+    for (const auto& e : introEvs) {
+        if (e.type == uasf::MidiEventType::NoteOn && e.data2 > 0 && e.channel == 11) introPitches.insert(e.data1);
+    }
+    const auto endEvs = runSectionInPlayer(endIdx, arranger::chords::GMaj);
+    std::set<int> endPitches;
+    for (const auto& e : endEvs) {
+        if (e.type == uasf::MidiEventType::NoteOn && e.data2 > 0 && e.channel == 11) endPitches.insert(e.data1);
+    }
+    CHECK("T6f: Intro1 & Ending1 authored progressions survive StylePlayer untouched even on GMaj (Bypass NTR=1, NTT=0)",
+          introPitches == std::set<int>({62, 66, 69, 71}) &&
+          endPitches == std::set<int>({60, 62, 63, 64}));
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
+} // namespace
+
+int main() {
+    std::printf("Test: CCR-02 + CCR-03 + CCR-04 REFERENCE_TRANSLATOR_V1 Acceptance Suite\n");
+    int suiteResults[6] = {};
+
+    auto runSuite = [&](int idx, void (*fn)()) {
+        g_suite_failures = 0;
+        fn();
+        suiteResults[idx] = g_suite_failures;
+    };
+
+    runSuite(0, test_zero_ksv010_rejects_on_real_ppqn_rescale_and_flams);
+    runSuite(1, test_no_spurious_chord_progression_or_minor_in_cv1);
+    runSuite(2, test_intro_ending_pitch_and_ritardando_preservation);
+    runSuite(3, test_track_volume_balance_xg_sysex_and_megavoice_velocity);
+    runSuite(4, test_sound_mapping_zero_silent_piano_fallbacks);
+    runSuite(5, test_livehost_import_korg_smf_preserves_voices_break_and_chords);
+
+    int suitesFailed = 0;
+    for (int i = 0; i < 6; ++i) {
+        if (suiteResults[i] > 0) ++suitesFailed;
+    }
+    std::printf("\nSummary: %d/%d assertions passed (%d failed), %d/6 suites failing\n",
+                g_passes, g_passes + g_failures, g_failures, suitesFailed);
+    return g_failures ? 1 : 0;
+}

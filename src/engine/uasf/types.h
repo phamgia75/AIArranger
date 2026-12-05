@@ -167,6 +167,9 @@ struct SectionDefinition {
     // for named Yamaha sections, by Studio renames/new elements, and on names read from 'SNAM'.
     // Manually built styles with keep_name=false and legacy v1.0/v1.1 files without 'SNAM' remain unchanged.
     bool keep_name = false;
+    // Per-section FF 51 Set Tempo changes as (section-relative source tick, microseconds/quarter).
+    // Empty for single-tempo sections (zero impact on UASF serialization).
+    std::vector<std::pair<uint32_t, uint32_t>> tempos;
 };
 
 // ── Style Definition ─────────────────────────────────────────────────
