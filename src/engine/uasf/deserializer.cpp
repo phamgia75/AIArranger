@@ -147,7 +147,7 @@ DeserializeResult UasfDeserializer::deserialize(const std::vector<uint8_t>& data
     // ── Extension blocks (v1.1): only when flagged; v1.0 files never set the
     // flag, and trailing bytes without it are ignored as before. ─────────────
     if (header.flags & format::kFlagExtensions) {
-        bool haveTempo = false, haveTrns = false, haveKexp = false, haveSnam = false, haveCasm = false, haveXgsx = false;
+        bool haveTempo = false, haveTrns = false, haveKexp = false, haveSnam = false, haveCasm = false, haveXgsx = false, haveStmp = false;
         while (pos_ < size_) {
             if (!ensure(sizeof(format::ExtensionHeader))) {
                 result.error = "Truncated extension header";
@@ -422,6 +422,41 @@ DeserializeResult UasfDeserializer::deserialize(const std::vector<uint8_t>& data
                 if (pos_ != end) return badXg("trailing bytes");
                 style.xg_sysex = std::move(xg);
                 haveXgsx = true;
+                continue;
+            }
+            if (ext.tag == format::kExtSectionTempos) {
+                const size_t end = pos_ + ext.length;
+                auto badStmp = [&](const char* why) {
+                    result.error = std::string("Malformed STMP block: ") + why;
+                    return result;
+                };
+                if (haveStmp) return badStmp("duplicate");
+                if (ext.length < 1) return badStmp("truncated");
+                const uint8_t ver = readU8();
+                if (ver != 1) return badStmp("version");
+                int lastSi = -1;
+                while (pos_ < end) {
+                    if (end - pos_ < 3) return badStmp("section header truncated");
+                    const uint8_t si = readU8();
+                    const uint16_t count = readU16();
+                    if (static_cast<int>(si) <= lastSi || si >= style.sections.size() ||
+                        count == 0 || count > format::kMaxSectionTempos) {
+                        return badStmp("section header out of range");
+                    }
+                    if (end - pos_ < static_cast<size_t>(count) * 8u) return badStmp("entries truncated");
+                    lastSi = static_cast<int>(si);
+                    auto& dst = style.sections[si].tempos;
+                    dst.clear();
+                    dst.reserve(count);
+                    for (uint16_t i = 0; i < count; ++i) {
+                        const uint32_t tk = readU32();
+                        const uint32_t mpqn = readU32();
+                        if (mpqn == 0 || mpqn > 0x00FFFFFFu) return badStmp("mpqn out of range");
+                        dst.emplace_back(tk, mpqn);
+                    }
+                }
+                if (pos_ != end) return badStmp("trailing bytes");
+                haveStmp = true;
                 continue;
             }
             if (ext.tag != format::kExtTempo) {   // unknown: keep verbatim for the writer

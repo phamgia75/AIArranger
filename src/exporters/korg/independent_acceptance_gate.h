@@ -290,7 +290,7 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
                  ", fail=" + std::to_string(in.smf->summary.fail_count) +
                  ", warn=" + std::to_string(in.smf->summary.warn_count) + ")");
     }
-    // 11 melodic intro/ending preservation (CCR-02/04: real pitch & tempo preservation check, not hardcoded bool!)
+    // 11 melodic intro/ending preservation (CCR-02/04/05: per-track pitch multisets & per-section rubato bake!)
     {
         uint32_t melodic = 0, pitchMismatches = 0, tempoDrops = 0;
         for (const auto& sec : in.source->sections) {
@@ -299,7 +299,18 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
             if (!ie) continue;
             const char* m = korgMarkerFor(sec.type);
             if (!m) continue;
-            std::set<uint8_t> srcPitches;
+            // Per-section multi-tempo preservation check (independent of melodic track presence):
+            // verify THIS specific section marker `m` was baked whenever `sec.tempos` has >= 2 distinct tempos.
+            std::set<uint32_t> distinctMpqns;
+            for (const auto& [tk, mpqn] : sec.tempos) {
+                (void)tk;
+                if (mpqn > 0) distinctMpqns.insert(mpqn);
+            }
+            if (distinctMpqns.size() >= 2u && !rep.rubato_baked_markers.count(m)) {
+                ++tempoDrops;
+            }
+            // Per-track note pitch multiset (occurrence count per (kch, pitch)), catching repeated-note rewrites!
+            std::map<uint8_t, std::map<uint8_t, uint32_t>> srcCountsByKch;
             auto collectTrackPitches = [&](bool cv1MajorOnly) {
                 for (const auto& tr : sec.tracks) {
                     if (tr.is_drum) continue;
@@ -316,36 +327,32 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
                         if (ev.type != uasf::MidiEventType::NoteOn || ev.data2 == 0) continue;
                         if (ev.data1 <= kChordEventNoteMax) continue;
                         if (isMv && ev.data1 >= 72) continue; // MegaVoice FX keys legitimately stripped
-                        srcPitches.insert(ev.data1);
+                        ++srcCountsByKch[kch][ev.data1];
                     }
                 }
             };
             collectTrackPitches(true);
-            if (srcPitches.empty()) collectTrackPitches(false);
-            if (srcPitches.empty()) continue;
+            if (srcCountsByKch.empty()) collectTrackPitches(false);
+            if (srcCountsByKch.empty()) continue;
             ++melodic;
-            std::set<uint8_t> outPitches;
+            std::map<uint8_t, std::map<uint8_t, uint32_t>> outCountsByKch;
             for (const auto& el : in.final_style->elements) {
                 if (el.marker != m) continue;
                 for (const auto& ev : el.events) {
-                    if ((ev.status & 0xF0u) == 0x90u && ev.d2 > 0 && isChordDriven(ev.status & 0x0Fu)) {
-                        outPitches.insert(ev.d1);
+                    const uint8_t ch = ev.status & 0x0Fu;
+                    if ((ev.status & 0xF0u) == 0x90u && ev.d2 > 0 && isChordDriven(ch)) {
+                        ++outCountsByKch[ch][ev.d1];
                     }
                 }
             }
-            // Check whether every non-FX source pitch survived (detects root-shift / quality-snap / register-clamp rewrites)
-            for (uint8_t p : srcPitches) {
-                if (!outPitches.count(p)) { ++pitchMismatches; break; }
-            }
-            // Check multi-tempo Intro/Ending preservation (section.tempos has >= 2 distinct tempos)
-            if (sec.tempos.size() >= 2 && rep.rubato_elements_baked == 0) {
-                ++tempoDrops;
+            if (srcCountsByKch != outCountsByKch) {
+                ++pitchMismatches;
             }
         }
         const std::string m = "melodic Intro/Ending sections=" + std::to_string(melodic) +
                               ", pitch_rewrites=" + std::to_string(pitchMismatches) +
                               ", flattened_tempo_curves=" + std::to_string(tempoDrops);
-        if (pitchMismatches > 0 && in.effective_mode != "reference" && in.effective_mode != "raw") setv(D[10], "FAIL", m);
+        if ((pitchMismatches > 0 || tempoDrops > 0) && in.effective_mode != "reference" && in.effective_mode != "raw") setv(D[10], "FAIL", m);
         else if (pitchMismatches > 0 || tempoDrops > 0) setv(D[10], "WARN", m);
         else setv(D[10], "PASS", m);
     }

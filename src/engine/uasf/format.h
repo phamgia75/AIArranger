@@ -112,6 +112,12 @@ constexpr uint32_t kExtCasm = 0x4D534143;
 // + per-drum records + u8 advisory_count (<=32) + length-prefixed advisory strings (1..64 B).
 // Written only when !style.xg_sysex.empty(); absent in legacy and SysEx-free files.
 constexpr uint32_t kExtXgSysEx = 0x58534758;
+// 'STMP': per-section tempo changes (SectionDefinition::tempos, e.g. Intro/Ending ritardando),
+// payload = u8 version (1) + N x {u8 section_index (ascending, unique), u16 LE count (1..4096),
+// count x {u32 LE tick, u32 LE mpqn (1..0x00FFFFFF)}}.
+// Written only when at least one section has !section.tempos.empty(); absent in single-tempo files.
+constexpr uint32_t kExtSectionTempos = 0x504D5453;
+constexpr uint32_t kMaxSectionTempos = 4096;
 
 // ── Validation constants ───────────────────────────────────────────
 

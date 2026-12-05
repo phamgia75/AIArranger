@@ -1728,7 +1728,9 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             uint32_t activeLen = len;
             for (auto& [kch, kchNotes] : bucketNotesByKch) {
                 if (grooveEnabled) {
-                    const auto gstats = quality::normalizeTrackGroove(kchNotes, len, barTicks, secTemposDst, gopt);
+                    quality::GrooveNormalizeOptions chGopt = gopt;
+                    chGopt.is_drum_track = (kch == kDrumCh || kch == kPercCh);
+                    const auto gstats = quality::normalizeTrackGroove(kchNotes, len, barTicks, secTemposDst, chGopt);
                     rep.same_pitch_overlaps_fixed += gstats.same_pitch_overlaps_fixed;
                     rep.zero_length_notes_fixed += gstats.zero_length_notes_fixed;
                     rep.anticipations_preserved += gstats.anticipations_preserved;
@@ -1742,8 +1744,16 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             }
             if (elementRubatoBaked) {
                 ++rep.rubato_elements_baked;
+                rep.rubato_baked_markers.insert(el.marker);
                 el.length = activeLen;
+                // CCR-05 P1-2: Apply the exact same piecewise tempo warp to all timed non-note
+                // events (CC64 sustain, CC11 expression, pitch bend, CCs) while preserving tick-0
+                // init events at tick 0 and clamping strictly < activeLen.
+                const auto warpMap = quality::buildRubatoWarpMap(len, barTicks, secTemposDst, gopt.base_mpqn);
                 for (auto& ev : el.events) {
+                    if (warpMap.active) {
+                        ev.tick = warpMap.warpNonNoteTick(ev.tick);
+                    }
                     if (ev.tick >= activeLen) ev.tick = activeLen - 1u;
                 }
             }

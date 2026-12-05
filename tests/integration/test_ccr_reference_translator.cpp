@@ -11,6 +11,8 @@
 #include "engine/midi/scheduler.h"
 #include "engine/music/ntt.h"
 #include "engine/realtime/clock.h"
+#include "engine/uasf/deserializer.h"
+#include "engine/uasf/serializer.h"
 #include "exporters/korg/genos_to_korg.h"
 #include "exporters/korg/independent_acceptance_gate.h"
 #include "exporters/korg/korg_style_smf.h"
@@ -1191,11 +1193,312 @@ void test_livehost_import_korg_smf_preserves_voices_break_and_chords() {
     fs::remove_all(work, ec);
 }
 
+// ── Test 7: CCR-05 Round-1 Audit Regressions (P1-1 UASF tempos, P1-2 rubato CC warp, P2-1 drum len-1, P2-2 gate) ──
+void test_ccr05_round1_audit_regressions() {
+    std::printf("\n[7/7] test_ccr05_round1_audit_regressions\n");
+    const fs::path work = freshTempDir("t7_in");
+
+    // Helper: measure Ending A last-bar IOI / first-bar IOI ratio on a given channel
+    auto measureIoiRatio = [](const Element* el, uint8_t kch) -> double {
+        if (!el) return 0.0;
+        std::vector<uint32_t> onsets;
+        for (const auto& e : el->events) {
+            if ((e.status & 0xF0u) == 0x90u && e.d2 > 0 && (e.status & 0x0Fu) == kch) {
+                onsets.push_back(e.tick);
+            }
+        }
+        std::sort(onsets.begin(), onsets.end());
+        onsets.erase(std::unique(onsets.begin(), onsets.end()), onsets.end());
+        if (onsets.size() < 8) return 0.0;
+        std::vector<double> iois;
+        for (size_t i = 1; i < onsets.size(); ++i) iois.push_back(static_cast<double>(onsets[i] - onsets[i - 1]));
+        const double firstAvg = (iois[0] + iois[1] + iois[2]) / 3.0;
+        const size_t m = iois.size();
+        const double lastAvg = (iois[m - 1] + iois[m - 2] + iois[m - 3]) / 3.0;
+        return firstAvg > 1.0 ? (lastAvg / firstAvg) : 0.0;
+    };
+
+    // ── T7a (P1-1): UASF serialize -> deserialize preserves section.tempos & Path B ritardando ──
+    {
+        const uint16_t ppqn = 480;
+        const uint32_t bar = 4 * ppqn;
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 108.0);
+        addMeta(evs, 0, 0x06, "SFF1");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 11, 0, 0, 0);
+
+        addMeta(evs, 0, 0x06, "Main A");
+        addNote(evs, 0, 240, 9, 36, 100);
+        addNote(evs, 0, 480, 11, 60, 88);
+
+        // Ending A (3 bars): 108 -> 92 -> 76 BPM with quarter-note melody
+        const uint32_t eStart = bar;
+        addMeta(evs, eStart, 0x06, "Ending A");
+        addTempo(evs, eStart, 108.0);
+        addTempo(evs, eStart + bar, 92.0);
+        addTempo(evs, eStart + bar * 2, 76.0);
+        for (int b = 0; b < 3; ++b) {
+            for (int beat = 0; beat < 4; ++beat) {
+                const uint32_t tk = eStart + static_cast<uint32_t>(b) * bar + static_cast<uint32_t>(beat) * ppqn;
+                addNote(evs, tk, tk + 240, 11, static_cast<uint8_t>(60 + beat), 85);
+            }
+        }
+        const fs::path pSty = work / "SYNTH_P1_1_UASF_TEMPO.sty";
+        writeBytes(pSty, buildSty(ppqn, evs, bar * 4, {}));
+
+        importers::sff1::Sff1Reader reader;
+        importers::sff1::Sff1ToUasfMapper mapper;
+        const auto canon = mapper.map(reader.parseFile(pSty.string()));
+        std::vector<std::pair<uint32_t, uint32_t>> origEndTempos;
+        for (const auto& s : canon.style.sections) {
+            if (s.type == uasf::SectionType::Ending1) origEndTempos = s.tempos;
+        }
+
+        uasf::UasfSerializer ser;
+        uasf::UasfDeserializer de;
+        const auto bin = ser.serialize(canon.style);
+        const auto back = de.deserialize(bin.data);
+        std::vector<std::pair<uint32_t, uint32_t>> backEndTempos;
+        if (back.success) {
+            for (const auto& s : back.style.sections) {
+                if (s.type == uasf::SectionType::Ending1) backEndTempos = s.tempos;
+            }
+        }
+        const auto expBack = style_edit::exportPa5xSmf(back.style);
+        const double ioiRatio = expBack.ok ? measureIoiRatio(findElement(expBack.korg, "e1cv1"), 11) : 0.0;
+        CHECK("T7a (P1-1): UASF serialize->deserialize preserves section.tempos & Path B ritardando (IOI >= 1.30x)",
+              bin.success && back.success &&
+              origEndTempos.size() == 3 &&
+              backEndTempos == origEndTempos &&
+              expBack.ok && ioiRatio >= 1.30);
+    }
+
+    // ── T7b (P1-2): bake_rubato warps timed CC64 sustain & CC11 expression identically to notes ──
+    {
+        const uint16_t ppqn = 480;
+        const uint32_t bar = 4 * ppqn;
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 108.0);
+        addMeta(evs, 0, 0x06, "SFF1");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 11, 0, 0, 0);
+
+        addMeta(evs, 0, 0x06, "Main A");
+        addNote(evs, 0, 240, 9, 36, 100);
+        addNote(evs, 0, 480, 11, 60, 88);
+
+        // Ending A (3 bars): 108 -> 92 -> 76 BPM with tick-0 init CC7/CC11 plus timed CC64 & CC11 aligned to late notes
+        const uint32_t eStart = bar;
+        addMeta(evs, eStart, 0x06, "Ending A");
+        addTempo(evs, eStart, 108.0);
+        addTempo(evs, eStart + bar, 92.0);
+        addTempo(evs, eStart + bar * 2, 76.0);
+        addCc(evs, eStart, 11, 7, 100);
+        addCc(evs, eStart, 11, 11, 115);
+
+        // Bar 1 beat 1: note + CC64=127 at tick 0 (relative)
+        addNote(evs, eStart, eStart + 480, 11, 60, 88);
+        // Bar 2 beat 1 (rel tick 1920 @480 -> 1536 @384): note + CC64=127 at exact same tick
+        addCc(evs, eStart + bar, 11, 64, 127);
+        addNote(evs, eStart + bar, eStart + bar + 480, 11, 64, 88);
+        addCc(evs, eStart + bar + 480, 11, 64, 0);
+        addCc(evs, eStart + bar + 480, 11, 11, 90);
+        // Bar 3 beat 1 (rel tick 3840 @480 -> 3072 @384): note + CC64=127 at exact same tick, CC11=60 at beat 2
+        addCc(evs, eStart + bar * 2, 11, 64, 127);
+        addNote(evs, eStart + bar * 2, eStart + bar * 2 + 480, 11, 67, 88);
+        addCc(evs, eStart + bar * 2 + 480, 11, 64, 0);
+        addCc(evs, eStart + bar * 2 + 480, 11, 11, 60);
+        // Extra late note at bar 3 beat 2 to confirm CC11=60 aligns to its exact warped onset tick
+        addNote(evs, eStart + bar * 2 + 480, eStart + bar * 2 + 960, 11, 72, 84);
+
+        const fs::path pSty = work / "SYNTH_P1_2_RUBATO_CC.sty";
+        writeBytes(pSty, buildSty(ppqn, evs, bar * 4, {}));
+
+        const auto run = runStandardExportOnSty(pSty, "t7_rubato_cc");
+        const Element* e1 = findElement(run.korg_style, "e1cv1");
+        uint32_t note67Tick = UINT32_MAX, note72Tick = UINT32_MAX;
+        uint32_t lastCc64OnTick = UINT32_MAX, cc11Val60Tick = UINT32_MAX;
+        bool tick0InitPreserved = false;
+        if (e1) {
+            for (const auto& e : e1->events) {
+                const uint8_t hi = e.status & 0xF0u, ch = e.status & 0x0Fu;
+                if (ch != 11) continue;
+                if (hi == 0x90u && e.d2 > 0) {
+                    if (e.d1 == 67) note67Tick = e.tick;
+                    else if (e.d1 == 72) note72Tick = e.tick;
+                } else if (hi == 0xB0u) {
+                    if (e.tick == 0 && e.d1 == 11 && e.d2 == 115) tick0InitPreserved = true;
+                    if (e.d1 == 64 && e.d2 == 127) lastCc64OnTick = e.tick;
+                    if (e.d1 == 11 && e.d2 == 60) cc11Val60Tick = e.tick;
+                }
+            }
+        }
+        const auto valErrs = validate(run.korg_style);
+        // Bar 3 beat 1 unwarped is 3072 @384; warped under 108->92->76 BPM it shifts strictly past 3300!
+        CHECK("T7b (P1-2): bake_rubato warps timed CC64 & CC11 identically to late notes (and tick-0 init stays 0)",
+              run.snap.ok && valErrs.empty() && tick0InitPreserved &&
+              note67Tick > 3200u && note67Tick != UINT32_MAX &&
+              lastCc64OnTick == note67Tick &&
+              note72Tick > note67Tick &&
+              cc11Val60Tick == note72Tick);
+    }
+
+    // ── T7c (P2-1): Looping Main drum hit at len-1 stays at end of bar (NEVER wraps to tick 0) ──
+    {
+        const uint16_t ppqn = 384;
+        const uint32_t bar = 4 * ppqn; // 1536 ticks
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 120.0);
+        addMeta(evs, 0, 0x06, "SFF1");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 11, 0, 0, 0);
+
+        addMeta(evs, 0, 0x06, "Main A");
+        addNote(evs, 0, 120, 9, 36, 100);       // Kick at tick 0
+        addNote(evs, 768, 888, 9, 38, 100);     // Snare at beat 3
+        addNote(evs, bar - 1, bar, 9, 46, 95);  // Open hi-hat at exact len - 1 (tick 1535)!
+        addNote(evs, 0, 384, 11, 60, 85);
+
+        const fs::path pSty = work / "SYNTH_P2_1_DRUM_END.sty";
+        writeBytes(pSty, buildSty(ppqn, evs, bar, {}));
+
+        const auto run = runStandardExportOnSty(pSty, "t7_drum_end");
+        const Element* v1 = findElement(run.korg_style, "v1cv1");
+        int found46 = 0;
+        uint32_t pitch46On = UINT32_MAX;
+        if (v1) {
+            for (const auto& e : v1->events) {
+                if ((e.status & 0xF0u) == 0x90u && e.d2 > 0 && (e.status & 0x0Fu) == kDrumCh && e.d1 == 46) {
+                    ++found46;
+                    pitch46On = e.tick;
+                }
+            }
+        }
+        const auto* k10 = run.smf_val.find("KSV-010");
+        CHECK("T7c (P2-1): Looping Main drum hit at len-1 stays at bar end (never wrapped to tick 0) & KSV-010 PASS",
+              run.snap.ok && validate(run.korg_style).empty() &&
+              k10 != nullptr && k10->status == "PASS" &&
+              found46 == 1 && pitch46On >= bar - 4u && pitch46On < bar - 1u);
+    }
+
+    // ── T7d (P2-2): Tightened independent_acceptance_gate catches repeated-note rewrites & per-section unbaked rubato ──
+    {
+        const uint16_t ppqn = 480;
+        const uint32_t bar = 4 * ppqn;
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 120.0);
+        addMeta(evs, 0, 0x06, "SFF1");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 11, 0, 0, 0);
+
+        // Intro A (2 bars, multi-tempo 120 -> 96 BPM) with repeated pitch C4 (60, 60, 64)
+        addMeta(evs, 0, 0x06, "Intro A");
+        addTempo(evs, 0, 120.0);
+        addTempo(evs, bar, 96.0);
+        addNote(evs, 0, 240, 11, 60, 88);
+        addNote(evs, 480, 720, 11, 60, 88);
+        addNote(evs, bar, bar + 480, 11, 64, 88);
+
+        // Main A (1 bar)
+        const uint32_t mStart = bar * 2;
+        addMeta(evs, mStart, 0x06, "Main A");
+        addTempo(evs, mStart, 120.0);
+        addNote(evs, mStart, mStart + 240, 9, 36, 100);
+        addNote(evs, mStart, mStart + 480, 11, 60, 88);
+
+        // Ending A (2 bars, multi-tempo 120 -> 84 BPM)
+        const uint32_t eStart = bar * 3;
+        addMeta(evs, eStart, 0x06, "Ending A");
+        addTempo(evs, eStart, 120.0);
+        addTempo(evs, eStart + bar, 84.0);
+        addNote(evs, eStart, eStart + 480, 11, 67, 86);
+        addNote(evs, eStart + bar, eStart + bar + 480, 11, 60, 86);
+
+        const fs::path pSty = work / "SYNTH_P2_2_GATE.sty";
+        writeBytes(pSty, buildSty(ppqn, evs, bar * 5, {}));
+
+        importers::sff1::Sff1Reader reader;
+        importers::sff1::Sff1ToUasfMapper mapper;
+        const auto parsed = reader.parseFile(pSty.string());
+        const auto canon = mapper.map(parsed);
+        MapOptions opt = MapOptions::referenceTranslatorV1();
+        opt.section_tempos = sectionTemposFromSff1(parsed);
+        const auto mapped = mapToKorg(canon.style, opt);
+        const auto w = write(mapped.style);
+        const auto smfVal = validator::validateBytes(w.bytes);
+
+        auto evalDim11 = [&](const exporters::korg::Style& st, const Report& rep) -> std::string {
+            quality::GateInputs gi{};
+            gi.source = &canon.style;
+            gi.final_style = &st;
+            gi.report = &rep;
+            gi.smf = &smfVal;
+            gi.effective_mode = "faithful";
+            const auto gr = quality::evaluateIndependentAcceptance(gi);
+            for (const auto& d : gr.dimensions) {
+                if (d.id == "melodic_intro_ending_preservation") return d.verdict;
+            }
+            return "MISSING";
+        };
+
+        // Baseline clean export must PASS Dim #11
+        const std::string cleanVerdict = evalDim11(mapped.style, mapped.report);
+
+        // (a) Rewrite ONE repeated C4 (60) -> E4 (64) in i1cv1: unique pitch set stays {60, 64}, multiset breaks!
+        exporters::korg::Style mutatedPitch = mapped.style;
+        for (auto& el : mutatedPitch.elements) {
+            if (el.marker == "i1cv1") {
+                bool mutatedOneOn = false, mutatedOneOff = false;
+                for (auto& e : el.events) {
+                    const uint8_t hi = e.status & 0xF0u, ch = e.status & 0x0Fu;
+                    if (ch != 11) continue;
+                    if (!mutatedOneOn && hi == 0x90u && e.d2 > 0 && e.d1 == 60) {
+                        e.d1 = 64;
+                        mutatedOneOn = true;
+                    } else if (!mutatedOneOff && (hi == 0x80u || (hi == 0x90u && e.d2 == 0)) && e.d1 == 60) {
+                        e.d1 = 64;
+                        mutatedOneOff = true;
+                    }
+                }
+            }
+        }
+        const std::string pitchFailVerdict = evalDim11(mutatedPitch, mapped.report);
+
+        // (b) Second multi-tempo section (Ending A) unbaked while Intro A is baked (global count == 1!)
+        MapOptions onlyIntroOpt = opt;
+        onlyIntroOpt.section_tempos.erase(uasf::SectionType::Ending1);
+        uasf::StyleDefinition srcUnbakedEnd = canon.style;
+        for (auto& s : srcUnbakedEnd.sections) {
+            if (s.type == uasf::SectionType::Ending1) s.tempos.clear(); // prevent Ending A from baking
+        }
+        const auto partialBaked = mapToKorg(srcUnbakedEnd, onlyIntroOpt);
+        // Evaluate partialBaked against the TRUE source `canon.style` (where BOTH Intro A and Ending A are multi-tempo!)
+        const std::string partialTempoVerdict = evalDim11(partialBaked.style, partialBaked.report);
+
+        CHECK("T7d (P2-2a): Gate catches repeated-note pitch rewrite inside Intro/Ending (multiset check)",
+              cleanVerdict == "PASS" && pitchFailVerdict == "FAIL");
+        CHECK("T7e (P2-2b): Gate catches unbaked second multi-tempo section even when first section is baked",
+              partialBaked.report.rubato_elements_baked == 1u && partialTempoVerdict == "FAIL");
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
 } // namespace
 
 int main() {
-    std::printf("Test: CCR-02 + CCR-03 + CCR-04 REFERENCE_TRANSLATOR_V1 Acceptance Suite\n");
-    int suiteResults[6] = {};
+    std::printf("Test: CCR-02 + CCR-03 + CCR-04 + CCR-05 REFERENCE_TRANSLATOR_V1 Acceptance Suite\n");
+    int suiteResults[7] = {};
 
     auto runSuite = [&](int idx, void (*fn)()) {
         g_suite_failures = 0;
@@ -1209,12 +1512,13 @@ int main() {
     runSuite(3, test_track_volume_balance_xg_sysex_and_megavoice_velocity);
     runSuite(4, test_sound_mapping_zero_silent_piano_fallbacks);
     runSuite(5, test_livehost_import_korg_smf_preserves_voices_break_and_chords);
+    runSuite(6, test_ccr05_round1_audit_regressions);
 
     int suitesFailed = 0;
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 7; ++i) {
         if (suiteResults[i] > 0) ++suitesFailed;
     }
-    std::printf("\nSummary: %d/%d assertions passed (%d failed), %d/6 suites failing\n",
+    std::printf("\nSummary: %d/%d assertions passed (%d failed), %d/7 suites failing\n",
                 g_passes, g_passes + g_failures, g_failures, suitesFailed);
     return g_failures ? 1 : 0;
 }

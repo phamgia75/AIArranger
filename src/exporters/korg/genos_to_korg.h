@@ -295,6 +295,7 @@ struct Report {
     uint32_t xg_sysex_recognized = 0;              // Recognized XG/GM/GS SysEx messages
     uint32_t xg_sysex_malformed = 0;               // Malformed SysEx count reported by importer
     uint32_t rubato_elements_baked = 0;            // P1-W3: elements warped via opt-in enable_bake_rubato
+    std::set<std::string> rubato_baked_markers;    // CCR-05 P2-2: exact markers whose multi-tempo curve was baked
     std::vector<ElementCvEntry> element_cv_entries; // P1-W1: per-element CV1..CV6 Key/Chord & Chord Table setup
     std::vector<std::pair<std::string, quality::Pa5xTrackEditAdvice>> element_track_edit_advice; // P1-W1: per-element NTT diffs
     std::string style_edit_sheet_md;               // Populated when MapOptions::capture_style_edit_sheet == true
