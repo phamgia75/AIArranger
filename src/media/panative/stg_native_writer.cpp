@@ -116,6 +116,14 @@ StgBuildResult patchStgTemplate(const std::string& input,const CanonicalStyle& s
         Node* scene=child(*session,sceneName); if(!scene)return fail(StgBuildError::MissingTarget,sceneName);
         Node* desc=child(*scene,"SceneDescription.xml"); if(!desc)return fail(StgBuildError::InvalidTemplate,"missing scene description");
         stgxml::Element sceneXml; if(!stgxml::Parser(desc->payload).parse(sceneXml))return fail(StgBuildError::InvalidTemplate,"invalid scene description");
+        const stgxml::Element* params=nullptr;
+        for(const auto& c:sceneXml.children) if(c.name=="PARAMS") { if(params)return fail(StgBuildError::InvalidTemplate,"duplicate scene params"); params=&c; }
+        const stgxml::Element* ts=nullptr;
+        if(params) for(const auto& c:params->children) if(c.name=="TimeSignature") { if(ts)return fail(StgBuildError::InvalidTemplate,"duplicate scene time signature"); ts=&c; }
+        unsigned num=0,denPow=0;
+        if(!ts || !stgxml::number(*ts,"numerator",num) || !stgxml::number(*ts,"denominator",denPow) || denPow>7 ||
+           num!=unsigned(el.meter.numerator) || (1u<<denPow)!=unsigned(el.meter.denominator))
+            return fail(StgBuildError::InvalidTemplate,"scene time signature mismatch");
         for(const auto& t:el.cvs[0].tracks) {
             std::string name;
             for(const auto& resource:sceneXml.children) if(resource.name=="RESOURCE") {
