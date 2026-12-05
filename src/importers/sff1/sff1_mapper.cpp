@@ -2,6 +2,7 @@
 #include "engine/uasf/note_closure.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <map>
 #include <set>
 
@@ -147,12 +148,55 @@ SffToUasfResult Sff1ToUasfMapper::map(const ParseResult& parseResult) noexcept {
         }
         for (const auto& t : parseResult.tempos) {
             if (t.mpqn != first->mpqn) {
-                result.warnings.push_back("Later tempo changes ignored (no tempo map); "
+                result.warnings.push_back("Additional tempo change(s) preserved in per-section tempo maps; "
                                           "style tempo is the initial tempo");
                 break;
             }
         }
     }
+    const uint32_t baseMpqn = (style.tempo_bpm > 0)
+        ? ((60'000'000u + style.tempo_bpm / 2) / style.tempo_bpm)
+        : 500000u;
+    std::vector<SmfTempo> sortedTempos = parseResult.tempos;
+    std::stable_sort(sortedTempos.begin(), sortedTempos.end(),
+                     [](const SmfTempo& a, const SmfTempo& b) { return a.tick < b.tick; });
+    auto tempoDiffers = [](uint32_t a, uint32_t b) {
+        if (a == 0u || b == 0u || a == b) return false;
+        const double bpmA = 60'000'000.0 / static_cast<double>(a);
+        const double bpmB = 60'000'000.0 / static_cast<double>(b);
+        return std::abs(bpmA - bpmB) > 0.01;
+    };
+    auto isValidTempo = [](uint32_t mpqn) {
+        if (mpqn == 0u) return false;
+        const uint64_t bpm = (60'000'000ull + mpqn / 2) / mpqn;
+        return bpm >= uasf::kMinTempoBpm && bpm <= uasf::kMaxTempoBpm;
+    };
+    auto extractSectionTempos = [&](uint32_t startTick, uint32_t endTick) {
+        std::vector<std::pair<uint32_t, uint32_t>> secList;
+        if (sortedTempos.empty() || endTick <= startTick) return secList;
+        // SMF standard default is 120 BPM (500000 us/quarter) until a Set Tempo
+        // event occurs at or before startTick; never pull a future tempo backward.
+        uint32_t activeAtStart = 500000u;
+        for (const auto& tm : sortedTempos) {
+            if (tm.tick <= startTick && isValidTempo(tm.mpqn)) activeAtStart = tm.mpqn;
+        }
+        if (activeAtStart > 0) secList.emplace_back(0u, activeAtStart);
+        for (const auto& tm : sortedTempos) {
+            if (tm.tick > startTick && tm.tick < endTick && isValidTempo(tm.mpqn)) {
+                secList.emplace_back(tm.tick - startTick, tm.mpqn);
+            }
+        }
+        // Retain when >= 2 distinct tempos exist in this section OR when the
+        // section's active start tempo differs from the style base tempo
+        // (e.g., tempo switched right before an Intro/Ending marker or fractional BPM like 120.4).
+        bool hasDistinct = false;
+        for (size_t k = 1; k < secList.size(); ++k) {
+            if (secList[k].second != secList[0].second) { hasDistinct = true; break; }
+        }
+        const bool differsFromBase = !secList.empty() && tempoDiffers(secList[0].second, baseMpqn);
+        if (!hasDistinct && !differsFromBase) secList.clear();
+        return secList;
+    };
 
     // Resolution (PPQN) must match the source so the playback clock plays the
     // event ticks at the correct tempo. The MThd-derived section carries the
@@ -521,6 +565,7 @@ SffToUasfResult Sff1ToUasfMapper::map(const ParseResult& parseResult) noexcept {
                 return result;
             }
             section.bars = static_cast<uint32_t>(bars);
+            section.tempos = extractSectionTempos(r.start, r.end);
             fillTracks(section, evs, secCfg.empty() ? nullptr : &secCfg);
             // A note whose NoteOff fell past this marker range (into the next
             // section) would never be closed by this section: end it here.

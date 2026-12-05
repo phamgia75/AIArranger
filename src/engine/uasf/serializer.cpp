@@ -278,8 +278,44 @@ SerializeResult UasfSerializer::serialize(const StyleDefinition& style) noexcept
             xgsx.insert(xgsx.end(), code.begin(), code.end());
         }
     }
+    std::vector<uint8_t> stmp;   // 'STMP' payload: per-section tempo curves (written only if non-empty)
+    {
+        bool anySecTempos = false;
+        for (size_t si = 0; si < style.sections.size() && si < format::kMaxSections; ++si) {
+            if (!style.sections[si].tempos.empty()) { anySecTempos = true; break; }
+        }
+        if (anySecTempos) {
+            auto pushStmpU16 = [&](uint16_t v) {
+                stmp.push_back(static_cast<uint8_t>(v & 0xFF));
+                stmp.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+            };
+            auto pushStmpU32 = [&](uint32_t v) {
+                stmp.push_back(static_cast<uint8_t>(v & 0xFF));
+                stmp.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+                stmp.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+                stmp.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+            };
+            stmp.push_back(1); // version 1
+            for (size_t si = 0; si < style.sections.size() && si < format::kMaxSections; ++si) {
+                const auto& ts = style.sections[si].tempos;
+                if (ts.empty()) continue;
+                if (ts.size() > format::kMaxSectionTempos) {
+                    return {false, {}, "Section " + std::to_string(si) + ": too many tempo entries"};
+                }
+                stmp.push_back(static_cast<uint8_t>(si));
+                pushStmpU16(static_cast<uint16_t>(ts.size()));
+                for (const auto& [tk, mpqn] : ts) {
+                    if (mpqn == 0 || mpqn > 0x00FFFFFFu) {
+                        return {false, {}, "Section " + std::to_string(si) + ": tempo mpqn out of range"};
+                    }
+                    pushStmpU32(tk);
+                    pushStmpU32(mpqn);
+                }
+            }
+        }
+    }
     header.flags = (style.tempo_bpm != 0 || !trns.empty() || !kexp.empty() || !snam.empty() ||
-                    !casm.empty() || !xgsx.empty() || !style.unknown_extensions.empty())
+                    !casm.empty() || !xgsx.empty() || !stmp.empty() || !style.unknown_extensions.empty())
                        ? format::kFlagExtensions : 0;
     header.section_count = static_cast<uint32_t>(std::min(style.sections.size(),
                                                          size_t(format::kMaxSections)));
@@ -393,6 +429,11 @@ SerializeResult UasfSerializer::serialize(const StyleDefinition& style) noexcept
         writeU32(format::kExtXgSysEx);
         writeU32(static_cast<uint32_t>(xgsx.size()));
         writeBytes(xgsx.data(), xgsx.size());
+    }
+    if (!stmp.empty()) {
+        writeU32(format::kExtSectionTempos);
+        writeU32(static_cast<uint32_t>(stmp.size()));
+        writeBytes(stmp.data(), stmp.size());
     }
     // Blocks a reader kept but did not understand, re-emitted verbatim.
     if (!style.unknown_extensions.empty())

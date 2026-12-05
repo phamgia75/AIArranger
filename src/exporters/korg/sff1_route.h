@@ -4,6 +4,7 @@
 #include "engine/uasf/types.h"
 #include "importers/sff1/sff1_types.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -77,7 +78,7 @@ sectionRoutesFromCasm(const importers::sff1::ParseResult& p) {
 inline std::map<uasf::SectionType, std::vector<std::pair<uint32_t, uint32_t>>>
 sectionTemposFromSff1(const importers::sff1::ParseResult& p) {
     std::map<uasf::SectionType, std::vector<std::pair<uint32_t, uint32_t>>> out;
-    if (p.tempos.size() < 2) return out;
+    if (p.tempos.empty()) return out;
 
     using T = uasf::SectionType;
     auto markerToType = [](const std::string& m, T& t) -> bool {
@@ -107,6 +108,29 @@ sectionTemposFromSff1(const importers::sff1::ParseResult& p) {
                          return a.tick < b.tick;
                      });
 
+    // Compute the style's base tempo (same earliest-tick rule as Sff1ToUasfMapper)
+    // so a section inheriting a single non-base tempo (e.g., 120->90 BPM right before
+    // an Intro/Ending marker) is preserved rather than dropped.
+    uint32_t baseMpqn = 500000u;
+    if (!tempos.empty() && tempos.front().mpqn > 0) {
+        const uint64_t bpm = (60'000'000ull + tempos.front().mpqn / 2) / tempos.front().mpqn;
+        if (bpm >= uasf::kMinTempoBpm && bpm <= uasf::kMaxTempoBpm) {
+            baseMpqn = static_cast<uint32_t>((60'000'000ull + bpm / 2) / bpm);
+        }
+    }
+    auto tempoDiffers = [](uint32_t a, uint32_t b) {
+        if (a == 0u || b == 0u || a == b) return false;
+        const double bpmA = 60'000'000.0 / static_cast<double>(a);
+        const double bpmB = 60'000'000.0 / static_cast<double>(b);
+        return std::abs(bpmA - bpmB) > 0.01;
+    };
+
+    auto isValidTempo = [](uint32_t mpqn) {
+        if (mpqn == 0u) return false;
+        const uint64_t bpm = (60'000'000ull + mpqn / 2) / mpqn;
+        return bpm >= uasf::kMinTempoBpm && bpm <= uasf::kMaxTempoBpm;
+    };
+
     std::set<T> seen;
     for (size_t i = 0; i < p.markers.size(); ++i) {
         T st{};
@@ -119,18 +143,25 @@ sectionTemposFromSff1(const importers::sff1::ParseResult& p) {
         if (end <= start) continue;
         if (!seen.insert(st).second) continue;
 
-        uint32_t activeAtStart = tempos.front().mpqn;
+        // SMF standard default is 120 BPM (500000 us/quarter) until a Set Tempo
+        // event occurs at or before start; never pull a future tempo backward.
+        uint32_t activeAtStart = 500000u;
         for (const auto& tm : tempos) {
-            if (tm.tick <= start && tm.mpqn > 0) activeAtStart = tm.mpqn;
+            if (tm.tick <= start && isValidTempo(tm.mpqn)) activeAtStart = tm.mpqn;
         }
         std::vector<std::pair<uint32_t, uint32_t>> secList;
-        secList.emplace_back(0u, activeAtStart);
+        if (activeAtStart > 0) secList.emplace_back(0u, activeAtStart);
         for (const auto& tm : tempos) {
-            if (tm.tick > start && tm.tick < end && tm.mpqn > 0) {
+            if (tm.tick > start && tm.tick < end && isValidTempo(tm.mpqn)) {
                 secList.emplace_back(tm.tick - start, tm.mpqn);
             }
         }
-        if (secList.size() >= 2) {
+        bool hasDistinct = false;
+        for (size_t k = 1; k < secList.size(); ++k) {
+            if (secList[k].second != secList[0].second) { hasDistinct = true; break; }
+        }
+        const bool differsFromBase = !secList.empty() && tempoDiffers(secList[0].second, baseMpqn);
+        if (hasDistinct || differsFromBase) {
             out.emplace(st, std::move(secList));
         }
     }

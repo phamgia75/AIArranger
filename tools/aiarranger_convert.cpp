@@ -64,7 +64,7 @@ int usage() {
                  "                          [--out-bundle DIR] [--manifest FILE] [--unresolved-report FILE]\n"
                  "                          [--break-policy <cap|withhold>] [--quality-mode <quality|raw>] [--raw]\n"
                  "                          [--megavoice-mode <auto|sanitize|preserve>] [--drum-remap <on|off>]\n"
-                 "                          [--cv-split <on|off>] [--normalize-source-chord <on|off>]\n"
+                 "                          [--cv-split [on|off]] [--normalize-source-chord <on|off>]\n"
                  "                          [--mix-normalize <on|off>] [--groove-normalize <on|off>]\n"
                  "                          [--xg-sysex-mix <on|off>] [--headroom-normalize <on|off>]\n"
                  "                          [--bake-rubato [on|off]] [--style-edit-sheet FILE]\n"
@@ -534,7 +534,7 @@ SingleConvertOutcome convertOneStyle(
 
     MapOptions opt = baseOpt;
     opt.route = routeFromCasm(parsed);
-    if (opt.enable_bake_rubato) {
+    if (opt.enable_bake_rubato || opt.auto_bake_intro_ending_rubato) {
         opt.section_tempos = sectionTemposFromSff1(parsed);
     }
     const bool needSoundmapDump = dumpSoundMapPath.has_value() || outBundleDir.has_value();
@@ -695,12 +695,15 @@ SingleConvertOutcome convertOneStyle(
     Report gateReport = mapped.report;
     gateReport.fidelity_ledger = ledgerToWrite;
     bIn.gate.source = &canon.style;
-    bIn.gate.final_style = styleToWrite;
+    // CCR-05 R3 P2-2: Pass the post-serialization parsed `back.style` so any serialization
+    // pitch/event drift is caught by the acceptance gate's output cross-check!
+    bIn.gate.final_style = back.ok ? &back.style : styleToWrite;
     bIn.gate.report = &gateReport;
     bIn.gate.requested_mode = (p5Cfg != nullptr && p5Cfg->enabled) ? std::string(intelligence::arrangementModeName(p5Cfg->mode)) : effModeTok;
     bIn.gate.effective_mode = effModeTok;
     bIn.gate.genre_evidence = genreEvidenceLabel;
     bIn.gate.break_withheld_by_policy = opt.break_policy == BreakPolicy::Withhold;
+    bIn.gate.sound_matching_disabled = !opt.enable_sound_matching;
     if (enhancedResult.has_value()) for (const auto& a : enhancedResult->actions) bIn.gate.mode_b_rule_ids.push_back(a.rule_id);
     if (p5GateDecision.has_value() && p5GateDecision->accepted && p5Reorch.has_value())
         for (const auto& a : p5Reorch->plan_actions) bIn.gate.mode_b_rule_ids.push_back(a.action_id + "/" + a.domain);
@@ -1158,7 +1161,7 @@ SingleConvertOutcome convertOneStyle(
 // Phase 7.1 Standard Export (CLI): the shared StyleConverterController produces exactly `<OriginalStem>.mid`.
 static int runStandardExport(const std::string& input, const std::string& batchDir, const std::string& dest,
                       intelligence::ArrangementMode mode, intelligence::TargetPlatformId target,
-                      const std::set<uint8_t>& locked, uint16_t ppqn, BreakPolicy bp, bool flat,
+                      const std::set<uint8_t>& locked, uint16_t ppqn, bool explicitPpqn, BreakPolicy bp, bool flat,
                       bool overwrite, bool diagnostic, const std::string& diagnosticDir) {
     ui::studio::StyleConvertRequest req;
     req.source_path = input.empty() ? fs::path(batchDir) : fs::path(input);
@@ -1169,7 +1172,7 @@ static int runStandardExport(const std::string& input, const std::string& batchD
     req.mode = mode;
     req.target = target;
     req.locked_channels = locked;
-    if (ppqn) req.ppqn = ppqn;
+    if (explicitPpqn) req.ppqn = ppqn;
     req.break_policy = bp;
     req.diagnostic_export = diagnostic;
     req.diagnostic_dir = diagnosticDir;
@@ -1204,9 +1207,9 @@ int main(int argc, char** argv) {
     std::string analyzeQualityArg, listeningRecordPath, validationBundleDir;
     std::string p5ModeArg, p5TargetArg, p5ReportDirArg, p5LockTracksArg;
     std::string destArg, diagnosticDirArg;
-    bool overwriteFlag = false, diagnosticExport = false, explicitBreakPolicy = false;
+    bool overwriteFlag = false, diagnosticExport = false, explicitBreakPolicy = false, explicitPpqn = false;
     bool hasValidationBundle = false;
-    MapOptions opt = MapOptions::faithful();   // Phase 7.1: Mode A keeps the authored arrangement
+    MapOptions opt = MapOptions::referenceTranslatorV1();   // CCR-02..04: unified REFERENCE_TRANSLATOR_V1 default
     bool rawModeRequested = false;
     bool referenceModeRequested = false;
     bool explicitAutoSoundMap = false;
@@ -1235,6 +1238,11 @@ int main(int argc, char** argv) {
             opt.enable_xg_sysex_mix_injection = false;
             opt.enable_headroom_normalization = false;
             opt.enable_bake_rubato = false;
+            opt.auto_bake_intro_ending_rubato = false;
+            opt.translate_megavoice_velocities = false;
+            opt.enable_gm2_family_fallback = false;
+            opt.suppress_zero_note_sint_ghosts = false;
+            opt.reference_translator_v1 = false;
             continue;
         }
         if (a == "--auto-sound-map") {
@@ -1278,11 +1286,21 @@ int main(int argc, char** argv) {
                     explicitBakeRubatoOn = true;
                 } else {
                     opt.enable_bake_rubato = false;
+                    opt.auto_bake_intro_ending_rubato = false;
                     explicitBakeRubatoOn = false;
                 }
             } else {
                 opt.enable_bake_rubato = true;
                 explicitBakeRubatoOn = true;
+            }
+            continue;
+        }
+        if (a == "--cv-split") {
+            if (i + 1 < argc && (std::string(argv[i + 1]) == "on" || std::string(argv[i + 1]) == "off")) {
+                const std::string v = argv[++i];
+                opt.enable_cv_split = (v == "on");
+            } else {
+                opt.enable_cv_split = true;
             }
             continue;
         }
@@ -1367,8 +1385,9 @@ int main(int argc, char** argv) {
             try {
                 size_t used = 0;
                 const long n = std::stol(v, &used);
-                if (used != v.size() || n < 1 || n > 0x7FFF) return usage();
+                if (used != v.size() || n < 0 || n > 0x7FFF) return usage();
                 opt.ppqn = static_cast<uint16_t>(n);
+                explicitPpqn = true;
             } catch (...) { return usage(); }
         } else if (a == "--break-policy") {
             explicitBreakPolicy = true;
@@ -1390,6 +1409,11 @@ int main(int argc, char** argv) {
                 opt.enable_xg_sysex_mix_injection = false;
                 opt.enable_headroom_normalization = false;
                 opt.enable_bake_rubato = false;
+                opt.auto_bake_intro_ending_rubato = false;
+                opt.translate_megavoice_velocities = false;
+                opt.enable_gm2_family_fallback = false;
+                opt.suppress_zero_note_sint_ghosts = false;
+                opt.reference_translator_v1 = false;
             } else if (v == "quality") {
                 rawModeRequested = false;
                 opt.enable_cv_split = true;
@@ -1407,6 +1431,9 @@ int main(int argc, char** argv) {
                 opt.exempt_intro_ending_rewrite = false;
                 opt.faithful_semantics = false;
                 opt.gate_fx_suppression_on_content = false;
+                opt.enable_gm2_family_fallback = false;
+                opt.auto_bake_intro_ending_rubato = false;
+                opt.reference_translator_v1 = false;
             } else return usage();
         } else if (a == "--megavoice-mode") {
             if (v == "auto") opt.megavoice_mode = quality::MegaVoiceMode::Auto;
@@ -1416,10 +1443,6 @@ int main(int argc, char** argv) {
         } else if (a == "--drum-remap") {
             if (v == "on") opt.enable_drum_remap = true;
             else if (v == "off") opt.enable_drum_remap = false;
-            else return usage();
-        } else if (a == "--cv-split") {
-            if (v == "on") opt.enable_cv_split = true;
-            else if (v == "off") opt.enable_cv_split = false;
             else return usage();
         } else if (a == "--normalize-source-chord") {
             if (v == "on") opt.enable_source_chord_normalization = true;
@@ -1516,7 +1539,7 @@ int main(int argc, char** argv) {
                 return 1;
             }
             return runStandardExport(input, batchDir, standardBatch ? batchDest : dest, p5Config.mode, p5Config.target,
-                                     p5Config.locked_channels, opt.ppqn, explicitBreakPolicy ? opt.break_policy : BreakPolicy::Yamaha1BarCap, flatBatch, overwriteFlag,
+                                     p5Config.locked_channels, opt.ppqn, explicitPpqn, explicitBreakPolicy ? opt.break_policy : BreakPolicy::Yamaha1BarCap, flatBatch, overwriteFlag,
                                      diagnosticExport, diagnosticDirArg);
         }
         if (diagnosticExport && batchDir.empty()) {
@@ -1634,7 +1657,10 @@ int main(int argc, char** argv) {
     }
 
     if (explicitAutoSoundMap) opt.enable_sound_matching = true;
-    if (explicitNoAutoSoundMap) opt.enable_sound_matching = false;
+    if (explicitNoAutoSoundMap) {
+        opt.enable_sound_matching = false;
+        opt.enable_gm2_family_fallback = false;
+    }
     opt.prefer_target_user_sounds = preferTargetUserSounds;
     if (explicitBakeRubatoOn) { opt.enable_bake_rubato = true; opt.enable_groove_normalization = true; }  // rubato baking lives in the groove stage
 

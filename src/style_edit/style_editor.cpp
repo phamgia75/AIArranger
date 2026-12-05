@@ -668,10 +668,10 @@ std::vector<MidiEvent> smfTrackToUasf(const SmfFile& smf, size_t smfTrack, std::
 SmfExport exportPa5xSmf(const StyleDefinition& style, uint16_t ppqn) {
     namespace k = exporters::korg;
     SmfExport x;
-    k::MapOptions opt;
-    opt.ppqn = ppqn;
-    opt.enable_sound_matching = false;  // Style Studio manages explicit user korg_export.sounds/element_sounds directly
-    opt.enable_mix_groove_normalization = false;  // Style Studio preserves explicit user edits byte-for-byte on round-trip
+    // CCR-02/CCR-03: Unified REFERENCE_TRANSLATOR_V1 contract shared with Standard Export & CLI.
+    // Explicit user korg_export.sounds/element_sounds still take highest precedence (USER_OVERRIDE).
+    k::MapOptions opt = k::MapOptions::referenceTranslatorV1();
+    opt.ppqn = ppqn ? ppqn : 384u;
     opt.route = style.korg_export.route;
     for (const auto& [ch, snd] : style.korg_export.sounds) opt.sounds[ch] = {snd.msb, snd.lsb, snd.pc};
     for (const auto& [key, snd] : style.korg_export.element_sounds) opt.element_sounds[key] = {snd.msb, snd.lsb, snd.pc};
@@ -717,7 +717,8 @@ KorgSmfImport importKorgSmf(const std::vector<uint8_t>& bytes, const std::string
     for (const auto& el : ks.elements) {
         std::optional<uasf::SectionType> type;
         for (int i = 0; i <= static_cast<int>(uasf::SectionType::Break); ++i)
-            if (const char* m = k::korgMarkerFor(static_cast<uasf::SectionType>(i)); m && el.marker == m)
+            if (const char* m = k::korgMarkerFor(static_cast<uasf::SectionType>(i), k::BreakPolicy::Yamaha1BarCap);
+                m && el.marker == m)
                 type = static_cast<uasf::SectionType>(i);
         if (!type || std::any_of(s.sections.begin(), s.sections.end(), [&](const auto& x) { return x.type == *type; })) {
             out.notes.push_back("element " + el.marker + " not imported (UASF keeps one chord variation per element)");
@@ -756,11 +757,46 @@ KorgSmfImport importKorgSmf(const std::vector<uint8_t>& bytes, const std::string
                 t.is_drum = kch == k::kDrumCh || kch == k::kPercCh;
                 t.role = kch == k::kDrumCh ? uasf::TrackRole::Drum : kch == k::kPercCh ? uasf::TrackRole::Percussion
                          : kch == k::kBassCh ? uasf::TrackRole::Bass : uasf::TrackRole::Accompaniment;
+                // CCR-03: Preserve authored Intro/Ending progressions (Bypass NTR=1, NTT=0) and
+                // explicit C Major (0x00) reference-chord metadata on Main/Fill/Break tracks so
+                // StylePlayer never re-transposes Intros/Endings or snaps B -> G on C Major!
+                const bool isIntroOrEnding =
+                    (*type >= uasf::SectionType::Intro1 && *type <= uasf::SectionType::Intro3) ||
+                    (*type >= uasf::SectionType::Ending1 && *type <= uasf::SectionType::Ending3);
+                if (isIntroOrEnding) {
+                    t.articulation.has_casm_meta = true;
+                    t.articulation.ntr = 1; // RootFixed
+                    t.articulation.ntt = 0; // Bypass
+                    t.articulation.dest_channel = static_cast<uint8_t>(g);
+                } else if (!t.is_drum) {
+                    t.articulation.has_casm_meta = true;
+                    t.articulation.ntr = 0; // RootTransposition
+                    t.articulation.ntt = (kch == k::kBassCh) ? 2 : 1; // Bass vs Melody (keeps C-Maj passing tones)
+                    t.articulation.ntt_bass = (kch == k::kBassCh);
+                    t.articulation.source_chord_root = 0;    // C
+                    t.articulation.source_chord_type = 0x00; // C Major
+                    t.articulation.dest_channel = static_cast<uint8_t>(g);
+                }
             }
             if (hi == 0x90 && e.d2 && k::isChordDriven(kch) && e.d1 <= k::kChordEventNoteMax) ++chordNotes;
             t.events.push_back({static_cast<MidiEventType>(hi), static_cast<uint8_t>(g), e.d1, e.d2, conv(e.tick)});
         }
-        for (auto& [kch, t] : tracks) sec.tracks.push_back(std::move(t));
+        // CCR-03: Preserve the element's tick-0 Bank/PC triple (CC0 -> CC32 -> PC) inside t.events
+        // for every active track so StylePlayer sends real voices (including MSB=120 on Percussion)
+        // to AuGmSynth instead of collapsing every track to Acoustic Grand Piano!
+        for (auto& [kch, t] : tracks) {
+            if (const auto bit = bank.find(kch); bit != bank.end() && bit->second.got.has_value()) {
+                const auto& snd = *bit->second.got;
+                const uint8_t ch = t.midi_channel;
+                const std::vector<MidiEvent> voicePrefix = {
+                    {MidiEventType::ControlChange, ch, 0, snd.msb, 0},
+                    {MidiEventType::ControlChange, ch, 32, snd.lsb, 0},
+                    {MidiEventType::ProgramChange, ch, snd.pc, 0, 0},
+                };
+                t.events.insert(t.events.begin(), voicePrefix.begin(), voicePrefix.end());
+            }
+            sec.tracks.push_back(std::move(t));
+        }
         if (chordNotes)
             out.notes.push_back(el.marker + ": " + std::to_string(chordNotes) +
                                 " notes C-1..B-1 on chord-driven tracks (Pa5X Chord events) kept as notes; the exporter drops them");
