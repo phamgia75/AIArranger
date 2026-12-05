@@ -1432,8 +1432,16 @@ void testRound1AuditRegressions() {
         checkTemplateOpaqueArtifactRejected("SampleDirRef.xml", "<PARAMS dir=\"PCM/\"/>");
         checkTemplateOpaqueArtifactRejected("OpaqueText.txt", "sample=PCM/SAMPLE.KSF");
 
-        // Round-3 Audit P2 regression: benign mid-word text (e.g. ADPCM/, LPCM/, .pcmx, doc310)
-        // in opaque XML leaves MUST NOT trigger false-positive ForbiddenSoundArtifactDetected.
+        // Round-4 Audit P1 regressions: XML character reference obfuscation & comment-split tokens.
+        checkTemplateOpaqueArtifactRejected("EntityDecKsf.xml", "<PARAMS file=\"P&#67;M/SAMPLE&#46;KSF\"/>");
+        checkTemplateOpaqueArtifactRejected("EntityHexKsf.xml", "<PARAMS file=\"P&#x43;M/SAMPLE&#x2E;KSF\"/>");
+        checkTemplateOpaqueArtifactRejected("EntityHexUserdk.xml", "<PARAMS file=\"&#x55;SERDK\"/>");
+        checkTemplateOpaqueArtifactRejected("EntityDecOc31.xml", "<PARAMS file=\"O&#67;31\"/>");
+        checkTemplateOpaqueArtifactRejected("CommentSplit.xml", "<PARAMS><ref>PCM<!--x-->/SAMPLE.KSF</ref></PARAMS>");
+        checkTemplateOpaqueArtifactRejected("CommentAndEntitySplit.xml", "<PARAMS><ref>P&#67;M<!--x-->/SAMPLE&#46;KSF</ref></PARAMS>");
+
+        // Round-3 Audit P2 regression: benign mid-word text (e.g. ADPCM/, LPCM/, .pcmx, doc310,
+        // including entity-encoded AD&#80;CM/decoder) MUST NOT trigger false positives.
         auto checkTemplateBenignOpaqueLeafAccepted = [&](const std::string& leafName, const std::string& payload) {
             auto t = roottree::parse(reinterpret_cast<const uint8_t*>(base.stgBytes.data()), base.stgBytes.size());
             auto* session = findStyleSession(t.root);
@@ -1458,6 +1466,7 @@ void testRound1AuditRegressions() {
         };
 
         checkTemplateBenignOpaqueLeafAccepted("BenignAdpcm.xml", "<PARAMS comment=\"ADPCM/decoder documentation\"/>");
+        checkTemplateBenignOpaqueLeafAccepted("BenignEntityAdpcm.xml", "<PARAMS comment=\"AD&#80;CM/decoder\"/>");
         checkTemplateBenignOpaqueLeafAccepted("BenignTokens.xml", "<PARAMS note=\"LPCM\\codec ext=.pcmx ref=doc310 myuserdkinfo\"/>");
     }
 

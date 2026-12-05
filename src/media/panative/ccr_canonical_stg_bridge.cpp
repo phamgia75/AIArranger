@@ -201,6 +201,134 @@ bool containsForbiddenSoundToken(const std::string& lowerText) {
     return false;
 }
 
+bool decodeXmlEntitiesSinglePass(const std::string& input, bool strictXml, std::string& out) {
+    out.clear();
+    out.reserve(input.size());
+    for (size_t i = 0; i < input.size();) {
+        if (input[i] != '&') {
+            out += input[i++];
+            continue;
+        }
+        const size_t semi = input.find(';', i + 1);
+        if (semi == std::string::npos || semi - (i + 1) == 0 || semi - (i + 1) > 12) {
+            if (strictXml) return false;
+            out += input[i++];
+            continue;
+        }
+        const std::string ent = input.substr(i + 1, semi - (i + 1));
+        if (ent == "amp") {
+            out += '&';
+            i = semi + 1;
+        } else if (ent == "lt") {
+            out += '<';
+            i = semi + 1;
+        } else if (ent == "gt") {
+            out += '>';
+            i = semi + 1;
+        } else if (ent == "quot") {
+            out += '"';
+            i = semi + 1;
+        } else if (ent == "apos") {
+            out += '\'';
+            i = semi + 1;
+        } else if (ent[0] == '#') {
+            size_t j = 1;
+            uint32_t base = 10;
+            if (j < ent.size() && (ent[j] == 'x' || ent[j] == 'X')) {
+                if (strictXml && ent[j] == 'X') return false; // XML 1.0 requires lowercase 'x'
+                base = 16;
+                ++j;
+            }
+            if (j == ent.size()) {
+                if (strictXml) return false;
+                out += input[i++];
+                continue;
+            }
+            uint32_t cp = 0;
+            bool okDigits = true;
+            for (; j < ent.size(); ++j) {
+                const char c = ent[j];
+                uint32_t digit = 99;
+                if (c >= '0' && c <= '9') digit = static_cast<uint32_t>(c - '0');
+                else if (c >= 'a' && c <= 'f') digit = static_cast<uint32_t>(c - 'a' + 10);
+                else if (c >= 'A' && c <= 'F') digit = static_cast<uint32_t>(c - 'A' + 10);
+                if (digit >= base || cp > (0x10FFFFu - digit) / base) {
+                    okDigits = false;
+                    break;
+                }
+                cp = cp * base + digit;
+            }
+            const bool validXmlChar =
+                okDigits && cp != 0 &&
+                !(cp < 32u && cp != 9u && cp != 10u && cp != 13u) &&
+                cp <= 0x10FFFFu &&
+                !(cp >= 0xD800u && cp <= 0xDFFFu) &&
+                cp != 0xFFFEu && cp != 0xFFFFu;
+            if (!validXmlChar) {
+                if (strictXml) return false;
+                out += input[i++];
+                continue;
+            }
+            if (cp < 0x80u) {
+                out += static_cast<char>(cp);
+            } else if (cp < 0x800u) {
+                out += static_cast<char>(0xC0u | (cp >> 6));
+                out += static_cast<char>(0x80u | (cp & 0x3Fu));
+            } else if (cp < 0x10000u) {
+                out += static_cast<char>(0xE0u | (cp >> 12));
+                out += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+                out += static_cast<char>(0x80u | (cp & 0x3Fu));
+            } else {
+                out += static_cast<char>(0xF0u | (cp >> 18));
+                out += static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
+                out += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+                out += static_cast<char>(0x80u | (cp & 0x3Fu));
+            }
+            i = semi + 1;
+        } else {
+            if (strictXml) return false;
+            out += input[i++];
+        }
+    }
+    return true;
+}
+
+std::string stripXmlCommentsAndPis(const std::string& input) {
+    std::string out;
+    out.reserve(input.size());
+    for (size_t i = 0; i < input.size();) {
+        if (input.compare(i, 4, "<!--") == 0) {
+            const size_t end = input.find("-->", i + 4);
+            if (end != std::string::npos) {
+                i = end + 3;
+                continue;
+            }
+        } else if (input.compare(i, 2, "<?") == 0) {
+            const size_t end = input.find("?>", i + 2);
+            if (end != std::string::npos) {
+                i = end + 2;
+                continue;
+            }
+        }
+        out += input[i++];
+    }
+    return out;
+}
+
+bool xmlElementContainsForbiddenToken(const stgxml::Element& el) {
+    if (containsForbiddenSoundToken(toLowerAscii(el.name))) return true;
+    for (const auto& [k, v] : el.attrs) {
+        if (containsForbiddenSoundToken(toLowerAscii(k)) ||
+            containsForbiddenSoundToken(toLowerAscii(v))) {
+            return true;
+        }
+    }
+    for (const auto& child : el.children) {
+        if (xmlElementContainsForbiddenToken(child)) return true;
+    }
+    return false;
+}
+
 bool containsForbiddenSoundArtifactNode(const roottree::Node& node, const std::string& path, std::string& offender) {
     if (node.kind != roottree::Node::Root) {
         const std::string lowerName = toLowerAscii(node.name);
@@ -220,9 +348,42 @@ bool containsForbiddenSoundArtifactNode(const roottree::Node& node, const std::s
                 return true;
             }
             if (!endsWithAscii(lowerName, ".mid")) {
+                const bool isXml = endsWithAscii(lowerName, ".xml");
                 if (containsForbiddenSoundToken(toLowerAscii(node.payload))) {
                     offender = path + " (forbidden sound/sample artifact reference in opaque leaf)";
                     return true;
+                }
+                // Single-pass XML entity decoding on raw payload (catches entity-obfuscated tokens anywhere, incl. comments).
+                std::string decodedRaw;
+                if (!decodeXmlEntitiesSinglePass(node.payload, false, decodedRaw)) {
+                    offender = path + " (malformed character reference in opaque leaf)";
+                    return true;
+                }
+                if (containsForbiddenSoundToken(toLowerAscii(decodedRaw))) {
+                    offender = path + " (entity-encoded forbidden sound/sample artifact reference in opaque leaf)";
+                    return true;
+                }
+                // Strip XML comments/PIs then decode entities (catches comment-split tokens like PCM<!--x-->/SAMPLE.KSF).
+                const std::string stripped = stripXmlCommentsAndPis(node.payload);
+                std::string decodedStripped;
+                if (!decodeXmlEntitiesSinglePass(stripped, isXml, decodedStripped)) {
+                    offender = path + " (malformed XML character reference in opaque XML leaf)";
+                    return true;
+                }
+                if (containsForbiddenSoundToken(toLowerAscii(decodedStripped))) {
+                    offender = path + " (obfuscated forbidden sound/sample artifact reference in opaque leaf)";
+                    return true;
+                }
+                if (isXml) {
+                    stgxml::Element parsedXml;
+                    if (!stgxml::Parser(node.payload).parse(parsedXml)) {
+                        offender = path + " (malformed XML leaf)";
+                        return true;
+                    }
+                    if (xmlElementContainsForbiddenToken(parsedXml)) {
+                        offender = path + " (decoded XML attribute/element references forbidden sound/sample artifact)";
+                        return true;
+                    }
                 }
             }
         }
