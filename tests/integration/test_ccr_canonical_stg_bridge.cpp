@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -1439,6 +1440,7 @@ void testRound1AuditRegressions() {
         checkTemplateOpaqueArtifactRejected("EntityDecOc31.xml", "<PARAMS file=\"O&#67;31\"/>");
         checkTemplateOpaqueArtifactRejected("CommentSplit.xml", "<PARAMS><ref>PCM<!--x-->/SAMPLE.KSF</ref></PARAMS>");
         checkTemplateOpaqueArtifactRejected("CommentAndEntitySplit.xml", "<PARAMS><ref>P&#67;M<!--x-->/SAMPLE&#46;KSF</ref></PARAMS>");
+        checkTemplateOpaqueArtifactRejected("LeadingZeroEntity.txt", "file=P&#000000000000000067;M/SAMPLE&#000000000000000046;KSF");
 
         // Round-3 Audit P2 regression: benign mid-word text (e.g. ADPCM/, LPCM/, .pcmx, doc310,
         // including entity-encoded AD&#80;CM/decoder) MUST NOT trigger false positives.
@@ -1468,6 +1470,41 @@ void testRound1AuditRegressions() {
         checkTemplateBenignOpaqueLeafAccepted("BenignAdpcm.xml", "<PARAMS comment=\"ADPCM/decoder documentation\"/>");
         checkTemplateBenignOpaqueLeafAccepted("BenignEntityAdpcm.xml", "<PARAMS comment=\"AD&#80;CM/decoder\"/>");
         checkTemplateBenignOpaqueLeafAccepted("BenignTokens.xml", "<PARAMS note=\"LPCM\\codec ext=.pcmx ref=doc310 myuserdkinfo\"/>");
+
+        // Round-5 Audit P2 regression: strictly O(N) performance on 400 KB adversarial opaque binary
+        // leaves filled with '&', unclosed '<!--', or unclosed '<?' (must finish well under 2000 ms).
+        auto checkLinearTimeLargeOpaqueLeaf = [&](const std::string& leafName, const std::string& payload) {
+            auto t = roottree::parse(reinterpret_cast<const uint8_t*>(base.stgBytes.data()), base.stgBytes.size());
+            auto* session = findStyleSession(t.root);
+            auto* var1Bass = findChild(*findChild(*session, "Var1.scn"), "Bass.pdc");
+            var1Bass->children.push_back(build::detail::leaf(leafName, payload));
+            std::string tmplBytes, err;
+            const bool wrote = roottree::write(t.root, tmplBytes, err);
+
+            NativeStgBridgeOptions opts;
+            opts.templateBytes = tmplBytes;
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto res = exportKorgStyleToNativeStg(makeBassOnlyKorgStyle(), MapReport{}, opts);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - t0)
+                                .count();
+            CHECK(("R5-P2: 400 KB opaque leaf '" + leafName + "' completes in linear time (<2000ms) and passes").c_str(),
+                  wrote && res.ok() && validateStgBytes(res.stgBytes).ok() && ms < 2000);
+        };
+
+        checkLinearTimeLargeOpaqueLeaf("Amp400k.bin", std::string(400u * 1024u, '&'));
+        {
+            std::string unclosedComments;
+            unclosedComments.reserve(400u * 1024u);
+            for (size_t i = 0; i < 100u * 1024u; ++i) unclosedComments += "<!--";
+            checkLinearTimeLargeOpaqueLeaf("Comment400k.bin", unclosedComments);
+        }
+        {
+            std::string unclosedPis;
+            unclosedPis.reserve(400u * 1024u);
+            for (size_t i = 0; i < 200u * 1024u; ++i) unclosedPis += "<?";
+            checkLinearTimeLargeOpaqueLeaf("Pi400k.bin", unclosedPis);
+        }
     }
 
     // Round-2 Audit P1-1 regression: Unmatched template Drum track containing ONLY tick-0 bank/PC +

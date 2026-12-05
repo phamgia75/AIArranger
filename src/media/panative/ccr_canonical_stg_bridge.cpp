@@ -201,114 +201,132 @@ bool containsForbiddenSoundToken(const std::string& lowerText) {
     return false;
 }
 
+// Strictly O(N) single-pass XML 1.0 character/entity reference decoder: never backtracks
+// or scans unboundedly across remaining bytes (handles 400+ KB of '&' or '&#0...' in linear time).
 bool decodeXmlEntitiesSinglePass(const std::string& input, bool strictXml, std::string& out) {
     out.clear();
     out.reserve(input.size());
-    for (size_t i = 0; i < input.size();) {
+    const size_t n = input.size();
+    for (size_t i = 0; i < n;) {
         if (input[i] != '&') {
             out += input[i++];
             continue;
         }
-        const size_t semi = input.find(';', i + 1);
-        if (semi == std::string::npos || semi - (i + 1) == 0 || semi - (i + 1) > 12) {
+        if (i + 1 >= n) {
             if (strictXml) return false;
             out += input[i++];
             continue;
         }
-        const std::string ent = input.substr(i + 1, semi - (i + 1));
-        if (ent == "amp") {
-            out += '&';
-            i = semi + 1;
-        } else if (ent == "lt") {
-            out += '<';
-            i = semi + 1;
-        } else if (ent == "gt") {
-            out += '>';
-            i = semi + 1;
-        } else if (ent == "quot") {
-            out += '"';
-            i = semi + 1;
-        } else if (ent == "apos") {
-            out += '\'';
-            i = semi + 1;
-        } else if (ent[0] == '#') {
-            size_t j = 1;
+        if (input[i + 1] == '#') {
+            size_t k = i + 2;
             uint32_t base = 10;
-            if (j < ent.size() && (ent[j] == 'x' || ent[j] == 'X')) {
-                if (strictXml && ent[j] == 'X') return false; // XML 1.0 requires lowercase 'x'
+            bool badUpperHex = false;
+            if (k < n && (input[k] == 'x' || input[k] == 'X')) {
+                if (strictXml && input[k] == 'X') badUpperHex = true; // XML 1.0 requires lowercase 'x'
                 base = 16;
-                ++j;
+                ++k;
             }
-            if (j == ent.size()) {
-                if (strictXml) return false;
-                out += input[i++];
-                continue;
-            }
+            bool sawDigit = false;
+            bool overflow = false;
             uint32_t cp = 0;
-            bool okDigits = true;
-            for (; j < ent.size(); ++j) {
-                const char c = ent[j];
+            while (k < n) {
+                const char c = input[k];
                 uint32_t digit = 99;
                 if (c >= '0' && c <= '9') digit = static_cast<uint32_t>(c - '0');
-                else if (c >= 'a' && c <= 'f') digit = static_cast<uint32_t>(c - 'a' + 10);
-                else if (c >= 'A' && c <= 'F') digit = static_cast<uint32_t>(c - 'A' + 10);
-                if (digit >= base || cp > (0x10FFFFu - digit) / base) {
-                    okDigits = false;
-                    break;
+                else if (base == 16 && c >= 'a' && c <= 'f') digit = static_cast<uint32_t>(c - 'a' + 10);
+                else if (base == 16 && c >= 'A' && c <= 'F') digit = static_cast<uint32_t>(c - 'A' + 10);
+                if (digit >= base) break;
+                sawDigit = true;
+                if (!overflow) {
+                    if (cp > (0x10FFFFu - digit) / base) {
+                        overflow = true;
+                    } else {
+                        cp = cp * base + digit;
+                    }
                 }
-                cp = cp * base + digit;
+                ++k;
             }
+            const bool hasSemi = (k < n && input[k] == ';');
             const bool validXmlChar =
-                okDigits && cp != 0 &&
+                hasSemi && !badUpperHex && sawDigit && !overflow && cp != 0 &&
                 !(cp < 32u && cp != 9u && cp != 10u && cp != 13u) &&
                 cp <= 0x10FFFFu &&
                 !(cp >= 0xD800u && cp <= 0xDFFFu) &&
                 cp != 0xFFFEu && cp != 0xFFFFu;
-            if (!validXmlChar) {
-                if (strictXml) return false;
-                out += input[i++];
-                continue;
-            }
-            if (cp < 0x80u) {
-                out += static_cast<char>(cp);
-            } else if (cp < 0x800u) {
-                out += static_cast<char>(0xC0u | (cp >> 6));
-                out += static_cast<char>(0x80u | (cp & 0x3Fu));
-            } else if (cp < 0x10000u) {
-                out += static_cast<char>(0xE0u | (cp >> 12));
-                out += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
-                out += static_cast<char>(0x80u | (cp & 0x3Fu));
+            if (validXmlChar) {
+                if (cp < 0x80u) {
+                    out += static_cast<char>(cp);
+                } else if (cp < 0x800u) {
+                    out += static_cast<char>(0xC0u | (cp >> 6));
+                    out += static_cast<char>(0x80u | (cp & 0x3Fu));
+                } else if (cp < 0x10000u) {
+                    out += static_cast<char>(0xE0u | (cp >> 12));
+                    out += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+                    out += static_cast<char>(0x80u | (cp & 0x3Fu));
+                } else {
+                    out += static_cast<char>(0xF0u | (cp >> 18));
+                    out += static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
+                    out += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+                    out += static_cast<char>(0x80u | (cp & 0x3Fu));
+                }
+                i = k + 1;
             } else {
-                out += static_cast<char>(0xF0u | (cp >> 18));
-                out += static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
-                out += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
-                out += static_cast<char>(0x80u | (cp & 0x3Fu));
+                if (strictXml) return false;
+                // Advance linearly to k without re-scanning [i..k-1]; input[k] (e.g. '&') is examined next.
+                out.append(input, i, k - i);
+                i = k;
             }
-            i = semi + 1;
         } else {
-            if (strictXml) return false;
-            out += input[i++];
+            size_t k = i + 1;
+            while (k < n && (k - (i + 1)) < 5 && std::isalpha(static_cast<unsigned char>(input[k])) != 0) {
+                ++k;
+            }
+            char decodedChar = 0;
+            if (k < n && input[k] == ';') {
+                const size_t len = k - (i + 1);
+                if (len == 3 && input.compare(i + 1, 3, "amp") == 0) decodedChar = '&';
+                else if (len == 2 && input.compare(i + 1, 2, "lt") == 0) decodedChar = '<';
+                else if (len == 2 && input.compare(i + 1, 2, "gt") == 0) decodedChar = '>';
+                else if (len == 4 && input.compare(i + 1, 4, "quot") == 0) decodedChar = '"';
+                else if (len == 4 && input.compare(i + 1, 4, "apos") == 0) decodedChar = '\'';
+            }
+            if (decodedChar != 0) {
+                out += decodedChar;
+                i = k + 1;
+            } else {
+                if (strictXml) return false;
+                // Advance linearly to k (at least 1 byte if input[i+1] wasn't alpha, e.g. another '&').
+                const size_t step = (k > i) ? (k - i) : 1;
+                out.append(input, i, step);
+                i += step;
+            }
         }
     }
     return true;
 }
 
+// Strictly O(N) XML comment and PI stripper: remembers when no further closing delimiter exists
+// so unclosed '<!--' or '<?' runs never degrade to quadratic re-scanning.
 std::string stripXmlCommentsAndPis(const std::string& input) {
     std::string out;
     out.reserve(input.size());
+    bool noMoreCommentEnd = false;
+    bool noMorePiEnd = false;
     for (size_t i = 0; i < input.size();) {
-        if (input.compare(i, 4, "<!--") == 0) {
+        if (!noMoreCommentEnd && input.compare(i, 4, "<!--") == 0) {
             const size_t end = input.find("-->", i + 4);
             if (end != std::string::npos) {
                 i = end + 3;
                 continue;
             }
-        } else if (input.compare(i, 2, "<?") == 0) {
+            noMoreCommentEnd = true;
+        } else if (!noMorePiEnd && input.compare(i, 2, "<?") == 0) {
             const size_t end = input.find("?>", i + 2);
             if (end != std::string::npos) {
                 i = end + 2;
                 continue;
             }
+            noMorePiEnd = true;
         }
         out += input[i++];
     }
