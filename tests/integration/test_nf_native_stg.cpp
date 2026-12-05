@@ -70,6 +70,63 @@ int main() {
     auto userHead=build::detail::head(true,120); build::detail::select(userHead,{121,64,0});
     midi->payload=build::detail::smf(1,{build::detail::track(userHead,1536),build::detail::notesTrack({},1536)});
     assert(roottree::write(tree.root,invalid,error)); assert(validateNativeStg(invalid).code==StgValidationCode::UserBankRejected);
+    const std::string midiPath="/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/Intro1.scn/Drum.pdc/Main.mid";
+    auto parseInput=[&] { auto t=roottree::parse(reinterpret_cast<const uint8_t*>(input.data()),input.size()); assert(t.ok); return t; };
+    auto introDrum=[&](roottree::Tree& t) {
+        auto* m=find(t.root,"Main.ssn"); auto* so=find(*m,"SongStyle1.scn"); auto* c=find(*so,"Synthetic.stc");
+        auto* se=find(*c,"Main.ssn"); auto* sc=find(*se,"Intro1.scn"); return find(*sc,"Drum.pdc");
+    };
+    auto encode=[&](const roottree::Tree& t) { std::string b; assert(roottree::write(t.root,b,error)); return b; };
+    // P0-1: case variants must not evade MIDI or XML checks.
+    auto mixed=parseInput(); mixed.root.children.push_back(build::detail::leaf("Extra.MID",midi->payload));
+    assert(!validateNativeStg(encode(mixed)).ok());
+    mixed=parseInput(); mixed.root.children.push_back(build::detail::leaf("Extra.XML","<ok/>")); assert(!validateNativeStg(encode(mixed)).ok());
+    // P0-2: reordering siblings changes the preserved tree even if payloads match.
+    auto reordered=parseInput(); std::swap(reordered.root.children[0],reordered.root.children[1]);
+    assert(!verifyOpaqueLeavesPreserved(input,encode(reordered),{}).ok());
+    // P1-1: a required MIDI branch cannot stand in for a leaf.
+    auto branchMidi=parseInput(); auto* fake=find(*introDrum(branchMidi),"Main.mid"); fake->kind=roottree::Node::Branch; fake->payload.clear();
+    assert(!validateNativeStg(encode(branchMidi)).ok());
+    // P1-2: identical SysEx bytes at a different tick or in a different track are not preserved.
+    auto moveSysex=parseInput(); auto* moveMid=find(*introDrum(moveSysex),"Main.mid");
+    auto cleanHead=build::detail::head(true,120); build::detail::select(cleanHead,{0,0,0});
+    auto shifted=cleanHead; shifted.push_back({1,6,std::string("\xf0\x04\x42\x7f\x01\xf7",6)});
+    moveMid->payload=build::detail::smf(1,{build::detail::track(shifted,1536),build::detail::notesTrack({},1536)});
+    assert(!verifyOpaqueLeavesPreserved(input,encode(moveSysex),{midiPath}).ok());
+    std::vector<build::detail::Ev> moved={{0,6,std::string("\xf0\x04\x42\x7f\x01\xf7",6)}};
+    moveMid->payload=build::detail::smf(1,{build::detail::track(cleanHead,1536),build::detail::track(moved,1536)});
+    assert(!verifyOpaqueLeavesPreserved(input,encode(moveSysex),{midiPath}).ok());
+    // P1-3: a user bank is rejected even without a program change, including running status.
+    auto dangling=parseInput(); std::vector<build::detail::Ev> bank={{0,0,{char(0xb2),0,char(121)}},{1,0,{char(32),char(64)}}};
+    dangling.root.children.push_back(build::detail::leaf("Extra.mid",build::detail::smf(0,{build::detail::track(bank,2)})));
+    assert(validateNativeStg(encode(dangling)).code==StgValidationCode::UserBankRejected);
+    // P2-1: reject invalid absent-element and XML time-signature meters.
+    auto badMeter=s; badMeter.elements[0].present=false; badMeter.elements[0].cvs.clear(); badMeter.elements[0].meter={-5,0};
+    assert(buildStructuralStg(badMeter).error==StgBuildError::InvalidCanonicalStyle);
+    auto badXml=parseInput(); auto* badMain=find(badXml.root,"Main.ssn"); auto* badSong=find(*badMain,"SongStyle1.scn"); auto* badClip=find(*badSong,"Synthetic.stc");
+    auto* badSession=find(*badClip,"Main.ssn"); auto* badScene=find(*badSession,"Intro1.scn"); auto* badDesc=find(*badScene,"SceneDescription.xml");
+    const auto validSceneXml=badDesc->payload;
+    auto badAt=badDesc->payload.find("numerator=\"4\""); assert(badAt!=std::string::npos); badDesc->payload.replace(badAt,13,"numerator=\"0\"");
+    assert(!validateNativeStg(encode(badXml)).ok());
+    badDesc->payload=validSceneXml; badAt=badDesc->payload.find("denominator=\"2\""); assert(badAt!=std::string::npos); badDesc->payload.replace(badAt,15,"denominator=\"-1\"");
+    assert(!validateNativeStg(encode(badXml)).ok());
+    badDesc->payload=validSceneXml; badAt=badDesc->payload.find("beatsubdivisions=\"1\""); assert(badAt!=std::string::npos); badDesc->payload.replace(badAt,20,"beatsubdivisions=\"0\"");
+    assert(!validateNativeStg(encode(badXml)).ok());
+    // P2-3: an explicit user-bank flag takes precedence over invalid address metadata.
+    auto flagged=s; flagged.elements[0].cvs[0].tracks[0].sound.isUserBank=true;
+    assert(buildStructuralStg(flagged).error==StgBuildError::UserBankRejected);
+    assert(patchStgTemplate(input,flagged).error==StgBuildError::UserBankRejected);
+    // P2-5: bare clip stems and unlinked extra style clips are rejected.
+    auto extraClip=parseInput(); auto* extraSong=find(*find(extraClip.root,"Main.ssn"),"SongStyle1.scn");
+    auto extra=*find(*extraSong,"Synthetic.stc"); extra.name="Other.stc"; extraSong->children.push_back(extra);
+    assert(!validateNativeStg(encode(extraClip)).ok());
+    auto bare=parseInput(); auto* bareSong=find(*find(bare.root,"Main.ssn"),"SongStyle1.scn");
+    find(*bareSong,"Synthetic.stc")->name=".stc"; auto* bareDesc=find(*bareSong,"SceneDescription.xml");
+    auto bareAt=bareDesc->payload.find("Synthetic.stc"); assert(bareAt!=std::string::npos); bareDesc->payload.replace(bareAt,13,".stc");
+    assert(!validateNativeStg(encode(bare)).ok());
+    auto barePad=parseInput(); auto* bm=find(barePad.root,"Main.ssn"); auto* bs=find(*bm,"SongStyle1.scn"); auto* bc=find(*bs,"Synthetic.stc"); auto* bses=find(*bc,"Main.ssn"); auto* bscene=find(*bses,"Intro1.scn");
+    find(*bscene,"Drum.pdc")->name=".pdc"; auto* bdesc=find(*bscene,"SceneDescription.xml"); auto bp=bdesc->payload.find("Drum.pdc"); assert(bp!=std::string::npos); bdesc->payload.replace(bp,8,".pdc");
+    assert(!validateNativeStg(encode(barePad)).ok());
     s.elements[0].cvs.push_back(s.elements[0].cvs[0]); s.elements[0].cvs[1].cvIndex=2;
     assert(buildStructuralStg(s).error==StgBuildError::UnresolvedMultiCvNativeEncoding);
     assert(patchStgTemplate(input,s).error==StgBuildError::UnresolvedMultiCvNativeEncoding);

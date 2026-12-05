@@ -15,7 +15,7 @@ StgBuildResult preflight(const CanonicalStyle& s) {
     for (const auto& el : s.elements) if (el.present) {
         if (el.cvs.size()>1 || (!el.cvs.empty() && el.cvs[0].cvIndex!=1)) return fail(StgBuildError::UnresolvedMultiCvNativeEncoding,"native CV mapping unresolved");
         for (const auto& cv : el.cvs) for (const auto& t : cv.tracks)
-            if ((t.sound.bankMsb==120 || t.sound.bankMsb==121) && t.sound.bankLsb>=64 && t.sound.bankLsb<=75)
+            if (t.sound.isUserBank || ((t.sound.bankMsb==120 || t.sound.bankMsb==121) && t.sound.bankLsb>=64 && t.sound.bankLsb<=75))
                 return fail(StgBuildError::UserBankRejected,"native sound write hold");
             else if (!t.sound.selectionKnown) return fail(StgBuildError::UnresolvedSoundSelection,"sound bank and program are unresolved");
     }
