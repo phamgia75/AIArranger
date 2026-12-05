@@ -78,7 +78,7 @@ sectionRoutesFromCasm(const importers::sff1::ParseResult& p) {
 inline std::map<uasf::SectionType, std::vector<std::pair<uint32_t, uint32_t>>>
 sectionTemposFromSff1(const importers::sff1::ParseResult& p) {
     std::map<uasf::SectionType, std::vector<std::pair<uint32_t, uint32_t>>> out;
-    if (p.tempos.size() < 2) return out;
+    if (p.tempos.empty()) return out;
 
     using T = uasf::SectionType;
     auto markerToType = [](const std::string& m, T& t) -> bool {
@@ -125,6 +125,12 @@ sectionTemposFromSff1(const importers::sff1::ParseResult& p) {
         return std::abs(bpmA - bpmB) > 0.01;
     };
 
+    auto isValidTempo = [](uint32_t mpqn) {
+        if (mpqn == 0u) return false;
+        const uint64_t bpm = (60'000'000ull + mpqn / 2) / mpqn;
+        return bpm >= uasf::kMinTempoBpm && bpm <= uasf::kMaxTempoBpm;
+    };
+
     std::set<T> seen;
     for (size_t i = 0; i < p.markers.size(); ++i) {
         T st{};
@@ -137,14 +143,14 @@ sectionTemposFromSff1(const importers::sff1::ParseResult& p) {
         if (end <= start) continue;
         if (!seen.insert(st).second) continue;
 
-        uint32_t activeAtStart = tempos.front().mpqn;
+        uint32_t activeAtStart = isValidTempo(tempos.front().mpqn) ? tempos.front().mpqn : 0u;
         for (const auto& tm : tempos) {
-            if (tm.tick <= start && tm.mpqn > 0) activeAtStart = tm.mpqn;
+            if (tm.tick <= start && isValidTempo(tm.mpqn)) activeAtStart = tm.mpqn;
         }
         std::vector<std::pair<uint32_t, uint32_t>> secList;
         if (activeAtStart > 0) secList.emplace_back(0u, activeAtStart);
         for (const auto& tm : tempos) {
-            if (tm.tick > start && tm.tick < end && tm.mpqn > 0) {
+            if (tm.tick > start && tm.tick < end && isValidTempo(tm.mpqn)) {
                 secList.emplace_back(tm.tick - start, tm.mpqn);
             }
         }

@@ -166,22 +166,27 @@ SffToUasfResult Sff1ToUasfMapper::map(const ParseResult& parseResult) noexcept {
         const double bpmB = 60'000'000.0 / static_cast<double>(b);
         return std::abs(bpmA - bpmB) > 0.01;
     };
+    auto isValidTempo = [](uint32_t mpqn) {
+        if (mpqn == 0u) return false;
+        const uint64_t bpm = (60'000'000ull + mpqn / 2) / mpqn;
+        return bpm >= uasf::kMinTempoBpm && bpm <= uasf::kMaxTempoBpm;
+    };
     auto extractSectionTempos = [&](uint32_t startTick, uint32_t endTick) {
         std::vector<std::pair<uint32_t, uint32_t>> secList;
-        if (sortedTempos.size() < 2 || endTick <= startTick) return secList;
-        uint32_t activeAtStart = sortedTempos.front().mpqn;
+        if (sortedTempos.empty() || endTick <= startTick) return secList;
+        uint32_t activeAtStart = isValidTempo(sortedTempos.front().mpqn) ? sortedTempos.front().mpqn : 0u;
         for (const auto& tm : sortedTempos) {
-            if (tm.tick <= startTick && tm.mpqn > 0) activeAtStart = tm.mpqn;
+            if (tm.tick <= startTick && isValidTempo(tm.mpqn)) activeAtStart = tm.mpqn;
         }
         if (activeAtStart > 0) secList.emplace_back(0u, activeAtStart);
         for (const auto& tm : sortedTempos) {
-            if (tm.tick > startTick && tm.tick < endTick && tm.mpqn > 0) {
+            if (tm.tick > startTick && tm.tick < endTick && isValidTempo(tm.mpqn)) {
                 secList.emplace_back(tm.tick - startTick, tm.mpqn);
             }
         }
         // Retain when >= 2 distinct tempos exist in this section OR when the
         // section's active start tempo differs from the style base tempo
-        // (e.g., tempo switched right before an Intro/Ending marker).
+        // (e.g., tempo switched right before an Intro/Ending marker or fractional BPM like 120.4).
         bool hasDistinct = false;
         for (size_t k = 1; k < secList.size(); ++k) {
             if (secList[k].second != secList[0].second) { hasDistinct = true; break; }

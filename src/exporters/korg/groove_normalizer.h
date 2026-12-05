@@ -124,6 +124,69 @@ struct RubatoWarpMap {
     }
 };
 
+// Normalizes raw per-section (tick, mpqn) tempo entries identically for both
+// buildRubatoWarpMap() and independent_acceptance_gate.h:
+// filters mpqn == 0 and tick >= element_length_ticks, stable-sorts by tick,
+// and deduplicates equal-tick entries keeping only the last (SMF precedence).
+inline std::vector<std::pair<uint32_t, uint32_t>> normalizeSectionTempos(
+    const std::vector<std::pair<uint32_t, uint32_t>>& section_tempos,
+    uint32_t element_length_ticks) {
+    std::vector<std::pair<uint32_t, uint32_t>> valid_tempos;
+    valid_tempos.reserve(section_tempos.size());
+    for (const auto& [tk, mpqn] : section_tempos) {
+        if (mpqn == 0u || tk >= element_length_ticks) continue;
+        valid_tempos.emplace_back(tk, mpqn);
+    }
+    std::stable_sort(valid_tempos.begin(), valid_tempos.end(),
+                     [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<std::pair<uint32_t, uint32_t>> dedup;
+    dedup.reserve(valid_tempos.size());
+    for (const auto& kv : valid_tempos) {
+        if (!dedup.empty() && dedup.back().first == kv.first) {
+            dedup.back().second = kv.second;
+        } else {
+            dedup.push_back(kv);
+        }
+    }
+    return dedup;
+}
+
+inline bool tempoDiffersFromBaseMpqn(uint32_t mpqn, uint32_t base_mpqn) noexcept {
+    if (mpqn == 0u || base_mpqn == 0u || mpqn == base_mpqn) return false;
+    const double seg_bpm = 60'000'000.0 / static_cast<double>(mpqn);
+    const double base_bpm = 60'000'000.0 / static_cast<double>(base_mpqn);
+    return std::abs(seg_bpm - base_bpm) > 0.01;
+}
+
+// Single source of truth shared between buildRubatoWarpMap() and
+// independent_acceptance_gate.h: returns true iff the normalized tempo curve
+// has >= 2 distinct effective segments OR a single active segment differing
+// from base_mpqn by > 0.01 BPM.
+inline bool sectionNeedsRubatoWarp(
+    const std::vector<std::pair<uint32_t, uint32_t>>& section_tempos,
+    uint32_t element_length_ticks,
+    uint32_t base_mpqn) noexcept {
+    if (element_length_ticks < 2u || base_mpqn == 0u || section_tempos.empty()) return false;
+    try {
+        const auto dedup = normalizeSectionTempos(section_tempos, element_length_ticks);
+        if (dedup.empty()) return false;
+        std::vector<uint32_t> distinct_mpqns;
+        if (dedup.front().first > 0u) {
+            distinct_mpqns.push_back(base_mpqn);
+        }
+        for (const auto& [tk, mpqn] : dedup) {
+            (void)tk;
+            if (std::find(distinct_mpqns.begin(), distinct_mpqns.end(), mpqn) == distinct_mpqns.end()) {
+                distinct_mpqns.push_back(mpqn);
+            }
+        }
+        if (distinct_mpqns.size() >= 2u) return true;
+        return !distinct_mpqns.empty() && tempoDiffersFromBaseMpqn(distinct_mpqns[0], base_mpqn);
+    } catch (...) {
+        return false;
+    }
+}
+
 inline RubatoWarpMap buildRubatoWarpMap(
     uint32_t element_length_ticks,
     uint32_t bar_ticks,
@@ -137,23 +200,10 @@ inline RubatoWarpMap buildRubatoWarpMap(
         return map;
     }
     try {
-        std::vector<std::pair<uint32_t, uint32_t>> valid_tempos;
-        valid_tempos.reserve(section_tempos.size());
-        for (const auto& [tk, mpqn] : section_tempos) {
-            if (mpqn == 0u || tk >= element_length_ticks) continue;
-            valid_tempos.emplace_back(tk, mpqn);
+        if (!sectionNeedsRubatoWarp(section_tempos, element_length_ticks, base_mpqn)) {
+            return map;
         }
-        std::stable_sort(valid_tempos.begin(), valid_tempos.end(),
-                         [](const auto& a, const auto& b) { return a.first < b.first; });
-
-        std::vector<std::pair<uint32_t, uint32_t>> dedup;
-        for (const auto& kv : valid_tempos) {
-            if (!dedup.empty() && dedup.back().first == kv.first) {
-                dedup.back().second = kv.second;
-            } else {
-                dedup.push_back(kv);
-            }
-        }
+        const auto dedup = normalizeSectionTempos(section_tempos, element_length_ticks);
 
         std::vector<groove_detail::TempoSegment> segs;
         bool overflow = false;
@@ -189,23 +239,7 @@ inline RubatoWarpMap buildRubatoWarpMap(
             }
         }
 
-        std::vector<uint32_t> distinct_mpqns;
-        for (const auto& s : segs) {
-            if (std::find(distinct_mpqns.begin(), distinct_mpqns.end(), s.mpqn) == distinct_mpqns.end()) {
-                distinct_mpqns.push_back(s.mpqn);
-            }
-        }
-
-        // Allow a 1-segment warp when the section's single active tempo differs
-        // from the style base tempo (e.g., 120 BPM style with a 90 BPM Ending).
-        const bool singleDiffersFromBase = [&]() {
-            if (segs.empty() || segs[0].mpqn == 0u || base_mpqn == 0u || segs[0].mpqn == base_mpqn) return false;
-            const double seg_bpm = 60'000'000.0 / static_cast<double>(segs[0].mpqn);
-            const double base_bpm = 60'000'000.0 / static_cast<double>(base_mpqn);
-            return std::abs(seg_bpm - base_bpm) > 0.01;
-        }();
-
-        if (!overflow && !segs.empty() && (distinct_mpqns.size() >= 2u || singleDiffersFromBase)) {
+        if (!overflow && !segs.empty()) {
             const uint64_t base_m = static_cast<uint64_t>(base_mpqn);
             const uint64_t total_warped = groove_detail::roundDivHalfUpU64(running_acc, base_m);
             const uint64_t bt = static_cast<uint64_t>(bar_ticks);

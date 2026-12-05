@@ -2034,6 +2034,190 @@ void test_ccr05_round2_audit_regressions() {
               directOk && uasfExportOk && gateCatchesUnbaked);
     }
 
+    // ── T8h (R5 P2-1): Superseded same-tick tempo (90 then 120 BPM at same tick in 120 BPM Ending) ──
+    {
+        const uint16_t ppqn = 480;
+        const uint32_t bar = 4 * ppqn;
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 120.0);
+        addMeta(evs, 0, 0x06, "SFF1");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 11, 0, 0, 0);
+
+        addMeta(evs, 0, 0x06, "Main A");
+        addNote(evs, 0, 240, 9, 36, 100);
+        addNote(evs, 0, 480, 11, 60, 90);
+
+        // Ending A: 90 BPM immediately superseded by 120 BPM at the exact same tick (bar + 480).
+        addMeta(evs, bar, 0x06, "Ending A");
+        addNote(evs, bar, bar + 480, 11, 64, 90);
+        addTempo(evs, bar + 480, 90.0);
+        addTempo(evs, bar + 480, 120.0);
+        addNote(evs, bar + 960, bar + 1440, 11, 67, 88); // 384ppqn tick 768 (must stay unwarped!)
+
+        const fs::path pSty = work / "SYNTH_R5_P2_1_SAME_TICK_TEMPO.sty";
+        writeBytes(pSty, buildSty(ppqn, evs, bar * 2, {}));
+
+        importers::sff1::Sff1Reader reader;
+        importers::sff1::Sff1ToUasfMapper mapper;
+        const auto parsed = reader.parseFile(pSty.string());
+        const auto canon = mapper.map(parsed);
+        MapOptions opt = MapOptions::referenceTranslatorV1();
+        opt.section_tempos = sectionTemposFromSff1(parsed);
+        const auto mapped = mapToKorg(canon.style, opt);
+        const auto w = write(mapped.style);
+        const auto back = parse(w.bytes);
+        const auto vr = validator::validateBytes(w.bytes);
+        const std::string smfVerdict = evalDim11(canon.style, back.style, mapped.report, vr);
+
+        bool note67Unwarped = false;
+        uint32_t e1Len = 0;
+        for (const auto& el : back.style.elements) {
+            if (el.marker != "e1cv1") continue;
+            e1Len = el.length;
+            for (const auto& e : el.events) {
+                if ((e.status & 0xF0u) == 0x90u && (e.status & 0x0Fu) == 11 && e.d1 == 67 && e.d2 > 0) {
+                    note67Unwarped = (e.tick == 768u);
+                }
+            }
+        }
+
+        // Also test direct UASF tick-0 superseded tempo {{0, 666667}, {0, 500000}}
+        uasf::StyleDefinition uasfTick0 = canon.style;
+        for (auto& s : uasfTick0.sections) {
+            if (s.type == uasf::SectionType::Ending1) {
+                s.tempos = {{0u, 666667u}, {0u, 500000u}};
+            }
+        }
+        const auto mTick0 = mapToKorg(uasfTick0, MapOptions::referenceTranslatorV1());
+        const auto wTick0 = write(mTick0.style);
+        const auto bTick0 = parse(wTick0.bytes);
+        const auto vTick0 = validator::validateBytes(wTick0.bytes);
+        const std::string tick0Verdict = evalDim11(uasfTick0, bTick0.style, mTick0.report, vTick0);
+
+        CHECK("T8h (R5 P2-1): Superseded same-tick tempo (90->120 BPM) stays unwarped & PASSES Dim #11 with no false FAIL",
+              parsed.success && canon.success && mapped.ok && back.ok &&
+              mapped.report.rubato_baked_markers.count("e1cv1") == 0 &&
+              e1Len == 1536u && note67Unwarped && validate(back.style).empty() &&
+              smfVerdict == "PASS" &&
+              mTick0.ok && bTick0.ok && mTick0.report.rubato_baked_markers.count("e1cv1") == 0 &&
+              tick0Verdict == "PASS");
+    }
+
+    // ── T8i (R5 P2-2): Single fractional tempo event (120.4 BPM vs rounded 120 BPM UASF base) ──
+    {
+        const uint16_t ppqn = 480;
+        const uint32_t bar = 4 * ppqn; // 1920 source ticks (1536 ticks at 384 PPQN)
+        const uint32_t mpqn1204 = static_cast<uint32_t>(std::llround(60'000'000.0 / 120.4)); // 498339
+        std::vector<RawMidiEv> evs;
+        addTimeSig(evs, 0, 4, 4);
+        addTempo(evs, 0, 120.4); // ONLY ONE Set Tempo event in the entire style!
+        addMeta(evs, 0, 0x06, "SFF1");
+        addMeta(evs, 0, 0x06, "SInt");
+        addVoice(evs, 0, 9, 127, 0, 0);
+        addVoice(evs, 0, 11, 0, 0, 0);
+
+        addMeta(evs, 0, 0x06, "Main A");
+        addNote(evs, 0, 240, 9, 36, 100);
+        addNote(evs, 0, 480, 11, 60, 90);
+
+        // Ending A: 2 bars (source rel 0..3840 -> 384ppqn 0..3072)
+        // Event at source rel 2400 -> 384ppqn 1920 -> warped round(1920 * 498339 / 500000) = 1914
+        addMeta(evs, bar, 0x06, "Ending A");
+        addNote(evs, bar, bar + 480, 11, 64, 90);
+        addCc(evs, bar + 2400, 11, 64, 127);
+        addNote(evs, bar + 2400, bar + 2880, 11, 67, 88);
+        addCc(evs, bar + 2880, 11, 64, 0);
+
+        const fs::path pSty = work / "SYNTH_R5_P2_2_SINGLE_120_4_BPM.sty";
+        writeBytes(pSty, buildSty(ppqn, evs, bar * 3, {}));
+
+        importers::sff1::Sff1Reader reader;
+        importers::sff1::Sff1ToUasfMapper mapper;
+        const auto parsed = reader.parseFile(pSty.string());
+        const auto canon = mapper.map(parsed);
+        const auto sffTempos = sectionTemposFromSff1(parsed);
+
+        bool mapperKept1204 = false;
+        for (const auto& s : canon.style.sections) {
+            if (s.type == uasf::SectionType::Ending1 && s.tempos.size() == 1 &&
+                s.tempos[0].first == 0u && s.tempos[0].second == mpqn1204) {
+                mapperKept1204 = true;
+            }
+        }
+        const auto sit = sffTempos.find(uasf::SectionType::Ending1);
+        const bool routeKept1204 =
+            (sit != sffTempos.end() && sit->second.size() == 1 &&
+             sit->second[0].first == 0u && sit->second[0].second == mpqn1204);
+
+        auto verifyWarped1204 = [](const exporters::korg::Style& st, const validator::Result& vr) -> bool {
+            if (!validate(st).empty()) return false;
+            const auto* k10 = vr.find("KSV-010");
+            if (!k10 || k10->status != "PASS") return false;
+            const Element* e1 = nullptr;
+            for (const auto& el : st.elements) {
+                if (el.marker == "e1cv1") { e1 = &el; break; }
+            }
+            if (!e1 || e1->length != 3072u || (e1->length % 1536u) != 0u) return false;
+            uint32_t note67Tick = 0, cc64OnTick = 0;
+            bool sawNote67 = false, sawCc64On = false;
+            for (const auto& e : e1->events) {
+                const uint8_t hi = e.status & 0xF0u, ch = e.status & 0x0Fu;
+                if (ch != 11) continue;
+                if (hi == 0x90u && e.d1 == 67 && e.d2 > 0) { sawNote67 = true; note67Tick = e.tick; }
+                if (hi == 0xB0u && e.d1 == 64 && e.d2 >= 64) { sawCc64On = true; cc64OnTick = e.tick; }
+            }
+            // round(1920 * 498339 / 500000) = 1914 (vs unwarped 1920)
+            return sawNote67 && sawCc64On && note67Tick == 1914u && cc64OnTick == 1914u;
+        };
+
+        // Path 1: Direct export
+        MapOptions directOpt = MapOptions::referenceTranslatorV1();
+        directOpt.section_tempos = sffTempos;
+        const auto directMapped = mapToKorg(canon.style, directOpt);
+        const auto directW = write(directMapped.style);
+        const auto directBack = parse(directW.bytes);
+        const auto directV = validator::validateBytes(directW.bytes);
+        const bool directOk = directMapped.ok && directBack.ok &&
+                              directMapped.report.rubato_baked_markers.count("e1cv1") == 1 &&
+                              verifyWarped1204(directBack.style, directV) &&
+                              evalDim11(canon.style, directBack.style, directMapped.report, directV) == "PASS";
+
+        // Path 2: .uasf STMP save -> reopen -> exportPa5xSmf() + mapToKorg()
+        uasf::UasfSerializer ser;
+        uasf::UasfDeserializer de;
+        const auto serRes = ser.serialize(canon.style);
+        const auto deRes = de.deserialize(serRes.data);
+        bool uasfKept1204 = false;
+        if (deRes.success) {
+            for (const auto& s : deRes.style.sections) {
+                if (s.type == uasf::SectionType::Ending1 && s.tempos.size() == 1 &&
+                    s.tempos[0].first == 0u && s.tempos[0].second == mpqn1204) {
+                    uasfKept1204 = true;
+                }
+            }
+        }
+        const auto expB = style_edit::exportPa5xSmf(deRes.style);
+        const auto backB = parse(expB.bytes);
+        const auto vB = validator::validateBytes(expB.bytes);
+        const auto uasfMapped = mapToKorg(deRes.style, MapOptions::referenceTranslatorV1());
+        const auto uasfW = write(uasfMapped.style);
+        const auto uasfBack = parse(uasfW.bytes);
+        const auto uasfV = validator::validateBytes(uasfW.bytes);
+        const bool uasfExportOk = serRes.success && deRes.success && uasfKept1204 &&
+                                  expB.ok && backB.ok && verifyWarped1204(backB.style, vB) &&
+                                  uasfMapped.ok && uasfBack.ok &&
+                                  uasfMapped.report.rubato_baked_markers.count("e1cv1") == 1 &&
+                                  verifyWarped1204(uasfBack.style, uasfV) &&
+                                  evalDim11(deRes.style, uasfBack.style, uasfMapped.report, uasfV) == "PASS";
+
+        CHECK("T8i (R5 P2-2): Single 120.4 BPM tempo event retained & 1-segment-corrected on BOTH direct & .uasf STMP paths",
+              parsed.success && parsed.tempos.size() == 1 && canon.success && canon.style.tempo_bpm == 120u &&
+              mapperKept1204 && routeKept1204 && directOk && uasfExportOk);
+    }
+
     std::error_code ec;
     fs::remove_all(work, ec);
 }

@@ -10,6 +10,7 @@
 #include "engine/uasf/types.h"
 #include "exporters/korg/fidelity_ledger.h"
 #include "exporters/korg/genos_to_korg.h"
+#include "exporters/korg/groove_normalizer.h"
 #include "exporters/korg/pa5x_smf_validator.h"
 #include "exporters/korg/section_fingerprint.h"
 
@@ -308,12 +309,7 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
             : ((in.source && in.source->tempo_bpm > 0)
                 ? ((60'000'000u + in.source->tempo_bpm / 2) / in.source->tempo_bpm)
                 : 500000u);
-        auto tempoDiffersFromBase = [&](uint32_t mpqn) {
-            if (mpqn == 0u || baseMpqn == 0u || mpqn == baseMpqn) return false;
-            const double segBpm = 60'000'000.0 / static_cast<double>(mpqn);
-            const double baseBpm = 60'000'000.0 / static_cast<double>(baseMpqn);
-            return std::abs(segBpm - baseBpm) > 0.01;
-        };
+        const uint32_t dstPpqn = (in.final_style && in.final_style->ppqn > 0) ? in.final_style->ppqn : 384u;
 
         for (const auto& sec : in.source->sections) {
             const bool ie = (sec.type <= uasf::SectionType::Intro3) ||
@@ -321,20 +317,32 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
             if (!ie) continue;
             const char* m = korgMarkerFor(sec.type);
             if (!m) continue;
-            // Per-section tempo preservation check (independent of melodic track presence):
-            // verify THIS specific section marker `m` was baked whenever `sec.tempos` has >= 2
-            // distinct tempos OR a single active tempo differing from the style base tempo.
-            std::set<uint32_t> distinctMpqns;
-            bool differsFromBase = false;
-            for (const auto& [tk, mpqn] : sec.tempos) {
-                (void)tk;
-                if (mpqn > 0) {
-                    distinctMpqns.insert(mpqn);
-                    if (tempoDiffersFromBase(mpqn)) differsFromBase = true;
+            // Per-section tempo preservation check using the EXACT SAME shared helper as
+            // buildRubatoWarpMap() (same-tick deduplication keeping last + [0, len) clamp)
+            // so the gate and warper can never disagree.
+            if (!sec.tempos.empty()) {
+                const uint32_t srcRes = sec.resolution > 0
+                    ? sec.resolution
+                    : (in.source->resolution > 0 ? in.source->resolution : 480u);
+                const uint32_t num = sec.beats_per_bar > 0 ? sec.beats_per_bar : 4u;
+                const uint32_t den = sec.beat_note > 0 ? sec.beat_note : 4u;
+                const uint64_t barDst = static_cast<uint64_t>(dstPpqn) * 4ULL * num / den;
+                const uint64_t lenDst64 = barDst * std::max<uint32_t>(1u, sec.bars);
+                const uint32_t lenDst = (lenDst64 > std::numeric_limits<uint32_t>::max())
+                    ? std::numeric_limits<uint32_t>::max()
+                    : static_cast<uint32_t>(lenDst64);
+                std::vector<std::pair<uint32_t, uint32_t>> secTemposDst;
+                secTemposDst.reserve(sec.tempos.size());
+                for (const auto& [srcTk, mpqn] : sec.tempos) {
+                    const uint64_t dstTk = (static_cast<uint64_t>(srcTk) * dstPpqn + srcRes / 2u) / srcRes;
+                    if (dstTk < lenDst && mpqn > 0u) {
+                        secTemposDst.emplace_back(static_cast<uint32_t>(dstTk), mpqn);
+                    }
                 }
-            }
-            if ((distinctMpqns.size() >= 2u || differsFromBase) && !rep.rubato_baked_markers.count(m)) {
-                ++tempoDrops;
+                if (sectionNeedsRubatoWarp(secTemposDst, lenDst, baseMpqn) &&
+                    !rep.rubato_baked_markers.count(m)) {
+                    ++tempoDrops;
+                }
             }
 
             // Collect actual parsed output chord-driven pitch multisets and sorted (tick, pitch) pairs for marker `m`.
