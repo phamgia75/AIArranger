@@ -5,7 +5,11 @@
 #include "media/panative/stg_xml.h"
 
 #include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <locale>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,10 +22,22 @@ using roottree::Node;
 
 const char* kTrackRoleNames[] = {"Bass", "Drum", "Perc", "Acc1", "Acc2", "Acc3", "Acc4", "Acc5"};
 
+std::string formatCanonicalTempoBpm(double bpm) {
+    std::ostringstream o;
+    o.imbue(std::locale::classic());
+    const double rounded = std::round(bpm);
+    if (std::fabs(bpm - rounded) < 1e-6) {
+        o << static_cast<long long>(rounded);
+    } else {
+        o << std::fixed << std::setprecision(2) << bpm;
+    }
+    return o.str();
+}
+
 StgBuildResult fail(StgBuildError e, const std::string& s) {
     StgBuildResult r;
     r.error = e;
-    r.message = s;
+    r.message = sanitizeDiagnosticText(s, 384u);
     return r;
 }
 
@@ -292,11 +308,44 @@ StgBuildResult buildStructuralStg(const CanonicalStyle& s) {
         spec.pads[static_cast<size_t>(i)].name = "Pad" + std::to_string(i + 1);
     }
     Node root = styleTree(spec);
+    const std::string tempoStr = formatCanonicalTempoBpm(s.tempoBpm);
+    const std::string sigStr =
+        std::to_string(s.defaultMeter.numerator) + "/" + std::to_string(s.defaultMeter.denominator);
+
+    // Emit exact-once StageDescription.xml Tempo and Signature matching CanonicalStyle so
+    // structurally built .stg files satisfy NF-12A Family 1 mandatory presence invariants.
+    if (Node* stageDesc = child(root, "StageDescription.xml")) {
+        build::detail::X stparams{"PARAMS", {}, {}};
+        stparams.kids.push_back({"Setupscene", {{"scene", "1"}}, {}});
+        stparams.kids.push_back({"Tempo", {{"value", tempoStr}}, {}});
+        stparams.kids.push_back({"Signature", {{"value", sigStr}}, {}});
+        for (int t = 1; t <= 8; ++t) {
+            stparams.kids.push_back({"Track" + std::to_string(t) + "Params", {{"fxGroup", "0"}, {"mute", "0"}}, {}});
+        }
+        for (int p = 1; p <= 4; ++p) {
+            stparams.kids.push_back({"Pad" + std::to_string(p) + "Params", {{"mute", "0"}, {"trackroute", "3"}}, {}});
+        }
+        const build::detail::X stage{
+            "STAGE",
+            {{"type", "1"}, {"version", "1"}, {"release", "2"}},
+            {{"RESOURCE", {{"mainsessionname", "Main.ssn"}}, {}}, stparams}};
+        stageDesc->payload = build::detail::xml(stage);
+    }
 
     // Ensure SongStyle1.scn/SceneDescription.xml accurately records CanonicalStyle defaultMeter
-    // so non-4/4 styles built structurally are self-consistent when reused as minimal templates.
+    // and StyleClip ClipDescription.xml records exact-once Tempo@bpm so structurally built
+    // .stg files are self-consistent when reused as minimal templates.
     if (Node* main = child(root, "Main.ssn")) {
         if (Node* song = child(*main, "SongStyle1.scn")) {
+            if (Node* stc = child(*song, spec.name + ".stc")) {
+                if (Node* stcDesc = child(*stc, "ClipDescription.xml")) {
+                    const build::detail::X stcXml = build::detail::clip(
+                        "StyleClip", "7",
+                        {{"name", "Main.ssn"}, {"complement", "MFX.mid"}},
+                        {{"Tempo", {{"bpm", tempoStr}}, {}}});
+                    stcDesc->payload = build::detail::xml(stcXml);
+                }
+            }
             if (Node* songDesc = child(*song, "SceneDescription.xml")) {
                 int defPow = 0;
                 for (int d = s.defaultMeter.denominator; d > 1; d >>= 1) {
@@ -409,6 +458,7 @@ StgBuildResult patchStgTemplate(const std::string& input, const CanonicalStyle& 
         if (!compat.blockingReasons.empty()) {
             r.message += " — " + compat.blockingReasons.front();
         }
+        r.message = sanitizeDiagnosticText(r.message, 512u);
         r.templateCompatibility = std::move(compat);
         r.bytes.clear();
         return r;

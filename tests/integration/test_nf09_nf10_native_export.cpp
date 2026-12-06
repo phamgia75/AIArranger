@@ -243,9 +243,13 @@ bool addCompatibleChordTableInVar1Bass(const std::string& baseStg,
     if (pos == std::string::npos) return false;
     clipDesc->payload.insert(pos,
         "    <CHORD_TABLE>\n"
-        "      <Maj cv=\"1\" />\n"
-        "      <Min cv=\"1\" />\n"
-        "      <Dom7 cv=\"1\" />\n"
+        "      <Aug cv=\"1\" /><Aug7 cv=\"1\" /><Augmaj7 cv=\"1\" />\n"
+        "      <Dim cv=\"1\" /><Dim7 cv=\"1\" /><Dimmaj7 cv=\"1\" />\n"
+        "      <Dom7 cv=\"1\" /><Dom7b5 cv=\"1\" /><Dom7sus4 cv=\"1\" />\n"
+        "      <Maj cv=\"1\" /><Maj6 cv=\"1\" /><Maj7 cv=\"1\" /><Maj7b5 cv=\"1\" /><Maj7sus4 cv=\"1\" />\n"
+        "      <MajNo3 cv=\"1\" /><MajNo3No5 cv=\"1\" /><Majb5 cv=\"1\" />\n"
+        "      <Min cv=\"1\" /><Min6 cv=\"1\" /><Min7 cv=\"1\" /><Min7b5 cv=\"1\" /><Minmaj7 cv=\"1\" />\n"
+        "      <Sus2 cv=\"1\" /><Sus4 cv=\"1\" />\n"
         "    </CHORD_TABLE>\n  ");
     expectedClipXmlOut = clipDesc->payload;
     std::string err;

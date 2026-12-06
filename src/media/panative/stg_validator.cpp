@@ -1,17 +1,20 @@
 #include "media/panative/stg_validator.h"
-#include "media/panative/root_tree.h"
-#include "media/panative/kst_closure.h"
 #include "media/panative/canonical_style.h"
+#include "media/panative/kst_closure.h"
+#include "media/panative/root_tree.h"
+#include "media/panative/stg_template_audit.h"
 #include "media/panative/stg_xml.h"
-#include <map>
-#include <cstring>
-#include <tuple>
 #include <algorithm>
 #include <cctype>
+#include <cstring>
+#include <map>
+#include <tuple>
 namespace ai_arranger::media::panative {
 namespace {
 using Node = roottree::Node;
-StgValidationResult fail(StgValidationCode c, std::string e) { return {c, std::move(e)}; }
+StgValidationResult fail(StgValidationCode c, std::string e) {
+    return {c, sanitizeDiagnosticText(e, 320u)};
+}
 bool flatten(const Node& n, const std::string& path, std::map<std::string,const Node*>& nodes) {
     for (const auto& child : n.children) {
         if(child.name.empty() || child.name=="." || child.name==".." || child.name.find('/')!=std::string::npos || child.name.find('\\')!=std::string::npos) return false;
@@ -125,22 +128,46 @@ bool preserved(const Node& a,const Node& b,const std::string& path,const std::se
 }
 }
 StgValidationResult validateNativeStg(const std::string& bytes, bool hold) {
-    if (bytes.size() >= 4 && (bytes.compare(0,4,"MThd")==0 || bytes.compare(0,4,"RIFF")==0 || bytes.compare(0,2,"PK")==0))
-        return fail(StgValidationCode::DisguisedMidiRejected,"disguised non-RootTree input");
-    auto tree = roottree::parse(reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size());
-    if (!tree.ok) return fail(StgValidationCode::MalformedRootTree,tree.error);
-    std::map<std::string,const Node*> nodes;
-    if (!flatten(tree.root,"",nodes)) return fail(StgValidationCode::InvalidStructure,"duplicate node path");
-    for(const auto& [path,node]:nodes) {
-        const bool mid=suffixInsensitive(path,".mid"), xml=suffixInsensitive(path,".xml");
-        if((mid && (!suffix(path,".mid") || node->kind!=Node::Leaf)) || (xml && (!suffix(path,".xml") || node->kind!=Node::Leaf)))
-            return fail(StgValidationCode::InvalidStructure,"invalid MIDI or XML leaf name or kind");
+    // NF-12A P1-6: NATIVE_SOUND_WRITE_HOLD (User-bank rejection AND forbidden native sound
+    // artifact scanning) is strictly unconditional and CANNOT be disabled via hold=false.
+    (void)hold;
+    if (bytes.size() >= 4u && (bytes.compare(0u, 4u, "MThd") == 0 || bytes.compare(0u, 4u, "RIFF") == 0 ||
+                               bytes.compare(0u, 2u, "PK") == 0)) {
+        return fail(StgValidationCode::DisguisedMidiRejected, "disguised non-RootTree input");
     }
-    std::map<std::string,stgxml::Element> xmls;
-    for(const auto& [path,node]:nodes) if(node->kind==Node::Leaf && suffix(path,".xml")) {
-        stgxml::Element e; if(!stgxml::Parser(node->payload).parse(e) || !numericAttributes(e))
-            return fail(StgValidationCode::InvalidStructure,"malformed XML: "+path);
-        xmls.emplace(path,std::move(e));
+    auto tree = roottree::parse(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+    if (!tree.ok) {
+        return fail(StgValidationCode::MalformedRootTree, tree.error);
+    }
+    std::map<std::string, const Node*> nodes;
+    if (!flatten(tree.root, "", nodes)) {
+        return fail(StgValidationCode::InvalidStructure, "duplicate node path");
+    }
+    for (const auto& [path, node] : nodes) {
+        const bool mid = suffixInsensitive(path, ".mid");
+        const bool xml = suffixInsensitive(path, ".xml");
+        if ((mid && (!suffix(path, ".mid") || node->kind != Node::Leaf)) ||
+            (xml && (!suffix(path, ".xml") || node->kind != Node::Leaf))) {
+            return fail(StgValidationCode::InvalidStructure, "invalid MIDI or XML leaf name or kind");
+        }
+    }
+    std::map<std::string, stgxml::Element> xmls;
+    for (const auto& [path, node] : nodes) {
+        if (node->kind == Node::Leaf && suffix(path, ".xml")) {
+            stgxml::Element e;
+            if (!stgxml::Parser(node->payload).parse(e) || !numericAttributes(e)) {
+                return fail(StgValidationCode::InvalidStructure,
+                            "malformed XML: " + formatRootTreeDiagnosticPath(path));
+            }
+            xmls.emplace(path, std::move(e));
+        }
+    }
+    // Unconditional defense-in-depth scan for forbidden native sound artifacts (.PCG, .KMP,
+    // .KSF, .PCM, PCM/, PCM\, USERDK, OC31, KORF magic, entity/comment obfuscations).
+    std::string artifactOffender;
+    if (findForbiddenSoundArtifactInTree(tree.root, artifactOffender)) {
+        return fail(StgValidationCode::UserBankRejected,
+                    "forbidden native sound artifact under NATIVE_SOUND_WRITE_HOLD: " + artifactOffender);
     }
     auto stage=xmls.find("/StageDescription.xml"); auto song=nodes.find("/Main.ssn/SongStyle1.scn");
     if(stage==xmls.end() || stage->second.name!="STAGE" || !stgxml::equals(stage->second,"type","1") || !stgxml::equals(stage->second,"version","1") ||
@@ -180,15 +207,29 @@ StgValidationResult validateNativeStg(const std::string& bytes, bool hold) {
         midiFound=true; const auto& b=node->payload;
         if (b.size()<14 || uint8_t(b[12])!=1 || uint8_t(b[13])!=128) return fail(StgValidationCode::InvalidMidi,"MIDI leaf is not 384 PPQN");
         std::vector<closure::Select> selects; std::string error;
-        if (!closure::selects(reinterpret_cast<const uint8_t*>(b.data()),b.size(),selects,error)) return fail(StgValidationCode::InvalidMidi,error);
-        if(hold) { std::vector<SysexEvent> ignored; std::vector<BankEvent> banks;
-            if(!sysex(b,ignored,&banks))return fail(StgValidationCode::InvalidMidi,"invalid MIDI");
-            if(containsUserBank(banks))return fail(StgValidationCode::UserBankRejected,"native sound write hold");
+        if (!closure::selects(reinterpret_cast<const uint8_t*>(b.data()), b.size(), selects, error)) {
+            return fail(StgValidationCode::InvalidMidi, error);
         }
-        if (suffix(path,".pdc/Main.mid") && !tickZeroSelect(b)) return fail(StgValidationCode::InvalidMidi,"missing tick-zero channel 1 bank/program select");
+        {
+            std::vector<SysexEvent> ignored;
+            std::vector<BankEvent> banks;
+            if (!sysex(b, ignored, &banks)) {
+                return fail(StgValidationCode::InvalidMidi, "invalid MIDI");
+            }
+            if (containsUserBank(banks)) {
+                return fail(StgValidationCode::UserBankRejected, "native sound write hold");
+            }
+        }
+        if (suffix(path, ".pdc/Main.mid") && !tickZeroSelect(b)) {
+            return fail(StgValidationCode::InvalidMidi, "missing tick-zero channel 1 bank/program select");
+        }
         for (const auto& s : selects) {
-            if (s.msb<0 || s.lsb<0) return fail(StgValidationCode::InvalidMidi,"unresolved bank select");
-            if (hold && (s.msb==120 || s.msb==121) && s.lsb>=64 && s.lsb<=75) return fail(StgValidationCode::UserBankRejected,"native sound write hold");
+            if (s.msb < 0 || s.lsb < 0) {
+                return fail(StgValidationCode::InvalidMidi, "unresolved bank select");
+            }
+            if ((s.msb == 120 || s.msb == 121) && s.lsb >= 64 && s.lsb <= 75) {
+                return fail(StgValidationCode::UserBankRejected, "native sound write hold");
+            }
         }
     }
     if (!midiFound) return fail(StgValidationCode::InvalidStructure,"missing MIDI");
@@ -246,7 +287,10 @@ StgValidationResult verifyOpaqueLeavesPreserved(const std::string& before,const 
     if (!a.ok || !b.ok) return fail(StgValidationCode::MalformedRootTree,"invalid RootTree");
     std::map<std::string,const Node*> x,y;
     if (!flatten(a.root,"",x) || !flatten(b.root,"",y)) return fail(StgValidationCode::OpaqueLeafChanged,"invalid structure");
-    std::string path; if(!preserved(a.root,b.root,"",patched,path))return fail(StgValidationCode::OpaqueLeafChanged,path);
+    std::string path;
+    if (!preserved(a.root, b.root, "", patched, path)) {
+        return fail(StgValidationCode::OpaqueLeafChanged, formatRootTreeDiagnosticPath(path));
+    }
     return {};
 }
 }

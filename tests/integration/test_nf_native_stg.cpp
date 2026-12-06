@@ -25,10 +25,8 @@ int main() {
     head.push_back({0,6,std::string("\xf0\x05\x7e\x7f\x09\x01\xf7",7)});
     midi->payload=build::detail::smf(1,{build::detail::track(head,1536),build::detail::notesTrack({},1536)});
     auto* stageDesc=find(tree.root,"StageDescription.xml");
-    {
-        auto pos=stageDesc->payload.find("</PARAMS>"); assert(pos!=std::string::npos);
-        stageDesc->payload.insert(pos,"    <Tempo value=\"120\" />\n    <Signature value=\"4/4\" />\n  ");
-    }
+    assert(stageDesc!=nullptr && stageDesc->payload.find("<Tempo value=\"120\" />")!=std::string::npos &&
+           stageDesc->payload.find("<Signature value=\"4/4\" />")!=std::string::npos);
     std::string input; assert(roottree::write(tree.root,input,error)); assert(validateNativeStg(input).ok());
     s.elements[0].cvs[0].tracks[0].events[0].pitch=65;
     auto patched=patchStgTemplate(input,s); assert(patched.ok()); assert(validateNativeStg(patched.bytes).ok());

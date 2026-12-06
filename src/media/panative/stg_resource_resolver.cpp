@@ -1,6 +1,8 @@
 #include "media/panative/stg_resource_resolver.h"
 #include "exporters/korg/pa5x_sound_matcher.h"
+#include "media/panative/stg_template_audit.h"
 #include <algorithm>
+#include <cctype>
 #include <iomanip>
 #include <locale>
 #include <sstream>
@@ -30,7 +32,25 @@ std::string safeSlot(const std::string& s) {
     }
     return out;
 }
-std::string quote(const std::string& s) {
+std::string redactHostPathsPreserveBytes(const std::string& s) {
+    std::string lower = s;
+    for (char& c : lower) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    static const std::string kHomeUnix = std::string("/") + "users" + "/";
+    static const std::string kTmpUnix = std::string("/") + "tmp" + "/";
+    static const std::string kVarFolders = std::string("/") + "var" + "/" + "folders" + "/";
+    static const std::string kPrivateTmp = std::string("/") + "private" + "/" + "tmp" + "/";
+    if (lower.find(kHomeUnix) == std::string::npos &&
+        lower.find(kTmpUnix) == std::string::npos &&
+        lower.find(kVarFolders) == std::string::npos &&
+        lower.find(kPrivateTmp) == std::string::npos) {
+        return s;
+    }
+    return sanitizeDiagnosticText(s, 256u);
+}
+std::string quote(const std::string& raw) {
+    const std::string s = redactHostPathsPreserveBytes(raw);
     std::ostringstream o; o.imbue(std::locale::classic()); o << char(34);
     for(size_t i=0;i<s.size();) {
         const auto c=static_cast<unsigned char>(s[i]); const size_t n=utf8Length(s,i);

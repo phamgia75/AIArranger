@@ -43,6 +43,12 @@ bool isAsciiWordChar(char c) noexcept {
     return std::isalnum(u) != 0 || c == '_';
 }
 
+bool isPathTokenTerminator(char c) noexcept {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
+           c == '"' || c == '\'' || c == ')' || c == ']' ||
+           c == '}' || c == ',' || c == ';' || c == '<' || c == '>';
+}
+
 bool hasTokenWithBoundary(
     const std::string& text,
     const char* token,
@@ -267,53 +273,54 @@ bool containsForbiddenSoundArtifactNode(const Node& node, const std::string& pat
     if (node.kind != Node::Root) {
         const std::string lowerName = toLowerAscii(node.name);
         const std::string lowerPath = toLowerAscii(path);
+        const std::string safePath = formatRootTreeDiagnosticPath(path);
         if (lowerName == "pcm" ||
             endsWithAscii(lowerPath, "/pcm") ||
             containsForbiddenSoundToken(lowerName) ||
             containsForbiddenSoundToken(lowerPath)) {
-            offender = path;
+            offender = safePath;
             return true;
         }
         if (node.kind == Node::Leaf) {
             if (node.payload.size() >= 4u &&
                 (std::memcmp(node.payload.data(), "OC31", 4u) == 0 ||
                  std::memcmp(node.payload.data(), "KORF", 4u) == 0)) {
-                offender = path + " (forbidden sound container payload)";
+                offender = safePath + " (forbidden sound container payload)";
                 return true;
             }
             if (!endsWithAscii(lowerName, ".mid")) {
                 const bool isXml = endsWithAscii(lowerName, ".xml");
                 if (containsForbiddenSoundToken(toLowerAscii(node.payload))) {
-                    offender = path + " (forbidden sound/sample artifact reference in opaque leaf)";
+                    offender = safePath + " (forbidden sound/sample artifact reference in opaque leaf)";
                     return true;
                 }
                 std::string decodedRaw;
                 if (!decodeXmlEntitiesSinglePass(node.payload, false, decodedRaw)) {
-                    offender = path + " (malformed character reference in opaque leaf)";
+                    offender = safePath + " (malformed character reference in opaque leaf)";
                     return true;
                 }
                 if (containsForbiddenSoundToken(toLowerAscii(decodedRaw))) {
-                    offender = path + " (entity-encoded forbidden sound/sample artifact reference in opaque leaf)";
+                    offender = safePath + " (entity-encoded forbidden sound/sample artifact reference in opaque leaf)";
                     return true;
                 }
                 const std::string stripped = stripXmlCommentsAndPis(node.payload);
                 std::string decodedStripped;
                 if (!decodeXmlEntitiesSinglePass(stripped, isXml, decodedStripped)) {
-                    offender = path + " (malformed XML character reference in opaque XML leaf)";
+                    offender = safePath + " (malformed XML character reference in opaque XML leaf)";
                     return true;
                 }
                 if (containsForbiddenSoundToken(toLowerAscii(decodedStripped))) {
-                    offender = path + " (obfuscated forbidden sound/sample artifact reference in opaque leaf)";
+                    offender = safePath + " (obfuscated forbidden sound/sample artifact reference in opaque leaf)";
                     return true;
                 }
                 if (isXml) {
                     stgxml::Element parsedXml;
                     if (!stgxml::Parser(node.payload).parse(parsedXml)) {
-                        offender = path + " (malformed XML leaf)";
+                        offender = safePath + " (malformed XML leaf)";
                         return true;
                     }
                     if (xmlElementContainsForbiddenToken(parsedXml)) {
-                        offender = path + " (decoded XML attribute/element references forbidden sound/sample artifact)";
+                        offender = safePath + " (decoded XML attribute/element references forbidden sound/sample artifact)";
                         return true;
                     }
                 }
@@ -329,21 +336,39 @@ bool containsForbiddenSoundArtifactNode(const Node& node, const std::string& pat
     return false;
 }
 
-std::string sanitizeSummary(const std::string& raw, size_t maxLen = 96u) {
-    std::string out;
-    out.reserve(std::min(raw.size(), maxLen));
-    for (size_t i = 0u; i < raw.size() && out.size() < maxLen; ++i) {
-        const auto c = static_cast<unsigned char>(raw[i]);
-        if (c >= 0x20u && c <= 0x7Eu) {
-            out.push_back(static_cast<char>(c));
-        } else {
-            out.push_back('?');
+bool matchHostPathPrefixAt(const std::string& lower, size_t pos, size_t& matchedLenOut) {
+    // Construct host-path patterns dynamically without embedding literal host-path substrings.
+    static const std::vector<std::pair<std::string, bool>> kPatterns = {
+        {std::string("/") + "users" + "/", false},
+        {std::string("/") + "tmp" + "/", false},
+        {std::string("/") + "private" + "/" + "tmp" + "/", false},
+        {std::string("/") + "var" + "/" + "folders" + "/", false},
+        {std::string("/") + "home" + "/", false},
+        {std::string("users") + "/", true},
+        {std::string("users") + "\\", true},
+        {std::string("tmp") + "/", true},
+        {std::string("tmp") + "\\", true}
+    };
+
+    const bool leftBoundary = (pos == 0u || !isAsciiWordChar(lower[pos - 1u]));
+    for (const auto& [pat, needBoundary] : kPatterns) {
+        if (needBoundary && !leftBoundary) {
+            continue;
+        }
+        if (pos + pat.size() <= lower.size() && lower.compare(pos, pat.size(), pat) == 0) {
+            matchedLenOut = pat.size();
+            return true;
         }
     }
-    if (raw.size() > maxLen) {
-        out += "...";
+    // Windows drive path (e.g. C:\ or D:/) on a left word boundary.
+    if (leftBoundary && pos + 3u <= lower.size() &&
+        std::isalpha(static_cast<unsigned char>(lower[pos])) != 0 &&
+        lower[pos + 1u] == ':' &&
+        (lower[pos + 2u] == '\\' || lower[pos + 2u] == '/')) {
+        matchedLenOut = 3u;
+        return true;
     }
-    return out;
+    return false;
 }
 
 size_t utf8Length(const std::string& s, size_t pos) {
@@ -474,21 +499,63 @@ bool parseRootPitchClass(const std::string& raw, int& pcOut) {
     return false;
 }
 
-bool isMajorChordName(const std::string& raw) {
+// Strict spelling-alias normalizer strictly WITHIN each distinct chord quality.
+// NEVER equates a triad (Maj / Min) with a seventh chord (Maj7 / Min7) or sixth/sus/dim/aug chord.
+std::string normalizeChordQuality(const std::string& raw) {
     const std::string low = toLowerAscii(raw);
-    return low == "0" || low == "maj" || low == "major" || low == "maj7" || low == "major7";
+    if (low == "maj" || low == "major") return "Maj";
+    if (low == "maj7" || low == "major7") return "Maj7";
+    if (low == "maj6" || low == "major6" || low == "6") return "Maj6";
+    if (low == "maj7b5" || low == "major7b5") return "Maj7b5";
+    if (low == "maj7sus4" || low == "major7sus4") return "Maj7sus4";
+    if (low == "majb5" || low == "majorb5") return "Majb5";
+    if (low == "majno3" || low == "majorno3") return "MajNo3";
+    if (low == "majno3no5" || low == "majorno3no5") return "MajNo3No5";
+    if (low == "min" || low == "minor" || low == "m") return "Min";
+    if (low == "min7" || low == "minor7" || low == "m7") return "Min7";
+    if (low == "min6" || low == "minor6" || low == "m6") return "Min6";
+    if (low == "min7b5" || low == "minor7b5" || low == "m7b5") return "Min7b5";
+    if (low == "minmaj7" || low == "minormaj7" || low == "mmaj7") return "Minmaj7";
+    if (low == "dom7" || low == "dominant7" || low == "7") return "Dom7";
+    if (low == "dom7b5" || low == "7b5") return "Dom7b5";
+    if (low == "dom7sus4" || low == "7sus4") return "Dom7sus4";
+    if (low == "dim" || low == "diminished") return "Dim";
+    if (low == "dim7" || low == "diminished7") return "Dim7";
+    if (low == "dimmaj7") return "Dimmaj7";
+    if (low == "aug" || low == "augmented") return "Aug";
+    if (low == "aug7") return "Aug7";
+    if (low == "augmaj7") return "Augmaj7";
+    if (low == "sus2") return "Sus2";
+    if (low == "sus4") return "Sus4";
+    return {};
 }
 
-bool isCanonicalChordCompatible(const std::string& observedChord, const std::string& canonicalChord) {
-    const std::string obs = toLowerAscii(observedChord);
-    const std::string can = toLowerAscii(canonicalChord);
-    if (obs == can) {
-        return true;
+bool isCanonicalChordExactMatch(const std::string& observedChord, const std::string& canonicalChord) {
+    const std::string obsNorm = normalizeChordQuality(observedChord);
+    const std::string canNorm = normalizeChordQuality(canonicalChord);
+    return !obsNorm.empty() && !canNorm.empty() && obsNorm == canNorm;
+}
+
+// Key mode normalizer for OriginalKey@mode1/@mode2 (strict Major vs Minor mode only).
+std::string normalizeKeyMode(const std::string& raw) {
+    const std::string low = toLowerAscii(raw);
+    if (low == "maj" || low == "major") return "Maj";
+    if (low == "min" || low == "minor") return "Min";
+    return {};
+}
+
+std::string keyModeFromCanonicalChord(const std::string& canonicalChord) {
+    const std::string q = normalizeChordQuality(canonicalChord);
+    if (q == "Maj" || q == "Maj7" || q == "Maj6" || q == "Maj7b5" || q == "Maj7sus4" ||
+        q == "Majb5" || q == "MajNo3" || q == "MajNo3No5" || q == "Dom7" || q == "Dom7b5" ||
+        q == "Dom7sus4" || q == "Aug" || q == "Aug7" || q == "Augmaj7" || q == "Sus2" || q == "Sus4") {
+        return "Maj";
     }
-    if (isMajorChordName(can) && isMajorChordName(obs)) {
-        return true;
+    if (q == "Min" || q == "Min7" || q == "Min6" || q == "Min7b5" || q == "Minmaj7" ||
+        q == "Dim" || q == "Dim7" || q == "Dimmaj7") {
+        return "Min";
     }
-    return false;
+    return {};
 }
 
 bool isBoolFalseValue(const std::string& raw) {
@@ -546,7 +613,7 @@ struct MidiInspection {
     size_t trackCount = 0u;
     size_t noteCount = 0u;
     size_t nonBankChannelEventCount = 0u;
-    size_t extraTrackMusicalCount = 0u; // Musical or SysEx events on SMF track index >= 2
+    size_t extraTrackMusicalCount = 0u;
     bool hasUserBank = false;
     bool hasMusicalOrSysex = false;
     std::vector<ParsedSysexInfo> sysexEvents;
@@ -645,7 +712,6 @@ MidiInspection inspectMidiLeaf(const std::string& bytes) {
                 info.status = b0;
                 info.payloadLen = slen;
 
-                // Standard GM System On (7E 7F 09 01 F7) or GM2 System On (7E 7F 09 03 F7) at track 0 tick 0.
                 if (b0 == 0xF0u && trackIdx == 0u && tick == 0u && slen == 5u &&
                     payload[0] == 0x7Eu && payload[1] == 0x7Fu && payload[2] == 0x09u &&
                     (payload[3] == 0x01u || payload[3] == 0x03u) && payload[4] == 0xF7u) {
@@ -747,13 +813,13 @@ public:
              StgAssumptionFamily family,
              const std::string& reason) {
         StgTemplateFieldFinding f;
-        f.path = path;
-        f.valueSummary = sanitizeSummary(valueSummary);
+        f.path = sanitizeDiagnosticText(path, 256u);
+        f.valueSummary = sanitizeDiagnosticText(valueSummary, 96u);
         f.category = category;
         f.activelyPatched = activelyPatched;
         f.verdict = verdict;
         f.family = family;
-        f.reason = sanitizeSummary(reason, 220u);
+        f.reason = sanitizeDiagnosticText(reason, 240u);
 
         switch (category) {
             case StgFieldCategory::VerifiedInvariant: ++rep_.verifiedInvariantCount; break;
@@ -805,7 +871,7 @@ private:
             }
         }
         if (rep_.blockingReasons.size() < 64u) {
-            rep_.blockingReasons.push_back(detail);
+            rep_.blockingReasons.push_back(sanitizeDiagnosticText(detail, 320u));
         }
     }
 
@@ -827,6 +893,40 @@ void rejectUnknownAttrs(
     }
 }
 
+void requireNoContainerText(
+    AuditRecorder& rec,
+    const std::string& xmlPrefix,
+    const stgxml::Element& el,
+    StgAssumptionFamily family = StgAssumptionFamily::UnknownExtensionsAndScenes) {
+    if (el.hasNonWhitespaceText) {
+        rec.add(xmlPrefix + "#text", "non-whitespace text", StgFieldCategory::Unknown, false,
+                StgCompatibilityVerdict::BlockedUnverifiedOpaque, family,
+                "unexpected non-whitespace character data inside XML container element");
+    }
+}
+
+bool requireEmptyScalarElement(
+    AuditRecorder& rec,
+    const std::string& xmlPrefix,
+    const stgxml::Element& el,
+    StgAssumptionFamily family = StgAssumptionFamily::UnknownExtensionsAndScenes) {
+    bool clean = true;
+    if (!el.children.empty()) {
+        clean = false;
+        rec.add(xmlPrefix, "unexpected_children=" + std::to_string(el.children.size()),
+                StgFieldCategory::Unknown, false,
+                StgCompatibilityVerdict::BlockedUnverifiedOpaque, family,
+                "unexpected child element(s) inside allowlisted scalar XML element");
+    }
+    if (el.hasNonWhitespaceText) {
+        clean = false;
+        rec.add(xmlPrefix + "#text", "non-whitespace text", StgFieldCategory::Unknown, false,
+                StgCompatibilityVerdict::BlockedUnverifiedOpaque, family,
+                "unexpected non-whitespace text content inside allowlisted scalar XML element");
+    }
+    return clean;
+}
+
 void auditEQSetting(AuditRecorder& rec,
                     const std::string& xmlPrefix,
                     const stgxml::Element& el,
@@ -840,11 +940,7 @@ void auditEQSetting(AuditRecorder& rec,
         "bypass", "dryOff", "highGain", "lowGain", "midFreq", "midGain", "trim"
     };
     rejectUnknownAttrs(rec, xmlPrefix, el, kAllowed);
-    if (!el.children.empty()) {
-        rec.add(xmlPrefix, "children=" + std::to_string(el.children.size()), StgFieldCategory::Unknown, false,
-                StgCompatibilityVerdict::BlockedUnverifiedOpaque, StgAssumptionFamily::UnknownExtensionsAndScenes,
-                "unexpected child nodes inside EQSetting");
-    }
+    const bool scalarClean = requireEmptyScalarElement(rec, xmlPrefix, el, mismatchFamily);
     bool allBaseline = true;
     std::string diff;
     for (const auto& [k, exp] : kExpected) {
@@ -857,11 +953,11 @@ void auditEQSetting(AuditRecorder& rec,
             diff += k + "=" + (v ? *v : std::string("<missing>"));
         }
     }
-    if (allBaseline) {
+    if (allBaseline && scalarClean) {
         rec.add(xmlPrefix, "baseline(trim=99,gains=0)", StgFieldCategory::VerifiedInvariant, false,
                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                 "observed baseline EQSetting matches invariant defaults");
-    } else {
+    } else if (!allBaseline) {
         rec.add(xmlPrefix, diff, mismatchCat, false,
                 StgCompatibilityVerdict::BlockedContradiction, mismatchFamily,
                 "non-baseline EQSetting override cannot be safely inherited");
@@ -881,6 +977,7 @@ void auditMidiEffectBaseline(AuditRecorder& rec,
         "attenuation", "deltatime", "interval", "repetitions", "type", "wetonly"
     };
     rejectUnknownAttrs(rec, xmlPrefix, el, kAllowed);
+    const bool scalarClean = requireEmptyScalarElement(rec, xmlPrefix, el, mismatchFamily);
     bool allBaseline = true;
     std::string diff;
     for (const auto& [k, exp] : kExpected) {
@@ -893,11 +990,11 @@ void auditMidiEffectBaseline(AuditRecorder& rec,
             diff += k + "=" + (v ? *v : std::string("<missing>"));
         }
     }
-    if (allBaseline && el.children.empty()) {
+    if (allBaseline && scalarClean) {
         rec.add(xmlPrefix, "baseline(type=0,wetonly=no)", StgFieldCategory::VerifiedInvariant, false,
                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                 "observed baseline MidiEffect matches invariant defaults");
-    } else {
+    } else if (!allBaseline) {
         rec.add(xmlPrefix, diff.empty() ? "non-baseline" : diff, mismatchCat, false,
                 StgCompatibilityVerdict::BlockedContradiction, mismatchFamily,
                 "non-baseline MidiEffect override cannot be safely inherited");
@@ -911,12 +1008,13 @@ void auditOctaveTuning(AuditRecorder& rec,
                        StgAssumptionFamily mismatchFamily) {
     static const std::set<std::string> kAllowed = {"tracks"};
     rejectUnknownAttrs(rec, xmlPrefix, el, kAllowed, mismatchFamily);
+    const bool scalarClean = requireEmptyScalarElement(rec, xmlPrefix, el, mismatchFamily);
     const auto* tr = stgxml::attr(el, "tracks");
-    if (tr && *tr == "0" && el.children.empty()) {
+    if (tr && *tr == "0" && scalarClean) {
         rec.add(xmlPrefix + "@tracks", "0", StgFieldCategory::VerifiedInvariant, false,
                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                 "neutral OctaveTuning tracks=0 matches verified invariant");
-    } else {
+    } else if (!tr || *tr != "0") {
         rec.add(xmlPrefix, tr ? ("tracks=" + *tr) : "missing tracks", mismatchCat, false,
                 StgCompatibilityVerdict::BlockedContradiction, mismatchFamily,
                 "non-neutral OctaveTuning override contradicts canonical neutral tuning");
@@ -936,6 +1034,7 @@ void auditStageDescription(AuditRecorder& rec,
     }
 
     rejectUnknownAttrs(rec, base, root, {"type", "version", "release"});
+    requireNoContainerText(rec, base, root);
     const bool validVersion =
         stgxml::equals(root, "type", "1") &&
         stgxml::equals(root, "version", "1") &&
@@ -955,6 +1054,10 @@ void auditStageDescription(AuditRecorder& rec,
 
     bool sawResource = false;
     bool sawParams = false;
+    bool sawTempo = false;
+    bool sawSignature = false;
+    bool sawSetupScene = false;
+
     for (const auto& ch : root.children) {
         if (ch.name == "RESOURCE") {
             if (sawResource) {
@@ -965,11 +1068,13 @@ void auditStageDescription(AuditRecorder& rec,
             }
             sawResource = true;
             rejectUnknownAttrs(rec, base + "/RESOURCE", ch, {"mainsessionname"});
-            if (stgxml::equals(ch, "mainsessionname", "Main.ssn") && ch.children.empty()) {
+            const bool clean = requireEmptyScalarElement(rec, base + "/RESOURCE", ch,
+                                                         StgAssumptionFamily::EmbeddedResourcesAndHold);
+            if (stgxml::equals(ch, "mainsessionname", "Main.ssn") && clean) {
                 rec.add(base + "/RESOURCE@mainsessionname", "Main.ssn", StgFieldCategory::VerifiedInvariant, false,
                         StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                         "verified Main.ssn root session link");
-            } else {
+            } else if (!stgxml::equals(ch, "mainsessionname", "Main.ssn")) {
                 rec.add(base + "/RESOURCE", "invalid mainsessionname", StgFieldCategory::ResourceSpecific, false,
                         StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
                         "unexpected STAGE mainsessionname link");
@@ -988,12 +1093,9 @@ void auditStageDescription(AuditRecorder& rec,
             }
             sawParams = true;
             rejectUnknownAttrs(rec, base + "/PARAMS", ch, {});
+            requireNoContainerText(rec, base + "/PARAMS", ch);
 
-            bool sawTempo = false;
-            bool sawSignature = false;
-            bool sawSetupScene = false;
             std::set<std::string> seenParamChildren;
-
             for (const auto& p : ch.children) {
                 const std::string pPath = base + "/PARAMS/" + p.name;
                 if (p.name == "Tempo") {
@@ -1005,6 +1107,8 @@ void auditStageDescription(AuditRecorder& rec,
                     }
                     sawTempo = true;
                     rejectUnknownAttrs(rec, pPath, p, {"value"}, StgAssumptionFamily::StageTempoSignature);
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::StageTempoSignature);
                     const auto* val = stgxml::attr(p, "value");
                     double bpm = 0.0;
                     if (!val || !parseDoubleStrict(*val, bpm) || std::fabs(bpm - style.tempoBpm) > 0.01) {
@@ -1012,7 +1116,7 @@ void auditStageDescription(AuditRecorder& rec,
                                 StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::StageTempoSignature,
                                 "StageDescription.xml Tempo disagrees with CanonicalStyle tempo (" +
                                     std::to_string(static_cast<int>(std::llround(style.tempoBpm))) + " BPM)");
-                    } else {
+                    } else if (clean) {
                         rec.add(pPath + "@value", *val, StgFieldCategory::StyleSpecific, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "StageDescription.xml Tempo matches CanonicalStyle tempo");
@@ -1026,6 +1130,8 @@ void auditStageDescription(AuditRecorder& rec,
                     }
                     sawSignature = true;
                     rejectUnknownAttrs(rec, pPath, p, {"value"}, StgAssumptionFamily::StageTempoSignature);
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::StageTempoSignature);
                     const auto* val = stgxml::attr(p, "value");
                     const std::string expectedSig =
                         std::to_string(style.defaultMeter.numerator) + "/" +
@@ -1034,7 +1140,7 @@ void auditStageDescription(AuditRecorder& rec,
                         rec.add(pPath + "@value", val ? *val : "<missing>", StgFieldCategory::StyleSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::StageTempoSignature,
                                 "StageDescription.xml Signature contradicts CanonicalStyle meter (" + expectedSig + ")");
-                    } else {
+                    } else if (clean) {
                         rec.add(pPath + "@value", *val, StgFieldCategory::StyleSpecific, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "StageDescription.xml Signature matches CanonicalStyle default meter");
@@ -1048,11 +1154,13 @@ void auditStageDescription(AuditRecorder& rec,
                     }
                     sawSetupScene = true;
                     rejectUnknownAttrs(rec, pPath, p, {"scene"}, StgAssumptionFamily::SyncInitialization);
-                    if (stgxml::equals(p, "scene", "1") && p.children.empty()) {
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::SyncInitialization);
+                    if (stgxml::equals(p, "scene", "1") && clean) {
                         rec.add(pPath + "@scene", "1", StgFieldCategory::VerifiedInvariant, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "Setupscene scene=1 targets SongStyle1.scn invariant");
-                    } else {
+                    } else if (!stgxml::equals(p, "scene", "1")) {
                         const auto* sv = stgxml::attr(p, "scene");
                         rec.add(pPath + "@scene", sv ? *sv : "<missing>", StgFieldCategory::StyleSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::SyncInitialization,
@@ -1081,17 +1189,19 @@ void auditStageDescription(AuditRecorder& rec,
                         continue;
                     }
                     rejectUnknownAttrs(rec, pPath, p, {"fxGroup", "mute"}, StgAssumptionFamily::TrackRoutingAndSettings);
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::TrackRoutingAndSettings);
                     const bool isStyleTrack = (trackNum >= 9 && trackNum <= 16);
                     const StgFieldCategory cat =
                         isStyleTrack ? StgFieldCategory::StyleSpecific : StgFieldCategory::VerifiedInvariant;
                     const auto* mute = stgxml::attr(p, "mute");
                     const auto* fx = stgxml::attr(p, "fxGroup");
-                    if (mute && *mute == "0" && fx && *fx == "0" && p.children.empty()) {
+                    if (mute && *mute == "0" && fx && *fx == "0" && clean) {
                         rec.add(pPath, "fxGroup=0,mute=0", cat, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 isStyleTrack ? "neutral Stage style track params (unmuted, fxGroup=0)"
                                              : "verified invariant Track1..8Params baseline");
-                    } else {
+                    } else if (!mute || *mute != "0" || !fx || *fx != "0") {
                         const std::string valSum =
                             "fxGroup=" + (fx ? *fx : std::string("<missing>")) +
                             ",mute=" + (mute ? *mute : std::string("<missing>"));
@@ -1114,11 +1224,13 @@ void auditStageDescription(AuditRecorder& rec,
                     }
                     rejectUnknownAttrs(rec, pPath, p, {"mute", "trackroute"},
                                        StgAssumptionFamily::EmbeddedResourcesAndHold);
-                    if (stgxml::equals(p, "mute", "0") && stgxml::equals(p, "trackroute", "3") && p.children.empty()) {
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::EmbeddedResourcesAndHold);
+                    if (stgxml::equals(p, "mute", "0") && stgxml::equals(p, "trackroute", "3") && clean) {
                         rec.add(pPath, "mute=0,trackroute=3", StgFieldCategory::VerifiedInvariant, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "observed baseline Pad1..4Params invariant");
-                    } else {
+                    } else if (!stgxml::equals(p, "mute", "0") || !stgxml::equals(p, "trackroute", "3")) {
                         rec.add(pPath, "non-baseline pad params", StgFieldCategory::ResourceSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction,
                                 StgAssumptionFamily::EmbeddedResourcesAndHold,
@@ -1138,6 +1250,33 @@ void auditStageDescription(AuditRecorder& rec,
                     "unknown child element in StageDescription.xml");
         }
     }
+
+    if (!sawResource) {
+        rec.add(base + "/RESOURCE", "missing", StgFieldCategory::ResourceSpecific, false,
+                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
+                "StageDescription.xml missing required RESOURCE element");
+    }
+    if (!sawParams) {
+        rec.add(base + "/PARAMS", "missing", StgFieldCategory::StyleSpecific, false,
+                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::StageTempoSignature,
+                "StageDescription.xml missing required PARAMS block");
+    } else {
+        if (!sawTempo) {
+            rec.add(base + "/PARAMS/Tempo", "missing", StgFieldCategory::StyleSpecific, false,
+                    StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::StageTempoSignature,
+                    "StageDescription.xml missing required Tempo element");
+        }
+        if (!sawSignature) {
+            rec.add(base + "/PARAMS/Signature", "missing", StgFieldCategory::StyleSpecific, false,
+                    StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::StageTempoSignature,
+                    "StageDescription.xml missing required Signature element");
+        }
+        if (!sawSetupScene) {
+            rec.add(base + "/PARAMS/Setupscene", "missing", StgFieldCategory::StyleSpecific, false,
+                    StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::SyncInitialization,
+                    "StageDescription.xml missing required Setupscene element");
+        }
+    }
 }
 
 void auditMainSessionDescription(AuditRecorder& rec,
@@ -1151,6 +1290,7 @@ void auditMainSessionDescription(AuditRecorder& rec,
         return;
     }
     rejectUnknownAttrs(rec, base, root, {"maxscenes", "maxtracks"});
+    requireNoContainerText(rec, base, root);
     if (stgxml::equals(root, "maxscenes", "71") && stgxml::equals(root, "maxtracks", "28")) {
         rec.add(base, "maxscenes=71,maxtracks=28", StgFieldCategory::VerifiedInvariant, false,
                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
@@ -1170,29 +1310,43 @@ void auditMainSessionDescription(AuditRecorder& rec,
         {"KbdSet4.scn", "28"}
     };
 
+    bool sawParams = false;
+    bool sawSongStyleLink = false;
     for (const auto& ch : root.children) {
         if (ch.name == "RESOURCE") {
             rejectUnknownAttrs(rec, base + "/RESOURCE", ch, {"name", "scenenum"});
+            const bool clean = requireEmptyScalarElement(rec, base + "/RESOURCE", ch);
             const auto* name = stgxml::attr(ch, "name");
             const auto* num = stgxml::attr(ch, "scenenum");
             const auto it = name ? kAllowedScenes.find(*name) : kAllowedScenes.end();
-            if (it != kAllowedScenes.end() && num && *num == it->second && ch.children.empty()) {
+            if (it != kAllowedScenes.end() && num && *num == it->second && clean) {
+                if (*name == "SongStyle1.scn") {
+                    sawSongStyleLink = true;
+                }
                 rec.add(base + "/RESOURCE[" + *name + "]", "scenenum=" + *num,
                         StgFieldCategory::VerifiedInvariant, false,
                         StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                         "verified top-level scene slot link");
-            } else {
+            } else if (it == kAllowedScenes.end() || !num || *num != it->second) {
                 rec.add(base + "/RESOURCE", name ? *name : "<missing>", StgFieldCategory::Unknown, false,
                         StgCompatibilityVerdict::BlockedUnverifiedOpaque,
                         StgAssumptionFamily::UnknownExtensionsAndScenes,
                         "unexpected or mismatched top-level scene resource link");
             }
         } else if (ch.name == "PARAMS") {
+            if (sawParams) {
+                rec.add(base + "/PARAMS", "duplicate", StgFieldCategory::Unknown, false,
+                        StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::UnknownExtensionsAndScenes,
+                        "duplicate Main.ssn SESSION/PARAMS element");
+                continue;
+            }
+            sawParams = true;
             rejectUnknownAttrs(rec, base + "/PARAMS", ch, {});
+            requireNoContainerText(rec, base + "/PARAMS", ch);
             for (const auto& p : ch.children) {
                 const std::string pPath = base + "/PARAMS/" + p.name;
                 if (p.name == "NextClips" || p.name == "NextScenes") {
-                    if (p.attrs.empty() && p.children.empty()) {
+                    if (p.attrs.empty() && p.children.empty() && !p.hasNonWhitespaceText) {
                         rec.add(pPath, "empty", StgFieldCategory::VerifiedInvariant, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "empty " + p.name + " matches neutral baseline");
@@ -1216,6 +1370,16 @@ void auditMainSessionDescription(AuditRecorder& rec,
                     "unknown child element in Main.ssn/SessionDescription.xml");
         }
     }
+    if (!sawSongStyleLink) {
+        rec.add(base + "/RESOURCE[SongStyle1.scn]", "missing", StgFieldCategory::Unknown, false,
+                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::UnknownExtensionsAndScenes,
+                "Main.ssn/SessionDescription.xml missing SongStyle1.scn resource link");
+    }
+    if (!sawParams) {
+        rec.add(base + "/PARAMS", "missing", StgFieldCategory::StyleSpecific, false,
+                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::SyncInitialization,
+                "Main.ssn/SessionDescription.xml missing required PARAMS block");
+    }
 }
 
 void auditSongStyleSceneDescription(AuditRecorder& rec,
@@ -1230,12 +1394,27 @@ void auditSongStyleSceneDescription(AuditRecorder& rec,
         return;
     }
     rejectUnknownAttrs(rec, base, root, {});
+    requireNoContainerText(rec, base, root);
+
+    bool sawResource = false;
+    bool sawParams = false;
+    bool sawTs = false;
+
     for (const auto& ch : root.children) {
         if (ch.name == "RESOURCE") {
+            if (sawResource) {
+                rec.add(base + "/RESOURCE", "duplicate", StgFieldCategory::TrackSpecific, false,
+                        StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::TrackRoutingAndSettings,
+                        "duplicate SongStyle1.scn RESOURCE element");
+                continue;
+            }
+            sawResource = true;
             static const std::set<std::string> kResAttrs = {
                 "name", "numoftracks", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10", "type"
             };
             rejectUnknownAttrs(rec, base + "/RESOURCE", ch, kResAttrs, StgAssumptionFamily::TrackRoutingAndSettings);
+            const bool clean =
+                requireEmptyScalarElement(rec, base + "/RESOURCE", ch, StgAssumptionFamily::TrackRoutingAndSettings);
             bool routingOk = stgxml::equals(ch, "type", "StyleClip") &&
                              stgxml::equals(ch, "numoftracks", "10") &&
                              stgxml::equals(ch, "t9", "27") &&
@@ -1245,23 +1424,40 @@ void auditSongStyleSceneDescription(AuditRecorder& rec,
                     routingOk = false;
                 }
             }
-            if (routingOk && ch.children.empty()) {
+            if (routingOk && clean) {
                 rec.add(base + "/RESOURCE", "StyleClip t1..t8=9..16,t9=27,t10=25",
                         StgFieldCategory::VerifiedInvariant, false,
                         StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                         "verified SongStyle1 track routing table");
-            } else {
+            } else if (!routingOk) {
                 rec.add(base + "/RESOURCE", "non-baseline routing", StgFieldCategory::TrackSpecific, false,
                         StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::TrackRoutingAndSettings,
                         "SongStyle1.scn RESOURCE track routing deviates from verified t1..t8=9..16 mapping");
             }
         } else if (ch.name == "PARAMS") {
+            if (sawParams) {
+                rec.add(base + "/PARAMS", "duplicate", StgFieldCategory::StyleSpecific, false,
+                        StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::StageTempoSignature,
+                        "duplicate SongStyle1.scn PARAMS block");
+                continue;
+            }
+            sawParams = true;
             rejectUnknownAttrs(rec, base + "/PARAMS", ch, {});
+            requireNoContainerText(rec, base + "/PARAMS", ch);
             for (const auto& p : ch.children) {
                 const std::string pPath = base + "/PARAMS/" + p.name;
                 if (p.name == "TimeSignature") {
+                    if (sawTs) {
+                        rec.add(pPath, "duplicate", StgFieldCategory::StyleSpecific, false,
+                                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::StageTempoSignature,
+                                "duplicate SongStyle1.scn TimeSignature element");
+                        continue;
+                    }
+                    sawTs = true;
                     rejectUnknownAttrs(rec, pPath, p, {"beatsubdivisions", "denominator", "numerator"},
                                        StgAssumptionFamily::StageTempoSignature);
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::StageTempoSignature);
                     unsigned num = 0u;
                     unsigned denPow = 0u;
                     unsigned sub = 0u;
@@ -1280,7 +1476,7 @@ void auditSongStyleSceneDescription(AuditRecorder& rec,
                                 "SongStyle1.scn TimeSignature disagrees with CanonicalStyle default meter (" +
                                     std::to_string(style.defaultMeter.numerator) + "/" +
                                     std::to_string(style.defaultMeter.denominator) + ")");
-                    } else {
+                    } else if (clean) {
                         rec.add(pPath, std::to_string(num) + "/" + std::to_string(1u << denPow),
                                 StgFieldCategory::StyleSpecific, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
@@ -1303,6 +1499,21 @@ void auditSongStyleSceneDescription(AuditRecorder& rec,
                     "unknown child element in SongStyle1.scn/SceneDescription.xml");
         }
     }
+
+    if (!sawResource) {
+        rec.add(base + "/RESOURCE", "missing", StgFieldCategory::TrackSpecific, false,
+                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::TrackRoutingAndSettings,
+                "SongStyle1.scn/SceneDescription.xml missing required RESOURCE element");
+    }
+    if (!sawParams) {
+        rec.add(base + "/PARAMS", "missing", StgFieldCategory::StyleSpecific, false,
+                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::StageTempoSignature,
+                "SongStyle1.scn/SceneDescription.xml missing required PARAMS block");
+    } else if (!sawTs) {
+        rec.add(base + "/PARAMS/TimeSignature", "missing", StgFieldCategory::StyleSpecific, false,
+                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::StageTempoSignature,
+                "SongStyle1.scn/SceneDescription.xml missing required TimeSignature element");
+    }
 }
 
 void auditStyleClipDescription(AuditRecorder& rec,
@@ -1317,6 +1528,7 @@ void auditStyleClipDescription(AuditRecorder& rec,
         return;
     }
     rejectUnknownAttrs(rec, base, root, {"type", "version", "release"});
+    requireNoContainerText(rec, base, root);
     if (stgxml::equals(root, "type", "StyleClip") &&
         stgxml::equals(root, "version", "0") &&
         stgxml::equals(root, "release", "7")) {
@@ -1329,24 +1541,44 @@ void auditStyleClipDescription(AuditRecorder& rec,
                 "StyleClip type/version/release outside verified v0 r7");
     }
 
+    bool sawResource = false;
+    bool sawParams = false;
+    bool sawTempo = false;
+
     for (const auto& ch : root.children) {
         if (ch.name == "RESOURCE") {
+            if (sawResource) {
+                rec.add(base + "/RESOURCE", "duplicate", StgFieldCategory::ResourceSpecific, false,
+                        StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
+                        "duplicate StyleClip RESOURCE element");
+                continue;
+            }
+            sawResource = true;
             rejectUnknownAttrs(rec, base + "/RESOURCE", ch, {"name", "complement"});
+            const bool clean =
+                requireEmptyScalarElement(rec, base + "/RESOURCE", ch, StgAssumptionFamily::EmbeddedResourcesAndHold);
             const bool nameOk = stgxml::equals(ch, "name", "Main.ssn");
             const auto* comp = stgxml::attr(ch, "complement");
             const bool compOk = (!comp || *comp == "MFX.mid");
-            if (nameOk && compOk && ch.children.empty()) {
+            if (nameOk && compOk && clean) {
                 rec.add(base + "/RESOURCE", "name=Main.ssn,complement=MFX.mid", StgFieldCategory::VerifiedInvariant,
                         false, StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                         "verified StyleClip resource link");
-            } else {
+            } else if (!nameOk || !compOk) {
                 rec.add(base + "/RESOURCE", "unexpected link", StgFieldCategory::ResourceSpecific, false,
                         StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
                         "unexpected StyleClip RESOURCE link");
             }
         } else if (ch.name == "PARAMS") {
+            if (sawParams) {
+                rec.add(base + "/PARAMS", "duplicate", StgFieldCategory::StyleSpecific, false,
+                        StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::StageTempoSignature,
+                        "duplicate StyleClip PARAMS block");
+                continue;
+            }
+            sawParams = true;
             rejectUnknownAttrs(rec, base + "/PARAMS", ch, {});
-            bool sawTempo = false;
+            requireNoContainerText(rec, base + "/PARAMS", ch);
             for (const auto& p : ch.children) {
                 const std::string pPath = base + "/PARAMS/" + p.name;
                 if (p.name == "Tempo") {
@@ -1358,6 +1590,8 @@ void auditStyleClipDescription(AuditRecorder& rec,
                     }
                     sawTempo = true;
                     rejectUnknownAttrs(rec, pPath, p, {"bpm"}, StgAssumptionFamily::StageTempoSignature);
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::StageTempoSignature);
                     const auto* bpmAttr = stgxml::attr(p, "bpm");
                     double bpm = 0.0;
                     if (!bpmAttr || !parseDoubleStrict(*bpmAttr, bpm) || std::fabs(bpm - style.tempoBpm) > 0.01) {
@@ -1365,7 +1599,7 @@ void auditStyleClipDescription(AuditRecorder& rec,
                                 false, StgCompatibilityVerdict::BlockedContradiction,
                                 StgAssumptionFamily::StageTempoSignature,
                                 "StyleClip Tempo@bpm contradicts CanonicalStyle tempo");
-                    } else {
+                    } else if (clean) {
                         rec.add(pPath + "@bpm", *bpmAttr, StgFieldCategory::StyleSpecific, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "StyleClip Tempo@bpm matches CanonicalStyle tempo");
@@ -1399,6 +1633,21 @@ void auditStyleClipDescription(AuditRecorder& rec,
                     "unknown child element in StyleClip ClipDescription.xml");
         }
     }
+
+    if (!sawResource) {
+        rec.add(base + "/RESOURCE", "missing", StgFieldCategory::ResourceSpecific, false,
+                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
+                "StyleClip ClipDescription.xml missing required RESOURCE element");
+    }
+    if (!sawParams) {
+        rec.add(base + "/PARAMS", "missing", StgFieldCategory::StyleSpecific, false,
+                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::StageTempoSignature,
+                "StyleClip ClipDescription.xml missing required PARAMS block");
+    } else if (!sawTempo) {
+        rec.add(base + "/PARAMS/Tempo", "missing", StgFieldCategory::StyleSpecific, false,
+                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::StageTempoSignature,
+                "StyleClip ClipDescription.xml missing required Tempo element");
+    }
 }
 
 void auditStyleSessionDescription(AuditRecorder& rec,
@@ -1412,6 +1661,7 @@ void auditStyleSessionDescription(AuditRecorder& rec,
         return;
     }
     rejectUnknownAttrs(rec, base, root, {"maxscenes", "maxtracks"});
+    requireNoContainerText(rec, base, root);
     if (stgxml::equals(root, "maxscenes", "15") && stgxml::equals(root, "maxtracks", "10")) {
         rec.add(base, "maxscenes=15,maxtracks=10", StgFieldCategory::VerifiedInvariant, false,
                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
@@ -1422,9 +1672,11 @@ void auditStyleSessionDescription(AuditRecorder& rec,
                 "unexpected StyleClip SESSION maxscenes/maxtracks");
     }
 
+    bool sawParams = false;
     for (const auto& ch : root.children) {
         if (ch.name == "RESOURCE") {
             rejectUnknownAttrs(rec, base + "/RESOURCE", ch, {"name", "role", "scenenum"});
+            const bool clean = requireEmptyScalarElement(rec, base + "/RESOURCE", ch);
             const auto* name = stgxml::attr(ch, "name");
             unsigned role = 0u;
             unsigned num = 0u;
@@ -1439,39 +1691,50 @@ void auditStyleSessionDescription(AuditRecorder& rec,
                     }
                 }
             }
-            if (matched && ch.children.empty()) {
+            if (matched && clean) {
                 rec.add(base + "/RESOURCE[" + *name + "]",
                         "role=" + std::to_string(role) + ",scenenum=" + std::to_string(num),
                         StgFieldCategory::VerifiedInvariant, false,
                         StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                         "verified style element scene/role mapping");
-            } else {
+            } else if (!matched) {
                 rec.add(base + "/RESOURCE", name ? *name : "<missing>", StgFieldCategory::ElementSpecific, false,
                         StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::UnknownExtensionsAndScenes,
                         "invalid or unknown style element scene/role mapping");
             }
         } else if (ch.name == "PARAMS") {
+            if (sawParams) {
+                rec.add(base + "/PARAMS", "duplicate", StgFieldCategory::TrackSpecific, false,
+                        StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::TrackRoutingAndSettings,
+                        "duplicate StyleClip SessionDescription.xml PARAMS block");
+                continue;
+            }
+            sawParams = true;
             rejectUnknownAttrs(rec, base + "/PARAMS", ch, {});
+            requireNoContainerText(rec, base + "/PARAMS", ch);
             for (const auto& p : ch.children) {
                 const std::string pPath = base + "/PARAMS/" + p.name;
                 if (p.name == "TrackRole") {
                     rejectUnknownAttrs(rec, pPath, p, {"role", "track"}, StgAssumptionFamily::TrackRoutingAndSettings);
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::TrackRoutingAndSettings);
                     unsigned tr = 0u;
                     unsigned rl = 0u;
                     if (stgxml::number(p, "track", tr) && stgxml::number(p, "role", rl) &&
-                        tr >= 1u && tr <= 10u && rl == tr - 1u && p.children.empty()) {
+                        tr >= 1u && tr <= 10u && rl == tr - 1u && clean) {
                         rec.add(pPath + "[track=" + std::to_string(tr) + "]",
                                 "role=" + std::to_string(rl), StgFieldCategory::VerifiedInvariant, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "verified TrackRole track->role invariant");
-                    } else {
+                    } else if (!stgxml::number(p, "track", tr) || !stgxml::number(p, "role", rl) ||
+                               tr < 1u || tr > 10u || rl != tr - 1u) {
                         rec.add(pPath, "mismatched TrackRole", StgFieldCategory::TrackSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction,
                                 StgAssumptionFamily::TrackRoutingAndSettings,
                                 "TrackRole deviates from verified role=track-1 mapping");
                     }
                 } else if (p.name == "NextClips" || p.name == "NextScenes") {
-                    if (p.attrs.empty() && p.children.empty()) {
+                    if (p.attrs.empty() && p.children.empty() && !p.hasNonWhitespaceText) {
                         rec.add(pPath, "empty", StgFieldCategory::VerifiedInvariant, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "empty " + p.name + " matches neutral baseline");
@@ -1495,6 +1758,11 @@ void auditStyleSessionDescription(AuditRecorder& rec,
                     "unknown child element in StyleClip Main.ssn/SessionDescription.xml");
         }
     }
+    if (!sawParams) {
+        rec.add(base + "/PARAMS", "missing", StgFieldCategory::TrackSpecific, false,
+                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::TrackRoutingAndSettings,
+                "StyleClip Main.ssn/SessionDescription.xml missing required PARAMS block");
+    }
 }
 
 void auditTrackPadClipDescription(AuditRecorder& rec,
@@ -1516,6 +1784,7 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
         return;
     }
     rejectUnknownAttrs(rec, base, root, {"type", "version", "release"});
+    requireNoContainerText(rec, base, root);
     if (stgxml::equals(root, "type", "PadClip") &&
         stgxml::equals(root, "version", "0") &&
         stgxml::equals(root, "release", "4")) {
@@ -1528,32 +1797,62 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                 "PadClip type/version/release outside verified v0 r4");
     }
 
+    bool sawResource = false;
+    bool sawParams = false;
+
     for (const auto& ch : root.children) {
         if (ch.name == "RESOURCE") {
+            if (sawResource) {
+                rec.add(base + "/RESOURCE", "duplicate", StgFieldCategory::CvSpecific, false,
+                        StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::ExtraCvTopology,
+                        "duplicate PadClip RESOURCE element");
+                continue;
+            }
+            sawResource = true;
             rejectUnknownAttrs(rec, base + "/RESOURCE", ch, {"name"});
-            if (stgxml::equals(ch, "name", "Main.mid") && ch.children.empty()) {
+            const bool clean =
+                requireEmptyScalarElement(rec, base + "/RESOURCE", ch, StgAssumptionFamily::ExtraCvTopology);
+            if (stgxml::equals(ch, "name", "Main.mid") && clean) {
                 rec.add(base + "/RESOURCE@name", "Main.mid", StgFieldCategory::VerifiedInvariant, false,
                         StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                         "verified PadClip Main.mid link");
-            } else {
+            } else if (!stgxml::equals(ch, "name", "Main.mid")) {
                 const auto* rn = stgxml::attr(ch, "name");
                 rec.add(base + "/RESOURCE@name", rn ? *rn : "<missing>", StgFieldCategory::CvSpecific, false,
                         StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::ExtraCvTopology,
                         "unexpected PadClip RESOURCE target (expected single Main.mid)");
             }
         } else if (ch.name == "PARAMS") {
+            if (sawParams) {
+                rec.add(base + "/PARAMS", "duplicate", defaultCat, false,
+                        StgCompatibilityVerdict::BlockedContradiction, defaultFamily,
+                        "duplicate PadClip PARAMS block");
+                continue;
+            }
+            sawParams = true;
             rejectUnknownAttrs(rec, base + "/PARAMS", ch, {});
+            requireNoContainerText(rec, base + "/PARAMS", ch);
+
+            std::set<std::string> seenUniqueParams;
             for (const auto& p : ch.children) {
                 const std::string pPath = base + "/PARAMS/" + p.name;
                 if (p.name == "TimeStretching") {
+                    if (!seenUniqueParams.insert(p.name).second) {
+                        rec.add(pPath, "duplicate", StgFieldCategory::ElementSpecific, false,
+                                StgCompatibilityVerdict::BlockedContradiction,
+                                StgAssumptionFamily::ElementLoopStartPattern,
+                                "duplicate TimeStretching element");
+                        continue;
+                    }
                     rejectUnknownAttrs(rec, pPath, p, {"numerator", "denominator"},
                                        StgAssumptionFamily::ElementLoopStartPattern);
-                    if (stgxml::equals(p, "numerator", "1") && stgxml::equals(p, "denominator", "1") &&
-                        p.children.empty()) {
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::ElementLoopStartPattern);
+                    if (stgxml::equals(p, "numerator", "1") && stgxml::equals(p, "denominator", "1") && clean) {
                         rec.add(pPath, "1/1", StgFieldCategory::VerifiedInvariant, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "neutral TimeStretching 1/1 matches verified invariant");
-                    } else {
+                    } else if (!stgxml::equals(p, "numerator", "1") || !stgxml::equals(p, "denominator", "1")) {
                         const auto* num = stgxml::attr(p, "numerator");
                         const auto* den = stgxml::attr(p, "denominator");
                         rec.add(pPath,
@@ -1564,16 +1863,25 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                                 "non-unity TimeStretching ratio would distort patched playback");
                     }
                 } else if (p.name == "Start") {
+                    if (!seenUniqueParams.insert(p.name).second) {
+                        rec.add(pPath, "duplicate", StgFieldCategory::ElementSpecific, false,
+                                StgCompatibilityVerdict::BlockedContradiction,
+                                StgAssumptionFamily::ElementLoopStartPattern,
+                                "duplicate Start element");
+                        continue;
+                    }
                     rejectUnknownAttrs(rec, pPath, p, {"fineSlide", "measure"},
                                        StgAssumptionFamily::ElementLoopStartPattern);
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::ElementLoopStartPattern);
                     const auto* fs = stgxml::attr(p, "fineSlide");
                     const auto* ms = stgxml::attr(p, "measure");
-                    const bool ok = fs && *fs == "0" && (!ms || *ms == "0") && p.children.empty();
-                    if (ok) {
+                    const bool ok = fs && *fs == "0" && (!ms || *ms == "0");
+                    if (ok && clean) {
                         rec.add(pPath, "fineSlide=0", StgFieldCategory::VerifiedInvariant, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "zero Start offset matches canonical loopStart=0");
-                    } else {
+                    } else if (!ok) {
                         rec.add(pPath,
                                 "fineSlide=" + (fs ? *fs : "?") + (ms ? (",measure=" + *ms) : ""),
                                 StgFieldCategory::ElementSpecific, false,
@@ -1582,8 +1890,17 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                                 "non-zero Start offset contradicts canonical loopStart=0");
                     }
                 } else if (p.name == "Loop") {
+                    if (!seenUniqueParams.insert(p.name).second) {
+                        rec.add(pPath, "duplicate", StgFieldCategory::ElementSpecific, false,
+                                StgCompatibilityVerdict::BlockedContradiction,
+                                StgAssumptionFamily::ElementLoopStartPattern,
+                                "duplicate Loop element");
+                        continue;
+                    }
                     rejectUnknownAttrs(rec, pPath, p, {"length", "number"},
                                        StgAssumptionFamily::ElementLoopStartPattern);
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::ElementLoopStartPattern);
                     if (isEmbeddedPad || !sourceElement || !sourceElement->present) {
                         rec.add(pPath, "attrs=" + std::to_string(p.attrs.size()),
                                 isEmbeddedPad ? StgFieldCategory::ResourceSpecific : StgFieldCategory::ElementSpecific,
@@ -1601,14 +1918,14 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                             hasLen && sourceElement->bars > 0 &&
                             loopLen == static_cast<unsigned>(sourceElement->bars);
                         const bool numMatches = !stgxml::attr(p, "number") || (hasNum && loopNum == expectedNum);
-                        if (lenMatches && numMatches && p.children.empty()) {
+                        if (lenMatches && numMatches && clean) {
                             rec.add(pPath,
                                     "length=" + std::to_string(loopLen) +
                                         (hasNum ? (",number=" + std::to_string(loopNum)) : ""),
                                     StgFieldCategory::ElementSpecific, false,
                                     StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                     "PadClip Loop length/mode matches canonical element bar count and loop flag");
-                        } else {
+                        } else if (!lenMatches || !numMatches) {
                             rec.add(pPath,
                                     "length=" + (stgxml::attr(p, "length") ? *stgxml::attr(p, "length") : "?") +
                                         ",number=" + (stgxml::attr(p, "number") ? *stgxml::attr(p, "number") : "?"),
@@ -1643,7 +1960,14 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                                 "embedded PadSet CHORD_TABLE is unverified");
                         continue;
                     }
+                    if (!seenUniqueParams.insert(p.name).second) {
+                        rec.add(pPath, "duplicate", StgFieldCategory::CvSpecific, false,
+                                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::ChordTable,
+                                "UNSAFE_TEMPLATE_CHORD_TABLE: duplicate CHORD_TABLE block");
+                        continue;
+                    }
                     rejectUnknownAttrs(rec, pPath, p, {}, StgAssumptionFamily::ChordTable);
+                    requireNoContainerText(rec, pPath, p, StgAssumptionFamily::ChordTable);
                     if (p.children.empty()) {
                         rec.add(pPath, "empty", StgFieldCategory::CvSpecific, false,
                                 StgCompatibilityVerdict::BlockedUnverifiedOpaque, StgAssumptionFamily::ChordTable,
@@ -1651,6 +1975,8 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                         continue;
                     }
                     bool allCv1 = true;
+                    bool anyDuplicate = false;
+                    std::set<std::string> seenChords;
                     std::string badEntry;
                     for (const auto& entry : p.children) {
                         const std::string ePath = pPath + "/" + entry.name;
@@ -1659,45 +1985,86 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                             rec.add(ePath, "unknown chord family", StgFieldCategory::Unknown, false,
                                     StgCompatibilityVerdict::BlockedUnverifiedOpaque,
                                     StgAssumptionFamily::UnknownExtensionsAndScenes,
-                                    "unknown CHORD_TABLE chord entry outside observed Pa5X chord set");
+                                    "unknown CHORD_TABLE chord entry outside observed Pa5X 24-chord set");
+                            continue;
+                        }
+                        if (!seenChords.insert(entry.name).second) {
+                            allCv1 = false;
+                            anyDuplicate = true;
+                            rec.add(ePath, "duplicate chord entry", StgFieldCategory::CvSpecific, false,
+                                    StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::ChordTable,
+                                    "UNSAFE_TEMPLATE_CHORD_TABLE: duplicate chord entry '" + entry.name + "'");
                             continue;
                         }
                         rejectUnknownAttrs(rec, ePath, entry, {"cv"}, StgAssumptionFamily::ChordTable);
+                        const bool entryClean =
+                            requireEmptyScalarElement(rec, ePath, entry, StgAssumptionFamily::ChordTable);
                         const auto* cvAttr = stgxml::attr(entry, "cv");
-                        if (!cvAttr || *cvAttr != "1" || !entry.children.empty()) {
+                        if (!cvAttr || *cvAttr != "1" || !entryClean) {
                             allCv1 = false;
-                            if (badEntry.empty()) {
-                                badEntry = entry.name + "@cv=" + (cvAttr ? *cvAttr : "<missing>");
+                            if (!cvAttr || *cvAttr != "1") {
+                                if (badEntry.empty()) {
+                                    badEntry = entry.name + "@cv=" + (cvAttr ? *cvAttr : "<missing>");
+                                }
+                                rec.add(ePath + "@cv", cvAttr ? *cvAttr : "<missing>", StgFieldCategory::CvSpecific,
+                                        false, StgCompatibilityVerdict::BlockedContradiction,
+                                        StgAssumptionFamily::ChordTable,
+                                        "UNSAFE_TEMPLATE_CHORD_TABLE: chord family '" + entry.name +
+                                            "' routes to CV != 1 while source style provides CV1 only (NF-12A.1 pending)");
                             }
-                            rec.add(ePath + "@cv", cvAttr ? *cvAttr : "<missing>", StgFieldCategory::CvSpecific, false,
-                                    StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::ChordTable,
-                                    "UNSAFE_TEMPLATE_CHORD_TABLE: chord family '" + entry.name +
-                                        "' routes to CV != 1 while source style provides CV1 only (NF-12A.1 pending)");
                         }
                     }
-                    if (allCv1) {
-                        rec.add(pPath, "uniform_cv1_entries=" + std::to_string(p.children.size()),
+                    const bool completeSet = (seenChords.size() == knownChordTableNames().size());
+                    if (!completeSet) {
+                        rec.add(pPath,
+                                "incomplete(" + std::to_string(seenChords.size()) + "/" +
+                                    std::to_string(knownChordTableNames().size()) + ")",
+                                StgFieldCategory::CvSpecific, false,
+                                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::ChordTable,
+                                "UNSAFE_TEMPLATE_CHORD_TABLE: incomplete CHORD_TABLE (expected all " +
+                                    std::to_string(knownChordTableNames().size()) + " unique chord entries, found " +
+                                    std::to_string(seenChords.size()) + ")");
+                    } else if (allCv1 && !anyDuplicate && !p.hasNonWhitespaceText) {
+                        rec.add(pPath, "uniform_cv1_complete_entries=" + std::to_string(seenChords.size()),
                                 StgFieldCategory::CvSpecific, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
-                                "uniform CV1-only CHORD_TABLE consistent with single patched CV1 (hardwareVerified=false; NF-12A.1 pending)");
+                                "complete 24-entry uniform CV1-only CHORD_TABLE consistent with single patched CV1 (hardwareVerified=false; NF-12A.1 pending)");
                     } else if (!badEntry.empty()) {
                         rec.add(pPath, "non-uniform(" + badEntry + ")", StgFieldCategory::CvSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::ChordTable,
                                 "UNSAFE_TEMPLATE_CHORD_TABLE: CHORD_TABLE routes chords outside CV1");
                     }
                 } else if (p.name == "ORIGINAL_CHORD") {
+                    if (!seenUniqueParams.insert(p.name).second) {
+                        rec.add(pPath, "duplicate", StgFieldCategory::CvSpecific, false,
+                                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::HarmonicKeyRange,
+                                "duplicate ORIGINAL_CHORD block");
+                        continue;
+                    }
                     rejectUnknownAttrs(rec, pPath, p, {}, StgAssumptionFamily::HarmonicKeyRange);
+                    requireNoContainerText(rec, pPath, p, StgAssumptionFamily::HarmonicKeyRange);
                     if (p.children.empty()) {
                         rec.add(pPath, "empty", StgFieldCategory::CvSpecific, false,
                                 StgCompatibilityVerdict::BlockedUnverifiedOpaque, StgAssumptionFamily::HarmonicKeyRange,
                                 "empty ORIGINAL_CHORD block has unverified semantics");
                         continue;
                     }
+                    bool sawCv1 = false;
                     for (const auto& cvNode : p.children) {
                         const std::string cPath = pPath + "/" + cvNode.name;
                         if (cvNode.name == "CV1") {
+                            if (sawCv1) {
+                                rec.add(cPath, "duplicate", StgFieldCategory::CvSpecific, false,
+                                        StgCompatibilityVerdict::BlockedContradiction,
+                                        StgAssumptionFamily::HarmonicKeyRange,
+                                        "duplicate ORIGINAL_CHORD/CV1 element");
+                                continue;
+                            }
+                            sawCv1 = true;
                             rejectUnknownAttrs(rec, cPath, cvNode, {"root", "chord"},
                                                StgAssumptionFamily::HarmonicKeyRange);
+                            const bool clean =
+                                requireEmptyScalarElement(rec, cPath, cvNode, StgAssumptionFamily::HarmonicKeyRange);
                             const auto* rootAttr = stgxml::attr(cvNode, "root");
                             const auto* chordAttr = stgxml::attr(cvNode, "chord");
                             int rootPc = -1;
@@ -1708,20 +2075,21 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                                                                                : std::string("Major7");
                             const bool rootOk = rootAttr && parseRootPitchClass(*rootAttr, rootPc) &&
                                                 rootPc == expectedRoot;
-                            const bool chordOk = chordAttr && isCanonicalChordCompatible(*chordAttr, expectedChord);
-                            if (rootOk && chordOk && cvNode.children.empty()) {
+                            const bool chordOk = chordAttr && isCanonicalChordExactMatch(*chordAttr, expectedChord);
+                            if (rootOk && chordOk && clean) {
                                 rec.add(cPath, "root=" + *rootAttr + ",chord=" + *chordAttr,
                                         StgFieldCategory::TrackSpecific, false,
                                         StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
-                                        "ORIGINAL_CHORD/CV1 matches canonical reference key/chord");
-                            } else {
+                                        "ORIGINAL_CHORD/CV1 matches canonical reference root and exact chord quality");
+                            } else if (!rootOk || !chordOk) {
                                 rec.add(cPath,
                                         "root=" + (rootAttr ? *rootAttr : "?") +
                                             ",chord=" + (chordAttr ? *chordAttr : "?"),
                                         StgFieldCategory::TrackSpecific, false,
                                         StgCompatibilityVerdict::BlockedContradiction,
                                         StgAssumptionFamily::HarmonicKeyRange,
-                                        "ORIGINAL_CHORD/CV1 contradicts canonical reference root/chord");
+                                        "ORIGINAL_CHORD/CV1 contradicts canonical reference root/chord quality (expected " +
+                                            expectedChord + ")");
                             }
                         } else if (cvNode.name == "CV2" || cvNode.name == "CV3" || cvNode.name == "CV4" ||
                                    cvNode.name == "CV5" || cvNode.name == "CV6") {
@@ -1736,9 +2104,22 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                                     "unknown child inside ORIGINAL_CHORD");
                         }
                     }
+                    if (!sawCv1) {
+                        rec.add(pPath + "/CV1", "missing", StgFieldCategory::CvSpecific, false,
+                                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::HarmonicKeyRange,
+                                "ORIGINAL_CHORD missing CV1 entry");
+                    }
                 } else if (p.name == "OriginalKey") {
+                    if (!seenUniqueParams.insert(p.name).second) {
+                        rec.add(pPath, "duplicate", StgFieldCategory::TrackSpecific, false,
+                                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::HarmonicKeyRange,
+                                "duplicate OriginalKey element");
+                        continue;
+                    }
                     rejectUnknownAttrs(rec, pPath, p, {"root1", "mode1", "root2", "mode2"},
                                        StgAssumptionFamily::HarmonicKeyRange);
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::HarmonicKeyRange);
                     const auto* r1 = stgxml::attr(p, "root1");
                     const auto* m1 = stgxml::attr(p, "mode1");
                     const auto* r2 = stgxml::attr(p, "root2");
@@ -1747,67 +2128,103 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                     int pc2 = 0;
                     const int expectedRoot =
                         (sourceElement && !sourceElement->cvs.empty()) ? sourceElement->cvs[0].referenceRoot : 0;
+                    const std::string expectedChord =
+                        (sourceElement && !sourceElement->cvs.empty()) ? sourceElement->cvs[0].referenceChord
+                                                                       : std::string("Major7");
+                    const std::string expectedMode = keyModeFromCanonicalChord(expectedChord);
                     const bool ok1 = r1 && parseRootPitchClass(*r1, pc1) && pc1 == expectedRoot &&
-                                     m1 && isMajorChordName(*m1);
+                                     m1 && !expectedMode.empty() && normalizeKeyMode(*m1) == expectedMode;
                     const bool ok2 = (!r2 || (parseRootPitchClass(*r2, pc2) && pc2 == expectedRoot)) &&
-                                     (!m2 || isMajorChordName(*m2));
-                    if (ok1 && ok2 && p.children.empty()) {
+                                     (!m2 || (!expectedMode.empty() && normalizeKeyMode(*m2) == expectedMode));
+                    if (ok1 && ok2 && clean) {
                         rec.add(pPath, "root1=" + *r1 + ",mode1=" + *m1, StgFieldCategory::TrackSpecific, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
-                                "OriginalKey matches canonical reference key");
-                    } else {
+                                "OriginalKey matches canonical reference key root and mode");
+                    } else if (!ok1 || !ok2) {
                         rec.add(pPath,
                                 "root1=" + (r1 ? *r1 : "?") + ",mode1=" + (m1 ? *m1 : "?"),
                                 StgFieldCategory::TrackSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::HarmonicKeyRange,
-                                "template OriginalKey contradicts CanonicalStyle C-Major reference key");
+                                "template OriginalKey contradicts CanonicalStyle reference key/mode");
                     }
                 } else if (p.name == "Pitch") {
+                    if (!seenUniqueParams.insert(p.name).second) {
+                        rec.add(pPath, "duplicate", StgFieldCategory::TrackSpecific, false,
+                                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::HarmonicKeyRange,
+                                "duplicate Pitch element");
+                        continue;
+                    }
                     rejectUnknownAttrs(rec, pPath, p, {"transposition"}, StgAssumptionFamily::HarmonicKeyRange);
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::HarmonicKeyRange);
                     const auto* tr = stgxml::attr(p, "transposition");
                     int semi = 0;
-                    if (tr && parseSignedIntStrict(*tr, semi) && semi == 0 && p.children.empty()) {
+                    if (tr && parseSignedIntStrict(*tr, semi) && semi == 0 && clean) {
                         rec.add(pPath + "@transposition", "0", StgFieldCategory::VerifiedInvariant, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "neutral Pitch transposition=0");
-                    } else {
+                    } else if (!tr || !parseSignedIntStrict(*tr, semi) || semi != 0) {
                         rec.add(pPath + "@transposition", tr ? *tr : "<missing>", StgFieldCategory::TrackSpecific,
                                 false, StgCompatibilityVerdict::BlockedContradiction,
                                 StgAssumptionFamily::HarmonicKeyRange,
                                 "non-zero Pitch transposition override contradicts canonical pitches");
                     }
                 } else if (p.name == "KeyRange") {
+                    if (!seenUniqueParams.insert(p.name).second) {
+                        rec.add(pPath, "duplicate", StgFieldCategory::TrackSpecific, false,
+                                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::HarmonicKeyRange,
+                                "duplicate KeyRange element");
+                        continue;
+                    }
                     rejectUnknownAttrs(rec, pPath, p, {"enabled"}, StgAssumptionFamily::HarmonicKeyRange);
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::HarmonicKeyRange);
                     const auto* en = stgxml::attr(p, "enabled");
-                    if (en && isBoolFalseValue(*en) && p.children.empty()) {
+                    if (en && isBoolFalseValue(*en) && clean) {
                         rec.add(pPath + "@enabled", *en, StgFieldCategory::TrackSpecific, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "disabled KeyRange does not restrict canonical notes");
-                    } else {
+                    } else if (!en || !isBoolFalseValue(*en)) {
                         rec.add(pPath + "@enabled", en ? *en : "<missing>", StgFieldCategory::TrackSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::HarmonicKeyRange,
                                 "active KeyRange restriction cannot be silently inherited");
                     }
                 } else if (p.name == "KeyLow") {
+                    if (!seenUniqueParams.insert(p.name).second) {
+                        rec.add(pPath, "duplicate", StgFieldCategory::TrackSpecific, false,
+                                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::HarmonicKeyRange,
+                                "duplicate KeyLow element");
+                        continue;
+                    }
                     rejectUnknownAttrs(rec, pPath, p, {"value"}, StgAssumptionFamily::HarmonicKeyRange);
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::HarmonicKeyRange);
                     const auto* v = stgxml::attr(p, "value");
-                    if (v && *v == "0" && p.children.empty()) {
+                    if (v && *v == "0" && clean) {
                         rec.add(pPath + "@value", "0", StgFieldCategory::TrackSpecific, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "full-range KeyLow=0");
-                    } else {
+                    } else if (!v || *v != "0") {
                         rec.add(pPath + "@value", v ? *v : "<missing>", StgFieldCategory::TrackSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::HarmonicKeyRange,
                                 "restrictive KeyLow overrides canonical note range");
                     }
                 } else if (p.name == "KeyHigh") {
+                    if (!seenUniqueParams.insert(p.name).second) {
+                        rec.add(pPath, "duplicate", StgFieldCategory::TrackSpecific, false,
+                                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::HarmonicKeyRange,
+                                "duplicate KeyHigh element");
+                        continue;
+                    }
                     rejectUnknownAttrs(rec, pPath, p, {"value"}, StgAssumptionFamily::HarmonicKeyRange);
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::HarmonicKeyRange);
                     const auto* v = stgxml::attr(p, "value");
-                    if (v && *v == "127" && p.children.empty()) {
+                    if (v && *v == "127" && clean) {
                         rec.add(pPath + "@value", "127", StgFieldCategory::TrackSpecific, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "full-range KeyHigh=127");
-                    } else {
+                    } else if (!v || *v != "127") {
                         rec.add(pPath + "@value", v ? *v : "<missing>", StgFieldCategory::TrackSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::HarmonicKeyRange,
                                 "restrictive KeyHigh overrides canonical note range");
@@ -1822,14 +2239,38 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                             "unverified harmonic/key-range parameter '" + p.name +
                                 "' cannot be silently inherited (NF-12A.2/3 pending)");
                 } else if (p.name == "EQSetting") {
+                    if (!seenUniqueParams.insert(p.name).second) {
+                        rec.add(pPath, "duplicate", defaultCat, false,
+                                StgCompatibilityVerdict::BlockedContradiction,
+                                isEmbeddedPad ? StgAssumptionFamily::EmbeddedResourcesAndHold
+                                              : StgAssumptionFamily::TrackRoutingAndSettings,
+                                "duplicate EQSetting element");
+                        continue;
+                    }
                     auditEQSetting(rec, pPath, p, defaultCat,
                                    isEmbeddedPad ? StgAssumptionFamily::EmbeddedResourcesAndHold
                                                  : StgAssumptionFamily::TrackRoutingAndSettings);
                 } else if (p.name == "MidiEffect") {
+                    if (!seenUniqueParams.insert(p.name).second) {
+                        rec.add(pPath, "duplicate", defaultCat, false,
+                                StgCompatibilityVerdict::BlockedContradiction,
+                                isEmbeddedPad ? StgAssumptionFamily::EmbeddedResourcesAndHold
+                                              : StgAssumptionFamily::TrackRoutingAndSettings,
+                                "duplicate MidiEffect element");
+                        continue;
+                    }
                     auditMidiEffectBaseline(rec, pPath, p, defaultCat,
                                             isEmbeddedPad ? StgAssumptionFamily::EmbeddedResourcesAndHold
                                                           : StgAssumptionFamily::TrackRoutingAndSettings);
                 } else if (p.name == "OctaveTuning") {
+                    if (!seenUniqueParams.insert(p.name).second) {
+                        rec.add(pPath, "duplicate", defaultCat, false,
+                                StgCompatibilityVerdict::BlockedContradiction,
+                                isEmbeddedPad ? StgAssumptionFamily::EmbeddedResourcesAndHold
+                                              : StgAssumptionFamily::HarmonicKeyRange,
+                                "duplicate OctaveTuning element");
+                        continue;
+                    }
                     auditOctaveTuning(rec, pPath, p, defaultCat,
                                       isEmbeddedPad ? StgAssumptionFamily::EmbeddedResourcesAndHold
                                                     : StgAssumptionFamily::HarmonicKeyRange);
@@ -1851,6 +2292,17 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                     StgAssumptionFamily::UnknownExtensionsAndScenes,
                     "unknown child element in PadClip ClipDescription.xml");
         }
+    }
+
+    if (!sawResource) {
+        rec.add(base + "/RESOURCE", "missing", defaultCat, false,
+                StgCompatibilityVerdict::BlockedContradiction, defaultFamily,
+                "PadClip ClipDescription.xml missing required RESOURCE element");
+    }
+    if (!sawParams) {
+        rec.add(base + "/PARAMS", "missing", defaultCat, false,
+                StgCompatibilityVerdict::BlockedContradiction, defaultFamily,
+                "PadClip ClipDescription.xml missing required PARAMS block");
     }
 }
 
@@ -1893,7 +2345,6 @@ void auditMidiLeafFindings(AuditRecorder& rec,
                 "NATIVE_SOUND_WRITE_HOLD: MIDI leaf contains forbidden User-bank select (MSB 120/121 LSB 64..75)");
     }
 
-    // Inspect every SysEx event inside this MIDI leaf.
     bool blockedBySysex = false;
     for (size_t idx = 0u; idx < mi.sysexEvents.size(); ++idx) {
         const auto& sx = mi.sysexEvents[idx];
@@ -1973,48 +2424,55 @@ void auditEmbeddedPadSet(AuditRecorder& rec, const Node& padSetNode, const std::
     std::set<std::string> linkedPads;
     const Node* descNode = findChild(padSetNode, "SceneDescription.xml");
     if (!descNode || descNode->kind != Node::Leaf) {
-        rec.add(path + "/SceneDescription.xml", "missing", StgFieldCategory::ResourceSpecific, false,
+        rec.add(path + "::SceneDescription.xml", "missing", StgFieldCategory::ResourceSpecific, false,
                 StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
                 "PadSet1.scn missing SceneDescription.xml");
         return;
     }
     stgxml::Element sceneXml;
     if (!stgxml::Parser(descNode->payload).parse(sceneXml) || sceneXml.name != "SCENE") {
-        rec.add(path + "/SceneDescription.xml", "malformed", StgFieldCategory::ResourceSpecific, false,
+        rec.add(path + "::SceneDescription.xml", "malformed", StgFieldCategory::ResourceSpecific, false,
                 StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
                 "PadSet1.scn SceneDescription.xml is malformed");
         return;
     }
-    const std::string base = path + "/SceneDescription.xml SCENE";
+    const std::string base = path + "::SceneDescription.xml SCENE";
     rejectUnknownAttrs(rec, base, sceneXml, {});
+    requireNoContainerText(rec, base, sceneXml);
     for (const auto& ch : sceneXml.children) {
         if (ch.name == "RESOURCE") {
             rejectUnknownAttrs(rec, base + "/RESOURCE", ch, {"name", "track", "type"},
                                StgAssumptionFamily::EmbeddedResourcesAndHold);
+            const bool clean =
+                requireEmptyScalarElement(rec, base + "/RESOURCE", ch, StgAssumptionFamily::EmbeddedResourcesAndHold);
             const auto* name = stgxml::attr(ch, "name");
             unsigned tr = 0u;
             if (name && stgxml::number(ch, "track", tr) && tr >= 17u && tr <= 20u &&
-                stgxml::equals(ch, "type", "PadClip") && endsWithAscii(*name, ".pdc") && ch.children.empty()) {
+                stgxml::equals(ch, "type", "PadClip") && endsWithAscii(*name, ".pdc") && clean) {
                 linkedPads.insert(*name);
                 rec.add(base + "/RESOURCE[" + *name + "]", "track=" + std::to_string(tr),
                         StgFieldCategory::ResourceSpecific, false,
                         StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                         "verified embedded PadSet1 track slot link");
-            } else {
+            } else if (!name || !stgxml::number(ch, "track", tr) || tr < 17u || tr > 20u ||
+                       !stgxml::equals(ch, "type", "PadClip") || !endsWithAscii(*name, ".pdc")) {
                 rec.add(base + "/RESOURCE", name ? *name : "<missing>", StgFieldCategory::ResourceSpecific, false,
                         StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
                         "invalid PadSet1 RESOURCE entry");
             }
         } else if (ch.name == "PARAMS") {
             rejectUnknownAttrs(rec, base + "/PARAMS", ch, {});
+            requireNoContainerText(rec, base + "/PARAMS", ch);
             for (const auto& p : ch.children) {
                 const std::string pPath = base + "/PARAMS/" + p.name;
                 if (p.name == "TimeSignature") {
                     rejectUnknownAttrs(rec, pPath, p, {"beatsubdivisions", "denominator", "numerator"},
                                        StgAssumptionFamily::EmbeddedResourcesAndHold);
-                    rec.add(pPath, "embedded_pad_ts", StgFieldCategory::ResourceSpecific, false,
-                            StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
-                            "embedded PadSet1 TimeSignature scaffolding");
+                    if (requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::EmbeddedResourcesAndHold)) {
+                        rec.add(pPath, "embedded_pad_ts", StgFieldCategory::ResourceSpecific, false,
+                                StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
+                                "embedded PadSet1 TimeSignature scaffolding");
+                    }
                 } else if (p.name == "OctaveTuning") {
                     auditOctaveTuning(rec, pPath, p, StgFieldCategory::ResourceSpecific,
                                       StgAssumptionFamily::EmbeddedResourcesAndHold);
@@ -2034,13 +2492,13 @@ void auditEmbeddedPadSet(AuditRecorder& rec, const Node& padSetNode, const std::
     }
 
     for (const auto& ch : padSetNode.children) {
-        const std::string cPath = path + "/" + ch.name;
+        const std::string cPath = path + "::" + ch.name;
         if (ch.name == "SceneDescription.xml") {
             continue;
         }
         if (ch.kind == Node::Branch && linkedPads.count(ch.name) > 0u) {
             for (const auto& leaf : ch.children) {
-                const std::string lPath = cPath + "/" + leaf.name;
+                const std::string lPath = cPath + "::" + leaf.name;
                 if (leaf.kind == Node::Leaf && leaf.name == "ClipDescription.xml") {
                     stgxml::Element clipXml;
                     if (!stgxml::Parser(leaf.payload).parse(clipXml)) {
@@ -2079,6 +2537,7 @@ void auditPlainClipDescription(AuditRecorder& rec, const std::string& path, cons
         return;
     }
     rejectUnknownAttrs(rec, base, root, {"type", "version", "release"});
+    requireNoContainerText(rec, base, root);
     if (stgxml::equals(root, "type", "PlainClip") &&
         stgxml::equals(root, "version", "0") &&
         stgxml::equals(root, "release", "4")) {
@@ -2091,31 +2550,54 @@ void auditPlainClipDescription(AuditRecorder& rec, const std::string& path, cons
                 "PlainClip type/version/release outside verified v0 r4");
     }
 
+    bool sawResource = false;
+    bool sawParams = false;
+
     for (const auto& ch : root.children) {
         if (ch.name == "RESOURCE") {
+            if (sawResource) {
+                rec.add(base + "/RESOURCE", "duplicate", StgFieldCategory::ResourceSpecific, false,
+                        StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
+                        "duplicate PlainClip RESOURCE element");
+                continue;
+            }
+            sawResource = true;
             rejectUnknownAttrs(rec, base + "/RESOURCE", ch, {"name"});
-            if (stgxml::equals(ch, "name", "Main.mid") && ch.children.empty()) {
+            const bool clean =
+                requireEmptyScalarElement(rec, base + "/RESOURCE", ch, StgAssumptionFamily::EmbeddedResourcesAndHold);
+            if (stgxml::equals(ch, "name", "Main.mid") && clean) {
                 rec.add(base + "/RESOURCE@name", "Main.mid", StgFieldCategory::VerifiedInvariant, false,
                         StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                         "verified PlainClip Main.mid link");
-            } else {
+            } else if (!stgxml::equals(ch, "name", "Main.mid")) {
                 rec.add(base + "/RESOURCE", "unexpected link", StgFieldCategory::ResourceSpecific, false,
                         StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
                         "unexpected PlainClip RESOURCE link");
             }
         } else if (ch.name == "PARAMS") {
+            if (sawParams) {
+                rec.add(base + "/PARAMS", "duplicate", StgFieldCategory::ResourceSpecific, false,
+                        StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
+                        "duplicate PlainClip PARAMS block");
+                continue;
+            }
+            sawParams = true;
             rejectUnknownAttrs(rec, base + "/PARAMS", ch, {});
+            requireNoContainerText(rec, base + "/PARAMS", ch);
             for (const auto& p : ch.children) {
                 const std::string pPath = base + "/PARAMS/" + p.name;
                 if (p.name == "Sync") {
                     rejectUnknownAttrs(rec, pPath, p, {"start", "startrec", "sync"},
                                        StgAssumptionFamily::SyncInitialization);
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::EmbeddedResourcesAndHold);
                     if (stgxml::equals(p, "start", "4") && stgxml::equals(p, "startrec", "4") &&
-                        stgxml::equals(p, "sync", "2") && p.children.empty()) {
+                        stgxml::equals(p, "sync", "2") && clean) {
                         rec.add(pPath, "start=4,startrec=4,sync=2", StgFieldCategory::VerifiedInvariant, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "observed 1053/1053 PlainClip Sync constant");
-                    } else {
+                    } else if (!stgxml::equals(p, "start", "4") || !stgxml::equals(p, "startrec", "4") ||
+                               !stgxml::equals(p, "sync", "2")) {
                         rec.add(pPath, "non-baseline sync", StgFieldCategory::ResourceSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction,
                                 StgAssumptionFamily::EmbeddedResourcesAndHold,
@@ -2124,12 +2606,13 @@ void auditPlainClipDescription(AuditRecorder& rec, const std::string& path, cons
                 } else if (p.name == "Start") {
                     rejectUnknownAttrs(rec, pPath, p, {"fineSlide", "measure"},
                                        StgAssumptionFamily::EmbeddedResourcesAndHold);
-                    if (stgxml::equals(p, "fineSlide", "0") && stgxml::equals(p, "measure", "0") &&
-                        p.children.empty()) {
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::EmbeddedResourcesAndHold);
+                    if (stgxml::equals(p, "fineSlide", "0") && stgxml::equals(p, "measure", "0") && clean) {
                         rec.add(pPath, "fineSlide=0,measure=0", StgFieldCategory::VerifiedInvariant, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "observed PlainClip Start=0 constant");
-                    } else {
+                    } else if (!stgxml::equals(p, "fineSlide", "0") || !stgxml::equals(p, "measure", "0")) {
                         rec.add(pPath, "non-zero start", StgFieldCategory::ResourceSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction,
                                 StgAssumptionFamily::EmbeddedResourcesAndHold,
@@ -2141,11 +2624,13 @@ void auditPlainClipDescription(AuditRecorder& rec, const std::string& path, cons
                 } else if (p.name == "Pitch") {
                     rejectUnknownAttrs(rec, pPath, p, {"transposition"},
                                        StgAssumptionFamily::EmbeddedResourcesAndHold);
-                    if (stgxml::equals(p, "transposition", "0") && p.children.empty()) {
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::EmbeddedResourcesAndHold);
+                    if (stgxml::equals(p, "transposition", "0") && clean) {
                         rec.add(pPath + "@transposition", "0", StgFieldCategory::VerifiedInvariant, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "neutral PlainClip Pitch transposition=0");
-                    } else {
+                    } else if (!stgxml::equals(p, "transposition", "0")) {
                         rec.add(pPath, "non-zero transposition", StgFieldCategory::ResourceSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction,
                                 StgAssumptionFamily::EmbeddedResourcesAndHold,
@@ -2153,11 +2638,13 @@ void auditPlainClipDescription(AuditRecorder& rec, const std::string& path, cons
                     }
                 } else if (p.name == "ReTrigger") {
                     rejectUnknownAttrs(rec, pPath, p, {"mode"}, StgAssumptionFamily::EmbeddedResourcesAndHold);
-                    if (stgxml::equals(p, "mode", "3") && p.children.empty()) {
+                    const bool clean =
+                        requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::EmbeddedResourcesAndHold);
+                    if (stgxml::equals(p, "mode", "3") && clean) {
                         rec.add(pPath + "@mode", "3", StgFieldCategory::VerifiedInvariant, false,
                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                 "observed 1053/1053 PlainClip ReTrigger mode=3 constant");
-                    } else {
+                    } else if (!stgxml::equals(p, "mode", "3")) {
                         rec.add(pPath, "non-baseline retrigger", StgFieldCategory::ResourceSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction,
                                 StgAssumptionFamily::EmbeddedResourcesAndHold,
@@ -2183,46 +2670,60 @@ void auditPlainClipDescription(AuditRecorder& rec, const std::string& path, cons
                     "unknown child element in PlainClip ClipDescription.xml");
         }
     }
+    if (!sawResource) {
+        rec.add(base + "/RESOURCE", "missing", StgFieldCategory::ResourceSpecific, false,
+                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
+                "PlainClip ClipDescription.xml missing required RESOURCE element");
+    }
+    if (!sawParams) {
+        rec.add(base + "/PARAMS", "missing", StgFieldCategory::ResourceSpecific, false,
+                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
+                "PlainClip ClipDescription.xml missing required PARAMS block");
+    }
 }
 
 void auditEmbeddedKbdSet(AuditRecorder& rec, const Node& kbdSceneNode, const std::string& path) {
     const Node* descNode = findChild(kbdSceneNode, "SceneDescription.xml");
     if (!descNode || descNode->kind != Node::Leaf) {
-        rec.add(path + "/SceneDescription.xml", "missing", StgFieldCategory::ResourceSpecific, false,
+        rec.add(path + "::SceneDescription.xml", "missing", StgFieldCategory::ResourceSpecific, false,
                 StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
                 "KbdSet scene missing SceneDescription.xml");
         return;
     }
     stgxml::Element sceneXml;
     if (!stgxml::Parser(descNode->payload).parse(sceneXml) || sceneXml.name != "SCENE") {
-        rec.add(path + "/SceneDescription.xml", "malformed", StgFieldCategory::ResourceSpecific, false,
+        rec.add(path + "::SceneDescription.xml", "malformed", StgFieldCategory::ResourceSpecific, false,
                 StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
                 "KbdSet SceneDescription.xml is malformed");
         return;
     }
     std::string linkedKsc;
-    const std::string base = path + "/SceneDescription.xml SCENE";
+    const std::string base = path + "::SceneDescription.xml SCENE";
     rejectUnknownAttrs(rec, base, sceneXml, {});
+    requireNoContainerText(rec, base, sceneXml);
     for (const auto& ch : sceneXml.children) {
         if (ch.name == "RESOURCE") {
             rejectUnknownAttrs(rec, base + "/RESOURCE", ch, {"name", "track", "type"},
                                StgAssumptionFamily::EmbeddedResourcesAndHold);
+            const bool clean =
+                requireEmptyScalarElement(rec, base + "/RESOURCE", ch, StgAssumptionFamily::EmbeddedResourcesAndHold);
             const auto* name = stgxml::attr(ch, "name");
             if (name && linkedKsc.empty() && endsWithAscii(*name, ".ksc") &&
-                stgxml::equals(ch, "track", "21") && stgxml::equals(ch, "type", "KeyboardSetClip") &&
-                ch.children.empty()) {
+                stgxml::equals(ch, "track", "21") && stgxml::equals(ch, "type", "KeyboardSetClip") && clean) {
                 linkedKsc = *name;
                 rec.add(base + "/RESOURCE[" + *name + "]", "track=21,type=KeyboardSetClip",
                         StgFieldCategory::ResourceSpecific, false,
                         StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                         "verified embedded KbdSet resource link");
-            } else {
+            } else if (!name || !linkedKsc.empty() || !endsWithAscii(*name, ".ksc") ||
+                       !stgxml::equals(ch, "track", "21") || !stgxml::equals(ch, "type", "KeyboardSetClip")) {
                 rec.add(base + "/RESOURCE", name ? *name : "<missing>", StgFieldCategory::ResourceSpecific, false,
                         StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
                         "invalid or duplicate KbdSet RESOURCE link");
             }
         } else if (ch.name == "PARAMS") {
             rejectUnknownAttrs(rec, base + "/PARAMS", ch, {});
+            requireNoContainerText(rec, base + "/PARAMS", ch);
             for (const auto& p : ch.children) {
                 const std::string pPath = base + "/PARAMS/" + p.name;
                 if (p.name == "OctaveTuning") {
@@ -2231,9 +2732,11 @@ void auditEmbeddedKbdSet(AuditRecorder& rec, const Node& kbdSceneNode, const std
                 } else if (p.name == "TimeSignature") {
                     rejectUnknownAttrs(rec, pPath, p, {"beatsubdivisions", "denominator", "numerator"},
                                        StgAssumptionFamily::EmbeddedResourcesAndHold);
-                    rec.add(pPath, "kbdset_ts", StgFieldCategory::ResourceSpecific, false,
-                            StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
-                            "embedded KbdSet TimeSignature scaffolding");
+                    if (requireEmptyScalarElement(rec, pPath, p, StgAssumptionFamily::EmbeddedResourcesAndHold)) {
+                        rec.add(pPath, "kbdset_ts", StgFieldCategory::ResourceSpecific, false,
+                                StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
+                                "embedded KbdSet TimeSignature scaffolding");
+                    }
                 } else {
                     rec.add(pPath, "unknown param", StgFieldCategory::Unknown, false,
                             StgCompatibilityVerdict::BlockedUnverifiedOpaque,
@@ -2250,7 +2753,7 @@ void auditEmbeddedKbdSet(AuditRecorder& rec, const Node& kbdSceneNode, const std
     }
 
     for (const auto& ch : kbdSceneNode.children) {
-        const std::string cPath = path + "/" + ch.name;
+        const std::string cPath = path + "::" + ch.name;
         if (ch.name == "SceneDescription.xml") {
             continue;
         }
@@ -2261,9 +2764,8 @@ void auditEmbeddedKbdSet(AuditRecorder& rec, const Node& kbdSceneNode, const std
                     "unlinked or unknown node inside KbdSet scene");
             continue;
         }
-        // Inspect embedded .ksc branch.
         for (const auto& kch : ch.children) {
-            const std::string kPath = cPath + "/" + kch.name;
+            const std::string kPath = cPath + "::" + kch.name;
             if (kch.kind == Node::Leaf && kch.name == "ClipDescription.xml") {
                 stgxml::Element kxml;
                 if (!stgxml::Parser(kch.payload).parse(kxml) || kxml.name != "CLIP") {
@@ -2275,6 +2777,7 @@ void auditEmbeddedKbdSet(AuditRecorder& rec, const Node& kbdSceneNode, const std
                 }
                 const std::string kb = kPath + " CLIP";
                 rejectUnknownAttrs(rec, kb, kxml, {"type", "version", "release"});
+                requireNoContainerText(rec, kb, kxml);
                 if (stgxml::equals(kxml, "type", "KeyboardSetClip") &&
                     stgxml::equals(kxml, "version", "0") &&
                     stgxml::equals(kxml, "release", "4")) {
@@ -2290,12 +2793,15 @@ void auditEmbeddedKbdSet(AuditRecorder& rec, const Node& kbdSceneNode, const std
                 for (const auto& kc : kxml.children) {
                     if (kc.name == "RESOURCE") {
                         rejectUnknownAttrs(rec, kb + "/RESOURCE", kc, {"name", "complement"});
+                        const bool clean = requireEmptyScalarElement(
+                            rec, kb + "/RESOURCE", kc, StgAssumptionFamily::EmbeddedResourcesAndHold);
                         if (stgxml::equals(kc, "name", "Main.ssn") && stgxml::equals(kc, "complement", "MFX.mid") &&
-                            kc.children.empty()) {
+                            clean) {
                             rec.add(kb + "/RESOURCE", "Main.ssn+MFX.mid", StgFieldCategory::VerifiedInvariant, false,
                                     StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                     "verified KeyboardSetClip resource link");
-                        } else {
+                        } else if (!stgxml::equals(kc, "name", "Main.ssn") ||
+                                   !stgxml::equals(kc, "complement", "MFX.mid")) {
                             rec.add(kb + "/RESOURCE", "unexpected link", StgFieldCategory::ResourceSpecific, false,
                                     StgCompatibilityVerdict::BlockedContradiction,
                                     StgAssumptionFamily::EmbeddedResourcesAndHold,
@@ -2303,13 +2809,17 @@ void auditEmbeddedKbdSet(AuditRecorder& rec, const Node& kbdSceneNode, const std
                         }
                     } else if (kc.name == "PARAMS") {
                         rejectUnknownAttrs(rec, kb + "/PARAMS", kc, {});
+                        requireNoContainerText(rec, kb + "/PARAMS", kc);
                         for (const auto& kp : kc.children) {
                             const std::string kpPath = kb + "/PARAMS/" + kp.name;
                             if (kp.name == "Sync" && stgxml::equals(kp, "start", "4") &&
-                                stgxml::equals(kp, "startrec", "4") && kp.attrs.size() == 2u && kp.children.empty()) {
-                                rec.add(kpPath, "start=4,startrec=4", StgFieldCategory::VerifiedInvariant, false,
-                                        StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
-                                        "observed KeyboardSetClip Sync baseline");
+                                stgxml::equals(kp, "startrec", "4") && kp.attrs.size() == 2u) {
+                                if (requireEmptyScalarElement(rec, kpPath, kp,
+                                                              StgAssumptionFamily::EmbeddedResourcesAndHold)) {
+                                    rec.add(kpPath, "start=4,startrec=4", StgFieldCategory::VerifiedInvariant, false,
+                                            StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
+                                            "observed KeyboardSetClip Sync baseline");
+                                }
                             } else {
                                 rec.add(kpPath, "unverified ksc param", StgFieldCategory::ResourceSpecific, false,
                                         StgCompatibilityVerdict::BlockedUnverifiedOpaque,
@@ -2329,7 +2839,7 @@ void auditEmbeddedKbdSet(AuditRecorder& rec, const Node& kbdSceneNode, const std
                                       false, false, false, false, true);
             } else if (kch.kind == Node::Branch && kch.name == "Main.ssn") {
                 for (const auto& mch : kch.children) {
-                    const std::string mPath = kPath + "/" + mch.name;
+                    const std::string mPath = kPath + "::" + mch.name;
                     if (mch.kind == Node::Leaf && mch.name == "SessionDescription.xml") {
                         stgxml::Element sxml;
                         if (!stgxml::Parser(mch.payload).parse(sxml) || sxml.name != "SESSION") {
@@ -2340,6 +2850,7 @@ void auditEmbeddedKbdSet(AuditRecorder& rec, const Node& kbdSceneNode, const std
                         } else {
                             const std::string sb = mPath + " SESSION";
                             rejectUnknownAttrs(rec, sb, sxml, {"maxscenes", "maxtracks"});
+                            requireNoContainerText(rec, sb, sxml);
                             if (stgxml::equals(sxml, "maxscenes", "1") && stgxml::equals(sxml, "maxtracks", "4")) {
                                 rec.add(sb, "maxscenes=1,maxtracks=4", StgFieldCategory::VerifiedInvariant, false,
                                         StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
@@ -2353,18 +2864,25 @@ void auditEmbeddedKbdSet(AuditRecorder& rec, const Node& kbdSceneNode, const std
                             for (const auto& sc : sxml.children) {
                                 if (sc.name == "RESOURCE") {
                                     rejectUnknownAttrs(rec, sb + "/RESOURCE", sc, {"name", "scenenum"});
-                                    if (!stgxml::equals(sc, "name", "RTTracks.scn") ||
-                                        !stgxml::equals(sc, "scenenum", "1") || !sc.children.empty()) {
-                                        rec.add(sb + "/RESOURCE", "unexpected link", StgFieldCategory::ResourceSpecific,
-                                                false, StgCompatibilityVerdict::BlockedContradiction,
-                                                StgAssumptionFamily::EmbeddedResourcesAndHold,
-                                                "unexpected KbdSet SessionDescription.xml RESOURCE link");
+                                    const bool clean = requireEmptyScalarElement(
+                                        rec, sb + "/RESOURCE", sc, StgAssumptionFamily::EmbeddedResourcesAndHold);
+                                    if (!clean || !stgxml::equals(sc, "name", "RTTracks.scn") ||
+                                        !stgxml::equals(sc, "scenenum", "1")) {
+                                        if (!stgxml::equals(sc, "name", "RTTracks.scn") ||
+                                            !stgxml::equals(sc, "scenenum", "1")) {
+                                            rec.add(sb + "/RESOURCE", "unexpected link",
+                                                    StgFieldCategory::ResourceSpecific, false,
+                                                    StgCompatibilityVerdict::BlockedContradiction,
+                                                    StgAssumptionFamily::EmbeddedResourcesAndHold,
+                                                    "unexpected KbdSet SessionDescription.xml RESOURCE link");
+                                        }
                                     }
                                 } else if (sc.name == "PARAMS") {
                                     rejectUnknownAttrs(rec, sb + "/PARAMS", sc, {});
+                                    requireNoContainerText(rec, sb + "/PARAMS", sc);
                                     for (const auto& sp : sc.children) {
                                         if ((sp.name == "NextClips" || sp.name == "NextScenes") &&
-                                            sp.attrs.empty() && sp.children.empty()) {
+                                            sp.attrs.empty() && sp.children.empty() && !sp.hasNonWhitespaceText) {
                                             continue;
                                         }
                                         rec.add(sb + "/PARAMS/" + sp.name, "unverified ksc session param",
@@ -2386,7 +2904,7 @@ void auditEmbeddedKbdSet(AuditRecorder& rec, const Node& kbdSceneNode, const std
                             "Lower.plc", "Upper1.plc", "Upper2.plc", "Upper3.plc"
                         };
                         for (const auto& rch : mch.children) {
-                            const std::string rPath = mPath + "/" + rch.name;
+                            const std::string rPath = mPath + "::" + rch.name;
                             if (rch.kind == Node::Leaf && rch.name == "SceneDescription.xml") {
                                 stgxml::Element rxml;
                                 if (!stgxml::Parser(rch.payload).parse(rxml) || rxml.name != "SCENE") {
@@ -2397,31 +2915,39 @@ void auditEmbeddedKbdSet(AuditRecorder& rec, const Node& kbdSceneNode, const std
                                 } else {
                                     const std::string rb = rPath + " SCENE";
                                     rejectUnknownAttrs(rec, rb, rxml, {});
+                                    requireNoContainerText(rec, rb, rxml);
                                     rec.add(rb, "RTTracks", StgFieldCategory::VerifiedInvariant, false,
                                             StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                             "verified RTTracks.scn SceneDescription");
                                     for (const auto& rc : rxml.children) {
                                         if (rc.name == "RESOURCE") {
                                             rejectUnknownAttrs(rec, rb + "/RESOURCE", rc, {"name", "track", "type"});
+                                            const bool clean = requireEmptyScalarElement(
+                                                rec, rb + "/RESOURCE", rc,
+                                                StgAssumptionFamily::EmbeddedResourcesAndHold);
                                             const auto* rn = stgxml::attr(rc, "name");
                                             unsigned tr = 0u;
                                             if (!rn || kParts.count(*rn) == 0u || !stgxml::number(rc, "track", tr) ||
-                                                tr < 1u || tr > 4u || !stgxml::equals(rc, "type", "PlainClip") ||
-                                                !rc.children.empty()) {
+                                                tr < 1u || tr > 4u || !stgxml::equals(rc, "type", "PlainClip")) {
                                                 rec.add(rb + "/RESOURCE", rn ? *rn : "<missing>",
                                                         StgFieldCategory::ResourceSpecific, false,
                                                         StgCompatibilityVerdict::BlockedContradiction,
                                                         StgAssumptionFamily::EmbeddedResourcesAndHold,
                                                         "unexpected RTTracks.scn RESOURCE entry");
                                             }
+                                            (void)clean;
                                         } else if (rc.name == "PARAMS") {
                                             rejectUnknownAttrs(rec, rb + "/PARAMS", rc, {});
+                                            requireNoContainerText(rec, rb + "/PARAMS", rc);
                                             for (const auto& rp : rc.children) {
                                                 const std::string rpPath = rb + "/PARAMS/" + rp.name;
                                                 if (rp.name == "TimeSignature") {
                                                     rejectUnknownAttrs(rec, rpPath, rp,
                                                                        {"beatsubdivisions", "denominator", "numerator"},
                                                                        StgAssumptionFamily::EmbeddedResourcesAndHold);
+                                                    (void)requireEmptyScalarElement(
+                                                        rec, rpPath, rp,
+                                                        StgAssumptionFamily::EmbeddedResourcesAndHold);
                                                 } else if (rp.name == "OctaveTuning") {
                                                     auditOctaveTuning(rec, rpPath, rp,
                                                                       StgFieldCategory::ResourceSpecific,
@@ -2443,7 +2969,7 @@ void auditEmbeddedKbdSet(AuditRecorder& rec, const Node& kbdSceneNode, const std
                                 }
                             } else if (rch.kind == Node::Branch && kParts.count(rch.name) > 0u) {
                                 for (const auto& pch : rch.children) {
-                                    const std::string pPath = rPath + "/" + pch.name;
+                                    const std::string pPath = rPath + "::" + pch.name;
                                     if (pch.kind == Node::Leaf && pch.name == "ClipDescription.xml") {
                                         stgxml::Element pxml;
                                         if (!stgxml::Parser(pch.payload).parse(pxml)) {
@@ -2531,16 +3057,73 @@ const char* stgAssumptionFamilyName(StgAssumptionFamily family) noexcept {
     return "Family10_UnknownExtensionsAndScenes";
 }
 
+std::string sanitizeDiagnosticText(const std::string& raw, size_t maxLen) {
+    const std::string lower = toLowerAscii(raw);
+    std::string redacted;
+    redacted.reserve(raw.size());
+
+    for (size_t i = 0u; i < raw.size();) {
+        size_t patLen = 0u;
+        if (matchHostPathPrefixAt(lower, i, patLen)) {
+            redacted += "<redacted-path>";
+            size_t end = i + patLen;
+            while (end < raw.size() && !isPathTokenTerminator(raw[end])) {
+                ++end;
+            }
+            i = end;
+            continue;
+        }
+        const auto c = static_cast<unsigned char>(raw[i]);
+        if (c >= 0x20u && c <= 0x7Eu) {
+            redacted.push_back(static_cast<char>(c));
+        } else {
+            redacted.push_back('?');
+        }
+        ++i;
+    }
+
+    if (redacted.size() > maxLen) {
+        redacted.resize(maxLen);
+        redacted += "...";
+    }
+    return redacted;
+}
+
+std::string formatRootTreeDiagnosticPath(const std::string& treePath) {
+    std::string out = "stg";
+    size_t pos = 0u;
+    while (pos < treePath.size()) {
+        while (pos < treePath.size() && (treePath[pos] == '/' || treePath[pos] == '\\')) {
+            ++pos;
+        }
+        if (pos >= treePath.size()) {
+            break;
+        }
+        size_t next = pos;
+        while (next < treePath.size() && treePath[next] != '/' && treePath[next] != '\\') {
+            ++next;
+        }
+        out += "::";
+        out.append(treePath, pos, next - pos);
+        pos = next;
+    }
+    return sanitizeDiagnosticText(out, 256u);
+}
+
 bool findForbiddenSoundArtifactInTree(const roottree::Node& root, std::string& offenderOut) {
     offenderOut.clear();
-    return containsForbiddenSoundArtifactNode(root, "", offenderOut);
+    const bool found = containsForbiddenSoundArtifactNode(root, "", offenderOut);
+    if (found) {
+        offenderOut = sanitizeDiagnosticText(offenderOut, 256u);
+    }
+    return found;
 }
 
 StgTemplateCompatibilityReport auditStgTemplateCompatibility(
     const std::string& templateBytes,
     const CanonicalStyle& style,
     const StgTemplateAuditOptions& options) {
-    (void)options; // Strict fail-closed compatibility and NATIVE_SOUND_WRITE_HOLD are always enforced.
+    (void)options;
 
     StgTemplateCompatibilityReport rep;
     rep.audited = true;
@@ -2552,11 +3135,10 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
 
     AuditRecorder rec(rep);
 
-    // 1. Structural & unconditional NATIVE_SOUND_WRITE_HOLD gate via validateNativeStg.
     const StgValidationResult baseVal = validateNativeStg(templateBytes, /*enforceNativeSoundWriteHold=*/true);
     if (!baseVal.ok()) {
         const bool isHold = (baseVal.code == StgValidationCode::UserBankRejected);
-        rec.add("/", "validateNativeStg_failed",
+        rec.add("stg", "validateNativeStg_failed",
                 isHold ? StgFieldCategory::ResourceSpecific : StgFieldCategory::Unknown,
                 false,
                 StgCompatibilityVerdict::BlockedContradiction,
@@ -2569,14 +3151,13 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
 
     auto tree = roottree::parse(reinterpret_cast<const uint8_t*>(templateBytes.data()), templateBytes.size());
     if (!tree.ok) {
-        rec.add("/", "roottree_parse_failed", StgFieldCategory::Unknown, false,
+        rec.add("stg", "roottree_parse_failed", StgFieldCategory::Unknown, false,
                 StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::UnknownExtensionsAndScenes,
                 "RootTree parse failed: " + tree.error);
         rep.compatible = false;
         return rep;
     }
 
-    // 2. Unconditional forbidden sound artifact scan (Family 9, non-disableable HOLD).
     std::string offender;
     if (findForbiddenSoundArtifactInTree(tree.root, offender)) {
         rec.add(offender, "forbidden_sound_artifact", StgFieldCategory::ResourceSpecific, false,
@@ -2584,9 +3165,8 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                 "forbidden native sound artifact under NATIVE_SOUND_WRITE_HOLD: " + offender);
     }
 
-    // 3. Walk root children against verified SongStyle1 allowlist.
     for (const auto& rch : tree.root.children) {
-        const std::string rPath = "/" + rch.name;
+        const std::string rPath = "stg::" + rch.name;
         if (rch.kind == Node::Leaf && rch.name == "StageDescription.xml") {
             stgxml::Element stageXml;
             if (!stgxml::Parser(rch.payload).parse(stageXml)) {
@@ -2598,7 +3178,7 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
             }
         } else if (rch.kind == Node::Branch && rch.name == "Main.ssn") {
             for (const auto& mch : rch.children) {
-                const std::string mPath = rPath + "/" + mch.name;
+                const std::string mPath = rPath + "::" + mch.name;
                 if (mch.kind == Node::Leaf && mch.name == "SessionDescription.xml") {
                     stgxml::Element msXml;
                     if (!stgxml::Parser(mch.payload).parse(msXml)) {
@@ -2618,7 +3198,7 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                 } else if (mch.kind == Node::Branch && mch.name == "SongStyle1.scn") {
                     const Node* stcNode = nullptr;
                     for (const auto& sch : mch.children) {
-                        const std::string sPath = mPath + "/" + sch.name;
+                        const std::string sPath = mPath + "::" + sch.name;
                         if (sch.kind == Node::Leaf && sch.name == "SceneDescription.xml") {
                             stgxml::Element ssXml;
                             if (!stgxml::Parser(sch.payload).parse(ssXml)) {
@@ -2648,10 +3228,10 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                         continue;
                     }
 
-                    const std::string stcPath = mPath + "/" + stcNode->name;
+                    const std::string stcPath = mPath + "::" + stcNode->name;
                     const Node* styleSessionNode = nullptr;
                     for (const auto& cch : stcNode->children) {
-                        const std::string cPath = stcPath + "/" + cch.name;
+                        const std::string cPath = stcPath + "::" + cch.name;
                         if (cch.kind == Node::Leaf && cch.name == "ClipDescription.xml") {
                             stgxml::Element cXml;
                             if (!stgxml::Parser(cch.payload).parse(cXml)) {
@@ -2676,21 +3256,21 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                     }
 
                     if (!styleSessionNode) {
-                        rec.add(stcPath + "/Main.ssn", "missing", StgFieldCategory::Unknown, false,
+                        rec.add(stcPath + "::Main.ssn", "missing", StgFieldCategory::Unknown, false,
                                 StgCompatibilityVerdict::BlockedContradiction,
                                 StgAssumptionFamily::UnknownExtensionsAndScenes,
                                 "StyleClip missing Main.ssn branch");
                         continue;
                     }
 
-                    const std::string sessPath = stcPath + "/Main.ssn";
+                    const std::string sessPath = stcPath + "::Main.ssn";
                     std::map<std::string, size_t> sceneNameToIdx;
                     for (size_t i = 0u; i < kElementMappings.size(); ++i) {
                         sceneNameToIdx.emplace(std::string(kElementMappings[i].name) + ".scn", i);
                     }
 
                     for (const auto& ech : styleSessionNode->children) {
-                        const std::string ePath = sessPath + "/" + ech.name;
+                        const std::string ePath = sessPath + "::" + ech.name;
                         if (ech.kind == Node::Leaf && ech.name == "SessionDescription.xml") {
                             stgxml::Element ssXml;
                             if (!stgxml::Parser(ech.payload).parse(ssXml)) {
@@ -2716,7 +3296,7 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                         const CanonicalElement& srcEl = style.elements[elemIdx];
                         const Node* scDesc = findChild(ech, "SceneDescription.xml");
                         if (!scDesc || scDesc->kind != Node::Leaf) {
-                            rec.add(ePath + "/SceneDescription.xml", "missing", StgFieldCategory::ElementSpecific,
+                            rec.add(ePath + "::SceneDescription.xml", "missing", StgFieldCategory::ElementSpecific,
                                     false, StgCompatibilityVerdict::BlockedContradiction,
                                     StgAssumptionFamily::UnknownExtensionsAndScenes,
                                     "element scene missing SceneDescription.xml");
@@ -2724,15 +3304,16 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                         }
                         stgxml::Element scXml;
                         if (!stgxml::Parser(scDesc->payload).parse(scXml) || scXml.name != "SCENE") {
-                            rec.add(ePath + "/SceneDescription.xml", "malformed", StgFieldCategory::ElementSpecific,
+                            rec.add(ePath + "::SceneDescription.xml", "malformed", StgFieldCategory::ElementSpecific,
                                     false, StgCompatibilityVerdict::BlockedContradiction,
                                     StgAssumptionFamily::UnknownExtensionsAndScenes,
                                     "element scene SceneDescription.xml is malformed");
                             continue;
                         }
 
-                        const std::string scBase = ePath + "/SceneDescription.xml SCENE";
+                        const std::string scBase = ePath + "::SceneDescription.xml SCENE";
                         rejectUnknownAttrs(rec, scBase, scXml, {});
+                        requireNoContainerText(rec, scBase, scXml);
 
                         std::map<int, std::string> roleToPdcName;
                         std::map<std::string, int> pdcNameToRole;
@@ -2743,6 +3324,8 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                             if (scChild.name == "RESOURCE") {
                                 rejectUnknownAttrs(rec, scBase + "/RESOURCE", scChild, {"name", "track", "type"},
                                                    StgAssumptionFamily::TrackRoutingAndSettings);
+                                const bool clean = requireEmptyScalarElement(
+                                    rec, scBase + "/RESOURCE", scChild, StgAssumptionFamily::TrackRoutingAndSettings);
                                 unsigned trackRole = 0u;
                                 const auto* resName = stgxml::attr(scChild, "name");
                                 const auto* resType = stgxml::attr(scChild, "type");
@@ -2754,7 +3337,7 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                                     continue;
                                 }
                                 if (*resType == "PadClip" && trackRole >= 1u && trackRole <= 8u &&
-                                    endsWithAscii(*resName, ".pdc") && scChild.children.empty()) {
+                                    endsWithAscii(*resName, ".pdc") && clean) {
                                     if (!roleToPdcName.emplace(static_cast<int>(trackRole), *resName).second) {
                                         rec.add(scBase + "/RESOURCE[" + *resName + "]",
                                                 "duplicate role=" + std::to_string(trackRole),
@@ -2770,7 +3353,8 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                                                 StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                                 "element scene track clip resource link");
                                     }
-                                } else {
+                                } else if (*resType != "PadClip" || trackRole < 1u || trackRole > 8u ||
+                                           !endsWithAscii(*resName, ".pdc")) {
                                     rec.add(scBase + "/RESOURCE[" + *resName + "]",
                                             "type=" + *resType + ",track=" + std::to_string(trackRole),
                                             StgFieldCategory::CvSpecific, false,
@@ -2788,6 +3372,7 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                                 }
                                 sawParams = true;
                                 rejectUnknownAttrs(rec, scBase + "/PARAMS", scChild, {});
+                                requireNoContainerText(rec, scBase + "/PARAMS", scChild);
                                 for (const auto& sp : scChild.children) {
                                     const std::string spPath = scBase + "/PARAMS/" + sp.name;
                                     if (sp.name == "TimeSignature") {
@@ -2802,6 +3387,8 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                                         rejectUnknownAttrs(rec, spPath, sp,
                                                            {"beatsubdivisions", "denominator", "numerator"},
                                                            StgAssumptionFamily::StageTempoSignature);
+                                        const bool clean = requireEmptyScalarElement(
+                                            rec, spPath, sp, StgAssumptionFamily::StageTempoSignature);
                                         unsigned num = 0u;
                                         unsigned denPow = 0u;
                                         unsigned sub = 0u;
@@ -2824,7 +3411,7 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                                                         "scene TimeSignature disagrees with source element meter (" +
                                                             std::to_string(srcEl.meter.numerator) + "/" +
                                                             std::to_string(srcEl.meter.denominator) + ")");
-                                            } else {
+                                            } else if (clean) {
                                                 rec.add(spPath,
                                                         std::to_string(num) + "/" + std::to_string(1u << denPow),
                                                         StgFieldCategory::ElementSpecific, false,
@@ -2832,16 +3419,18 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                                                         "scene TimeSignature matches canonical element meter");
                                             }
                                         } else {
-                                            rec.add(spPath,
-                                                    validTs ? (std::to_string(num) + "/" + std::to_string(1u << denPow))
-                                                            : "invalid",
-                                                    StgFieldCategory::ElementSpecific, false,
-                                                    validTs ? StgCompatibilityVerdict::Compatible
-                                                            : StgCompatibilityVerdict::BlockedContradiction,
-                                                    validTs ? StgAssumptionFamily::None
-                                                            : StgAssumptionFamily::StageTempoSignature,
-                                                    validTs ? "absent element scene TimeSignature scaffolding"
-                                                            : "invalid absent element TimeSignature");
+                                            if (!validTs) {
+                                                rec.add(spPath, "invalid", StgFieldCategory::ElementSpecific, false,
+                                                        StgCompatibilityVerdict::BlockedContradiction,
+                                                        StgAssumptionFamily::StageTempoSignature,
+                                                        "invalid absent element TimeSignature");
+                                            } else if (clean) {
+                                                rec.add(spPath,
+                                                        std::to_string(num) + "/" + std::to_string(1u << denPow),
+                                                        StgFieldCategory::ElementSpecific, false,
+                                                        StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
+                                                        "absent element scene TimeSignature scaffolding");
+                                            }
                                         }
                                     } else if (sp.name == "OctaveTuning") {
                                         auditOctaveTuning(rec, spPath, sp, StgFieldCategory::ElementSpecific,
@@ -2868,13 +3457,12 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                                     "present element scene missing TimeSignature");
                         }
 
-                        // Build set of authored source roles for this element and check target coverage.
                         std::set<int> sourceRoles;
                         if (srcEl.present && !srcEl.cvs.empty()) {
                             for (const auto& track : srcEl.cvs[0].tracks) {
                                 sourceRoles.insert(track.role);
                                 if (roleToPdcName.find(track.role) == roleToPdcName.end()) {
-                                    rec.add(ePath + "/role_" + std::to_string(track.role), "missing",
+                                    rec.add(ePath + "::role_" + std::to_string(track.role), "missing",
                                             StgFieldCategory::TrackSpecific, false,
                                             StgCompatibilityVerdict::BlockedContradiction,
                                             StgAssumptionFamily::TrackRoutingAndSettings,
@@ -2884,9 +3472,8 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                             }
                         }
 
-                        // Walk every child inside this element scene.
                         for (const auto& scNode : ech.children) {
-                            const std::string tPath = ePath + "/" + scNode.name;
+                            const std::string tPath = ePath + "::" + scNode.name;
                             if (scNode.name == "SceneDescription.xml") {
                                 continue;
                             }
@@ -2905,7 +3492,7 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                                 }
 
                                 for (const auto& leaf : scNode.children) {
-                                    const std::string lPath = tPath + "/" + leaf.name;
+                                    const std::string lPath = tPath + "::" + leaf.name;
                                     if (leaf.kind == Node::Leaf && leaf.name == "ClipDescription.xml") {
                                         stgxml::Element pdcXml;
                                         if (!stgxml::Parser(leaf.payload).parse(pdcXml)) {
@@ -2965,7 +3552,7 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                     rec.add(mPath, "unknown node", StgFieldCategory::Unknown, false,
                             StgCompatibilityVerdict::BlockedUnverifiedOpaque,
                             StgAssumptionFamily::UnknownExtensionsAndScenes,
-                            "unexpected scene or leaf inside /Main.ssn");
+                            "unexpected scene or leaf inside Main.ssn");
                 }
             }
         } else {
@@ -2986,9 +3573,9 @@ std::string formatTemplateCompatibilityJson(const StgTemplateCompatibilityReport
     o << "{"
       << "\"audited\":" << (r.audited ? "true" : "false")
       << ",\"compatible\":" << (r.compatible ? "true" : "false")
-      << ",\"epistemicLabel\":" << jsonQuote(r.epistemicLabel)
+      << ",\"epistemicLabel\":" << jsonQuote(sanitizeDiagnosticText(r.epistemicLabel))
       << ",\"hardwareVerified\":" << (r.hardwareVerified ? "true" : "false")
-      << ",\"l3Status\":" << jsonQuote(r.l3Status)
+      << ",\"l3Status\":" << jsonQuote(sanitizeDiagnosticText(r.l3Status))
       << ",\"nativeSoundWriteHoldActive\":" << (r.nativeSoundWriteHoldActive ? "true" : "false")
       << ",\"categoryCounts\":{"
       << "\"VerifiedInvariant\":" << r.verifiedInvariantCount
@@ -3016,7 +3603,7 @@ std::string formatTemplateCompatibilityJson(const StgTemplateCompatibilityReport
         if (sIdx++ > 0u) {
             o << ",";
         }
-        o << jsonQuote(k) << ":" << v;
+        o << jsonQuote(sanitizeDiagnosticText(k, 96u)) << ":" << v;
     }
     o << "}}"
       << ",\"blockedFamilies\":[";
@@ -3024,14 +3611,14 @@ std::string formatTemplateCompatibilityJson(const StgTemplateCompatibilityReport
         if (i > 0u) {
             o << ",";
         }
-        o << jsonQuote(r.blockedFamilyNames[i]);
+        o << jsonQuote(sanitizeDiagnosticText(r.blockedFamilyNames[i], 96u));
     }
     o << "],\"blockingReasons\":[";
     for (size_t i = 0u; i < r.blockingReasons.size(); ++i) {
         if (i > 0u) {
             o << ",";
         }
-        o << jsonQuote(r.blockingReasons[i]);
+        o << jsonQuote(sanitizeDiagnosticText(r.blockingReasons[i], 320u));
     }
     o << "]}";
     return o.str();
@@ -3064,7 +3651,7 @@ std::string formatTemplateCompatibilityOneLineSummary(const StgTemplateCompatibi
         }
         o << "]";
     }
-    return o.str();
+    return sanitizeDiagnosticText(o.str(), 512u);
 }
 
 std::string formatTemplateCompatibilityText(const StgTemplateCompatibilityReport& r) {
@@ -3074,12 +3661,12 @@ std::string formatTemplateCompatibilityText(const StgTemplateCompatibilityReport
     if (!r.sysexSubtypeCounts.empty()) {
         o << "SysExSubtypes:";
         for (const auto& [k, v] : r.sysexSubtypeCounts) {
-            o << " " << k << "=" << v;
+            o << " " << sanitizeDiagnosticText(k, 96u) << "=" << v;
         }
         o << "\n";
     }
     for (const auto& reason : r.blockingReasons) {
-        o << "  BLOCKED: " << reason << "\n";
+        o << "  BLOCKED: " << sanitizeDiagnosticText(reason, 320u) << "\n";
     }
     return o.str();
 }

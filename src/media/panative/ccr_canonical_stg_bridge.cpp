@@ -273,19 +273,12 @@ const char* bridgeErrorName(BridgeError error) noexcept {
 }
 
 StgValidationResult validateStgBytes(const std::string& bytes) {
-    // NATIVE_SOUND_WRITE_HOLD is unconditionally enforced (non-disableable).
+    // NATIVE_SOUND_WRITE_HOLD (User-bank rejection + forbidden artifact scan) is unconditionally
+    // enforced inside validateNativeStg() and cannot be disabled.
     StgValidationResult base = validateNativeStg(bytes, /*enforceNativeSoundWriteHold=*/true);
     if (!base.ok()) {
+        base.error = sanitizeDiagnosticText(base.error, 320u);
         return base;
-    }
-    auto tree = roottree::parse(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
-    if (!tree.ok) {
-        return {StgValidationCode::MalformedRootTree, tree.error};
-    }
-    std::string offender;
-    if (findForbiddenSoundArtifactInTree(tree.root, offender)) {
-        return {StgValidationCode::UserBankRejected,
-                "forbidden native sound artifact under NATIVE_SOUND_WRITE_HOLD: " + offender};
     }
     return base;
 }
@@ -767,7 +760,7 @@ NativeStgBridgeResult exportCanonicalStyleToNativeStg(
 
     auto fail = [&](BridgeError err, std::string msg, StgValidationCode valCode = StgValidationCode::Ok) {
         out.error = err;
-        out.message = std::move(msg);
+        out.message = sanitizeDiagnosticText(msg, 512u);
         out.validationCode = valCode;
         out.stgBytes.clear();
         out.diagnosticSmfBytes.clear();
@@ -945,6 +938,9 @@ NativeStgBridgeResult exportCanonicalStyleToNativeStg(
         appendUniqueString(
             out.diagnostics,
             "NF-12A template compatibility: " + formatTemplateCompatibilityOneLineSummary(out.templateCompatibility));
+    }
+    for (auto& d : out.diagnostics) {
+        d = sanitizeDiagnosticText(d, 512u);
     }
     return out;
 }

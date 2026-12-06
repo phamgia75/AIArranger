@@ -64,8 +64,34 @@ struct GroupingPunct : std::numpunct<char> {
 
 bool containsLocalHostPathLeak(const std::string& text) {
     const std::string homePrefix = std::string("/") + "Users" + "/";
+    const std::string homePrefixLower = std::string("/") + "users" + "/";
+    const std::string bareUsers = std::string("Users") + "/";
     const std::string scratchPrefix = std::string("/") + "tmp" + "/";
-    return text.find(homePrefix) != std::string::npos || text.find(scratchPrefix) != std::string::npos;
+    return text.find(homePrefix) != std::string::npos ||
+           text.find(homePrefixLower) != std::string::npos ||
+           text.find(bareUsers) != std::string::npos ||
+           text.find(scratchPrefix) != std::string::npos;
+}
+
+std::string completeUniformCv1ChordTableXml() {
+    return "    <CHORD_TABLE>\n"
+           "      <Aug cv=\"1\" /><Aug7 cv=\"1\" /><Augmaj7 cv=\"1\" />\n"
+           "      <Dim cv=\"1\" /><Dim7 cv=\"1\" /><Dimmaj7 cv=\"1\" />\n"
+           "      <Dom7 cv=\"1\" /><Dom7b5 cv=\"1\" /><Dom7sus4 cv=\"1\" />\n"
+           "      <Maj cv=\"1\" /><Maj6 cv=\"1\" /><Maj7 cv=\"1\" /><Maj7b5 cv=\"1\" /><Maj7sus4 cv=\"1\" />\n"
+           "      <MajNo3 cv=\"1\" /><MajNo3No5 cv=\"1\" /><Majb5 cv=\"1\" />\n"
+           "      <Min cv=\"1\" /><Min6 cv=\"1\" /><Min7 cv=\"1\" /><Min7b5 cv=\"1\" /><Minmaj7 cv=\"1\" />\n"
+           "      <Sus2 cv=\"1\" /><Sus4 cv=\"1\" />\n"
+           "    </CHORD_TABLE>\n  ";
+}
+
+bool replaceFirst(std::string& text, const std::string& from, const std::string& to) {
+    const auto pos = text.find(from);
+    if (pos == std::string::npos) {
+        return false;
+    }
+    text.replace(pos, from.size(), to);
+    return true;
 }
 
 roottree::Node* findChild(roottree::Node& n, const std::string& name) {
@@ -234,30 +260,16 @@ void testPositiveCompatibleTemplateAndAll8Categories() {
     const std::string richCompatible = mutateTree(base.bytes, [](roottree::Node& root) {
         if (auto* stage = findChild(root, "StageDescription.xml")) {
             (void)insertBefore(stage->payload, "</PARAMS>",
-                               "    <Tempo value=\"120\" />\n"
-                               "    <Signature value=\"4/4\" />\n"
                                "    <Track9Params fxGroup=\"0\" mute=\"0\" />\n"
                                "    <Track10Params fxGroup=\"0\" mute=\"0\" />\n  ");
-        }
-        if (auto* stc = findStyleClipBranch(root)) {
-            if (auto* cd = findChild(*stc, "ClipDescription.xml")) {
-                const auto pos = cd->payload.find("<PARAMS />");
-                if (pos != std::string::npos) {
-                    cd->payload.replace(pos, 10u, "<PARAMS>\n    <Tempo bpm=\"120\" />\n  </PARAMS>");
-                }
-            }
         }
         if (auto* sess = findStyleSession(root)) {
             if (auto* var1 = findChild(*sess, "Var1.scn")) {
                 if (auto* bass = findChild(*var1, "Bass.pdc")) {
                     if (auto* cd = findChild(*bass, "ClipDescription.xml")) {
                         (void)insertBefore(cd->payload, "</PARAMS>",
-                                           "    <Loop length=\"1\" number=\"0\" />\n"
-                                           "    <CHORD_TABLE>\n"
-                                           "      <Maj cv=\"1\" />\n"
-                                           "      <Min cv=\"1\" />\n"
-                                           "      <Dom7 cv=\"1\" />\n"
-                                           "    </CHORD_TABLE>\n"
+                                           "    <Loop length=\"1\" number=\"0\" />\n" +
+                                           completeUniformCv1ChordTableXml() +
                                            "    <ORIGINAL_CHORD>\n"
                                            "      <CV1 root=\"C\" chord=\"Major7\" />\n"
                                            "    </ORIGINAL_CHORD>\n"
@@ -344,16 +356,16 @@ void testAll10UnsafeTemplateAssumptionFamilies() {
     assertBlocked(
         "Family 1a: StageDescription.xml Tempo=90 vs 120 BPM rejected fail-closed",
         mutateTree(base.bytes, [](roottree::Node& root) {
-            (void)insertBefore(findChild(root, "StageDescription.xml")->payload, "</PARAMS>",
-                               "    <Tempo value=\"90\" />\n  ");
+            (void)replaceFirst(findChild(root, "StageDescription.xml")->payload,
+                               "<Tempo value=\"120\" />", "<Tempo value=\"90\" />");
         }),
         style, StgAssumptionFamily::StageTempoSignature);
 
     assertBlocked(
         "Family 1b: StageDescription.xml Signature=3/4 vs 4/4 rejected fail-closed",
         mutateTree(base.bytes, [](roottree::Node& root) {
-            (void)insertBefore(findChild(root, "StageDescription.xml")->payload, "</PARAMS>",
-                               "    <Signature value=\"3/4\" />\n  ");
+            (void)replaceFirst(findChild(root, "StageDescription.xml")->payload,
+                               "<Signature value=\"4/4\" />", "<Signature value=\"3/4\" />");
         }),
         style, StgAssumptionFamily::StageTempoSignature);
 
@@ -361,8 +373,7 @@ void testAll10UnsafeTemplateAssumptionFamilies() {
         "Family 1c: StyleClip ClipDescription.xml Tempo bpm=140 vs 120 rejected fail-closed",
         mutateTree(base.bytes, [](roottree::Node& root) {
             auto* cd = findChild(*findStyleClipBranch(root), "ClipDescription.xml");
-            const auto pos = cd->payload.find("<PARAMS />");
-            cd->payload.replace(pos, 10u, "<PARAMS>\n    <Tempo bpm=\"140\" />\n  </PARAMS>");
+            (void)replaceFirst(cd->payload, "<Tempo bpm=\"120\" />", "<Tempo bpm=\"140\" />");
         }),
         style, StgAssumptionFamily::StageTempoSignature);
 
@@ -397,9 +408,8 @@ void testAll10UnsafeTemplateAssumptionFamilies() {
         "Family 2c: StyleClip Initial/Sync rejected fail-closed",
         mutateTree(base.bytes, [](roottree::Node& root) {
             auto* cd = findChild(*findStyleClipBranch(root), "ClipDescription.xml");
-            const auto pos = cd->payload.find("<PARAMS />");
-            cd->payload.replace(pos, 10u,
-                                "<PARAMS>\n    <Initial styleelement=\"Var2\" variation=\"2\" />\n  </PARAMS>");
+            (void)insertBefore(cd->payload, "</PARAMS>",
+                               "    <Initial styleelement=\"Var2\" variation=\"2\" />\n  ");
         }),
         style, StgAssumptionFamily::SyncInitialization);
 
@@ -573,12 +583,9 @@ void testAll10UnsafeTemplateAssumptionFamilies() {
         "Family 6e: StyleClip ChordFollow & LimitKeyRange rejected fail-closed",
         mutateTree(base.bytes, [](roottree::Node& root) {
             auto* cd = findChild(*findStyleClipBranch(root), "ClipDescription.xml");
-            const auto pos = cd->payload.find("<PARAMS />");
-            cd->payload.replace(pos, 10u,
-                                "<PARAMS>\n"
-                                "    <ChordFollow value=\"1\" />\n"
-                                "    <LimitKeyRange bass=\"1\" />\n"
-                                "  </PARAMS>");
+            (void)insertBefore(cd->payload, "</PARAMS>",
+                               "    <ChordFollow value=\"1\" />\n"
+                               "    <LimitKeyRange bass=\"1\" />\n  ");
         }),
         style, StgAssumptionFamily::HarmonicKeyRange);
 
@@ -603,8 +610,8 @@ void testAll10UnsafeTemplateAssumptionFamilies() {
         "Family 7c: StyleClip BassParams trackroute override rejected fail-closed",
         mutateTree(base.bytes, [](roottree::Node& root) {
             auto* cd = findChild(*findStyleClipBranch(root), "ClipDescription.xml");
-            const auto pos = cd->payload.find("<PARAMS />");
-            cd->payload.replace(pos, 10u, "<PARAMS>\n    <BassParams trackroute=\"4\" />\n  </PARAMS>");
+            (void)insertBefore(cd->payload, "</PARAMS>",
+                               "    <BassParams trackroute=\"4\" />\n  ");
         }),
         style, StgAssumptionFamily::TrackRoutingAndSettings);
 
@@ -937,12 +944,282 @@ void testCliAndGuiDiagnosticsSurfacing() {
     fs::remove_all(work, ec);
 }
 
+void testRound1ReviewP1Regressions() {
+    std::printf("\n[Suite 4] Round-1 Cross-Model Review Regressions (P1-1 through P1-6)\n");
+
+    const CanonicalStyle style = makeCleanCanonicalStyle();
+    const auto base = buildStructuralStg(style);
+    CHECK("R1: baseline structural .stg built", base.ok());
+
+    // ── P1-1: CHORD_TABLE completeness & uniqueness ──
+    assertBlocked(
+        "R1 P1-1a: partial <Maj cv=1/>-only CHORD_TABLE rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                 "ClipDescription.xml");
+            (void)insertBefore(cd->payload, "</PARAMS>", "    <CHORD_TABLE><Maj cv=\"1\" /></CHORD_TABLE>\n  ");
+        }),
+        style, StgAssumptionFamily::ChordTable);
+
+    assertBlocked(
+        "R1 P1-1b: duplicate chord entry inside CHORD_TABLE rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                 "ClipDescription.xml");
+            std::string tbl = completeUniformCv1ChordTableXml();
+            (void)replaceFirst(tbl, "<Sus4 cv=\"1\" />", "<Maj cv=\"1\" /><Sus4 cv=\"1\" />");
+            (void)insertBefore(cd->payload, "</PARAMS>", tbl);
+        }),
+        style, StgAssumptionFamily::ChordTable);
+
+    assertBlocked(
+        "R1 P1-1c: duplicate <CHORD_TABLE> blocks rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                 "ClipDescription.xml");
+            (void)insertBefore(cd->payload, "</PARAMS>",
+                               completeUniformCv1ChordTableXml() + completeUniformCv1ChordTableXml());
+        }),
+        style, StgAssumptionFamily::ChordTable);
+
+    // ── P1-2: Mandatory exact-once Tempo, Signature, and PARAMS ──
+    assertBlocked(
+        "R1 P1-2a: missing <Tempo> in StageDescription.xml rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            (void)replaceFirst(findChild(root, "StageDescription.xml")->payload, "<Tempo value=\"120\" />", "");
+        }),
+        style, StgAssumptionFamily::StageTempoSignature);
+
+    assertBlocked(
+        "R1 P1-2b: missing <Signature> in StageDescription.xml rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            (void)replaceFirst(findChild(root, "StageDescription.xml")->payload, "<Signature value=\"4/4\" />", "");
+        }),
+        style, StgAssumptionFamily::StageTempoSignature);
+
+    assertBlocked(
+        "R1 P1-2c: missing <PARAMS> in StageDescription.xml rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* stage = findChild(root, "StageDescription.xml");
+            stage->payload =
+                "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+                "<STAGE type=\"1\" version=\"1\" release=\"2\">\n"
+                "  <RESOURCE mainsessionname=\"Main.ssn\" />\n"
+                "</STAGE>\n";
+        }),
+        style, StgAssumptionFamily::StageTempoSignature);
+
+    assertBlocked(
+        "R1 P1-2d: duplicate <Tempo> in StageDescription.xml rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            (void)insertBefore(findChild(root, "StageDescription.xml")->payload, "</PARAMS>",
+                               "    <Tempo value=\"120\" />\n  ");
+        }),
+        style, StgAssumptionFamily::StageTempoSignature);
+
+    assertBlocked(
+        "R1 P1-2e: missing <Tempo> in StyleClip ClipDescription.xml rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findStyleClipBranch(root), "ClipDescription.xml");
+            (void)replaceFirst(cd->payload, "<Tempo bpm=\"120\" />", "");
+        }),
+        style, StgAssumptionFamily::StageTempoSignature);
+
+    assertBlocked(
+        "R1 P1-2f: missing <PARAMS> in StyleClip ClipDescription.xml rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findStyleClipBranch(root), "ClipDescription.xml");
+            cd->payload =
+                "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+                "<CLIP type=\"StyleClip\" version=\"0\" release=\"7\">\n"
+                "  <RESOURCE name=\"Main.ssn\" complement=\"MFX.mid\" />\n"
+                "</CLIP>\n";
+        }),
+        style, StgAssumptionFamily::StageTempoSignature);
+
+    assertBlocked(
+        "R1 P1-2g: duplicate <Tempo> in StyleClip ClipDescription.xml rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findStyleClipBranch(root), "ClipDescription.xml");
+            (void)insertBefore(cd->payload, "</PARAMS>", "    <Tempo bpm=\"120\" />\n  ");
+        }),
+        style, StgAssumptionFamily::StageTempoSignature);
+
+    // ── P1-3: Zero child elements / unexpected text on allowlisted scalar XML nodes ──
+    assertBlocked(
+        "R1 P1-3a: <Tempo value=120><Unknown override=1/></Tempo> in StageDescription rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            (void)replaceFirst(findChild(root, "StageDescription.xml")->payload,
+                               "<Tempo value=\"120\" />",
+                               "<Tempo value=\"120\"><Unknown override=\"1\" /></Tempo>");
+        }),
+        style, StgAssumptionFamily::StageTempoSignature);
+
+    assertBlocked(
+        "R1 P1-3b: <Tempo value=120>extra</Tempo> unexpected text in StageDescription rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            (void)replaceFirst(findChild(root, "StageDescription.xml")->payload,
+                               "<Tempo value=\"120\" />",
+                               "<Tempo value=\"120\">extra</Tempo>");
+        }),
+        style, StgAssumptionFamily::StageTempoSignature);
+
+    assertBlocked(
+        "R1 P1-3c: <Tempo bpm=120><Unknown override=1/></Tempo> in StyleClip rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findStyleClipBranch(root), "ClipDescription.xml");
+            (void)replaceFirst(cd->payload,
+                               "<Tempo bpm=\"120\" />",
+                               "<Tempo bpm=\"120\"><Unknown override=\"1\" /></Tempo>");
+        }),
+        style, StgAssumptionFamily::StageTempoSignature);
+
+    assertBlocked(
+        "R1 P1-3d: <Signature value=4/4><Nested/></Signature> rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            (void)replaceFirst(findChild(root, "StageDescription.xml")->payload,
+                               "<Signature value=\"4/4\" />",
+                               "<Signature value=\"4/4\"><Nested /></Signature>");
+        }),
+        style, StgAssumptionFamily::StageTempoSignature);
+
+    assertBlocked(
+        "R1 P1-3e: <Loop length=1 number=0>unexpected</Loop> rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                 "ClipDescription.xml");
+            (void)insertBefore(cd->payload, "</PARAMS>", "    <Loop length=\"1\" number=\"0\">unexpected</Loop>\n  ");
+        }),
+        style, StgAssumptionFamily::ElementLoopStartPattern);
+
+    assertBlocked(
+        "R1 P1-3f: child element inside CHORD_TABLE entry <Maj cv=1><X/></Maj> rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                 "ClipDescription.xml");
+            std::string tbl = completeUniformCv1ChordTableXml();
+            (void)replaceFirst(tbl, "<Maj cv=\"1\" />", "<Maj cv=\"1\"><X /></Maj>");
+            (void)insertBefore(cd->payload, "</PARAMS>", tbl);
+        }),
+        style, StgAssumptionFamily::ChordTable);
+
+    // ── P1-4: Distinct chord qualities in ORIGINAL_CHORD ──
+    assertBlocked(
+        "R1 P1-4a: ORIGINAL_CHORD/CV1 chord=Maj rejected against canonical Major7",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                 "ClipDescription.xml");
+            (void)insertBefore(cd->payload, "</PARAMS>",
+                               "    <ORIGINAL_CHORD><CV1 root=\"C\" chord=\"Maj\" /></ORIGINAL_CHORD>\n  ");
+        }),
+        style, StgAssumptionFamily::HarmonicKeyRange);
+
+    {
+        CanonicalStyle majorTriadStyle = style;
+        majorTriadStyle.elements[3u].cvs[0u].referenceChord = "Major";
+        assertBlocked(
+            "R1 P1-4b: ORIGINAL_CHORD/CV1 chord=Maj7 rejected against canonical Major triad",
+            mutateTree(base.bytes, [](roottree::Node& root) {
+                auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                     "ClipDescription.xml");
+                (void)insertBefore(cd->payload, "</PARAMS>",
+                                   "    <ORIGINAL_CHORD><CV1 root=\"C\" chord=\"Maj7\" /></ORIGINAL_CHORD>\n  ");
+            }),
+            majorTriadStyle, StgAssumptionFamily::HarmonicKeyRange);
+
+        const std::string matchingTriad = mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                 "ClipDescription.xml");
+            (void)insertBefore(cd->payload, "</PARAMS>",
+                               "    <ORIGINAL_CHORD><CV1 root=\"C\" chord=\"Maj\" /></ORIGINAL_CHORD>\n  ");
+        });
+        CHECK("R1 P1-4c: ORIGINAL_CHORD/CV1 chord=Maj accepted against canonical Major triad",
+              auditStgTemplateCompatibility(matchingTriad, majorTriadStyle).compatible);
+    }
+
+    // ── P1-5: Sanitize/redact host-path-like strings across ALL diagnostics, errors, and manifests ──
+    {
+        const std::string hostPathTree = mutateTree(base.bytes, [](roottree::Node& root) {
+            auto macBranch = build::detail::branch("mac", {build::detail::leaf("bad.pcg", "dummy")});
+            auto usersBranch = build::detail::branch("Users", {std::move(macBranch)});
+            root.children.push_back(std::move(usersBranch));
+        });
+        const auto valRaw = validateNativeStg(hostPathTree, /*enforceNativeSoundWriteHold=*/true);
+        const auto valBridge = validateStgBytes(hostPathTree);
+        const auto auditRep = auditStgTemplateCompatibility(hostPathTree, style);
+        const auto auditJson = formatTemplateCompatibilityJson(auditRep);
+        const auto auditText = formatTemplateCompatibilityText(auditRep);
+        const auto patchRes = patchStgTemplate(hostPathTree, style, true);
+
+        NativeStgBridgeOptions opts;
+        opts.templateBytes = hostPathTree;
+        opts.readOnlyInventory.push_back(
+            {{121, 64, 1}, std::string("/") + "Users" + "/mac/private/slot"});
+        const auto bridgeRes = exportCanonicalStyleToNativeStg(style, opts);
+
+        bool allSanitized =
+            !valRaw.ok() && !containsLocalHostPathLeak(valRaw.error) &&
+            !valBridge.ok() && !containsLocalHostPathLeak(valBridge.error) &&
+            !auditRep.compatible &&
+            !containsLocalHostPathLeak(auditJson) &&
+            !containsLocalHostPathLeak(auditText) &&
+            !patchRes.ok() && !containsLocalHostPathLeak(patchRes.message) &&
+            !bridgeRes.ok() && !containsLocalHostPathLeak(bridgeRes.message) &&
+            !containsLocalHostPathLeak(bridgeRes.resourceManifestJson) &&
+            !containsLocalHostPathLeak(bridgeRes.templateCompatibilityJson);
+        for (const auto& f : auditRep.findings) {
+            if (containsLocalHostPathLeak(f.path) || containsLocalHostPathLeak(f.valueSummary) ||
+                containsLocalHostPathLeak(f.reason)) {
+                allSanitized = false;
+            }
+        }
+        for (const auto& br : auditRep.blockingReasons) {
+            if (containsLocalHostPathLeak(br)) {
+                allSanitized = false;
+            }
+        }
+        CHECK("R1 P1-5: RootTree Users/mac/bad.pcg emits ZERO host-path leaks across validator, audit, patcher, bridge, and resource_manifest.json",
+              allSanitized);
+    }
+
+    // ── P1-6: Unconditional NATIVE_SOUND_WRITE_HOLD inside validateNativeStg(bytes, false) ──
+    {
+        const std::string userBankStg = mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* mid = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"), "Main.mid");
+            auto h = build::detail::head(true, 120u);
+            build::detail::select(h, {121, 64, 0});
+            mid->payload = build::detail::smf(1u, {build::detail::track(h, 1536u),
+                                                   build::detail::notesTrack({}, 1536u)});
+        });
+        const auto vUserFalse = validateNativeStg(userBankStg, /*enforceNativeSoundWriteHold=*/false);
+        CHECK("R1 P1-6a: validateNativeStg(bytes, false) unconditionally rejects User-bank MIDI select",
+              !vUserFalse.ok() && vUserFalse.code == StgValidationCode::UserBankRejected);
+
+        const std::string pcgArtifactStg = mutateTree(base.bytes, [](roottree::Node& root) {
+            root.children.push_back(build::detail::leaf("USER01.PCG", "dummy"));
+        });
+        const auto vPcgFalse = validateNativeStg(pcgArtifactStg, /*enforceNativeSoundWriteHold=*/false);
+        CHECK("R1 P1-6b: validateNativeStg(bytes, false) unconditionally rejects .PCG forbidden artifact",
+              !vPcgFalse.ok() && vPcgFalse.code == StgValidationCode::UserBankRejected);
+
+        const std::string obfKsfStg = mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* bass = findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc");
+            bass->children.push_back(
+                build::detail::leaf("Obf.xml", "<PARAMS><ref>P&#67;M<!--x-->/SAMPLE&#46;KSF</ref></PARAMS>"));
+        });
+        const auto vObfFalse = validateNativeStg(obfKsfStg, /*enforceNativeSoundWriteHold=*/false);
+        CHECK("R1 P1-6c: validateNativeStg(bytes, false) unconditionally rejects entity+comment obfuscated PCM/SAMPLE.KSF",
+              !vObfFalse.ok() && vObfFalse.code == StgValidationCode::UserBankRejected);
+    }
+}
+
 } // namespace
 
 int main() {
     testPositiveCompatibleTemplateAndAll8Categories();
     testAll10UnsafeTemplateAssumptionFamilies();
     testCliAndGuiDiagnosticsSurfacing();
+    testRound1ReviewP1Regressions();
 
     std::printf("\n=== NF-12A Stream 3 Template Hardening Test Summary ===\n");
     std::printf("Passed: %d, Failed: %d\n", g_passes, g_failures);

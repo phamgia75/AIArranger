@@ -11,6 +11,7 @@ struct Element {
     std::string name;
     std::map<std::string, std::string> attrs;
     std::vector<Element> children;
+    bool hasNonWhitespaceText = false;
 };
 
 class Parser {
@@ -280,6 +281,12 @@ class Parser {
                 if (!reference(decoded)) {
                     return false;
                 }
+                for (char ch : decoded) {
+                    if (!space(ch)) {
+                        e.hasNonWhitespaceText = true;
+                        break;
+                    }
+                }
             } else {
                 if (starts("]]>")) {
                     return false;
@@ -287,6 +294,9 @@ class Parser {
                 unsigned char c = s[pos++];
                 if (c < 32 && !space(char(c))) {
                     return false;
+                }
+                if (!space(char(c))) {
+                    e.hasNonWhitespaceText = true;
                 }
             }
         }

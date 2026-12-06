@@ -110,6 +110,15 @@ const char* stgAssumptionFamilyName(StgAssumptionFamily family) noexcept;
 // and comment-split obfuscations). Used unconditionally by validator, patcher, and bridge.
 bool findForbiddenSoundArtifactInTree(const roottree::Node& root, std::string& offenderOut);
 
+// Centralized diagnostic sanitizer: neutralizes host-path-like tokens (Unix home/temp/var
+// paths and Windows drive paths) and non-printable bytes across all audit findings,
+// validator errors, bridge diagnostics, and JSON manifests.
+std::string sanitizeDiagnosticText(const std::string& raw, size_t maxLen = 512u);
+
+// Formats a logical RootTree path using the unambiguous non-filesystem delimiter `stg::`
+// and passes it through sanitizeDiagnosticText() so raw node names can never look like host paths.
+std::string formatRootTreeDiagnosticPath(const std::string& treePath);
+
 // Exhaustive NF-12A Section 4 template compatibility audit: classifies every discovered
 // RootTree branch/leaf, XML element/attribute, and MIDI/SysEx block into the 8 NF-12A
 // categories and enforces fail-closed compatibility across all 10 assumption families.

@@ -222,6 +222,7 @@ target_link_libraries(panative-ccr-stg-bridge PUBLIC exporter-korg)
 set_source_files_properties(
     src/media/panative/stg_template_audit.cpp
     src/media/panative/stg_native_writer.cpp
+    src/media/panative/stg_validator.cpp
     src/media/panative/ccr_canonical_stg_bridge.cpp
     PROPERTIES
     COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Wsign-compare;-Werror>")
