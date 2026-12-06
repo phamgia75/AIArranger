@@ -1374,7 +1374,13 @@ static int runNativeStgExportCli(
 
     std::string pubErr;
     if (!cd::publishFilesTransactional(txFiles, allowOverwrite, pubErr, protectedInputs)) {
-        std::cerr << "cannot publish native .stg outputs (zero partial files committed): " << pubErr << "\n";
+        if (pubErr.find("ROLLBACK_INCOMPLETE") != std::string::npos) {
+            std::cerr << "cannot publish native .stg outputs (ROLLBACK INCOMPLETE — manual recovery required): "
+                      << pubErr << "\n";
+        } else {
+            std::cerr << "cannot publish native .stg outputs (rolled back cleanly; zero partial files committed): "
+                      << pubErr << "\n";
+        }
         return 1;
     }
 

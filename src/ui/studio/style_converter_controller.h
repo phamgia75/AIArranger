@@ -37,6 +37,13 @@
 #include <cerrno>
 #include <cstring>
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include <fcntl.h>
 #include <io.h>
 #include <process.h>
@@ -316,6 +323,29 @@ inline bool moveExistingToExclusiveBackup(const std::filesystem::path& dest,
     return false;
 }
 
+// Platform-correct atomic file replacement (handles Windows overwrite semantics via MoveFileExW
+// and POSIX atomic rename via std::filesystem::rename) for both commit and rollback restoration.
+inline bool replaceFileAtomic(const std::filesystem::path& src,
+                              const std::filesystem::path& dst,
+                              std::string& err) {
+#ifdef _WIN32
+    if (::MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING) != 0) {
+        return true;
+    }
+    const unsigned long code = static_cast<unsigned long>(::GetLastError());
+    err = "MoveFileExW failed for " + dst.filename().string() + " (Win32 error " + std::to_string(code) + ")";
+    return false;
+#else
+    std::error_code ec;
+    std::filesystem::rename(src, dst, ec);
+    if (ec) {
+        err = "rename failed for " + dst.filename().string() + ": " + ec.message();
+        return false;
+    }
+    return true;
+#endif
+}
+
 // Publishes a pre-staged file to dest with atomic no-clobber (when !allowOverwrite) or atomic replace.
 // Consumes stagePath on success (caller must remove stagePath only if this returns false and stagePath still exists).
 inline bool publishStagedFile(const std::filesystem::path& stagePath,
@@ -325,9 +355,8 @@ inline bool publishStagedFile(const std::filesystem::path& stagePath,
     namespace fs = std::filesystem;
     std::error_code ec;
     if (allowOverwrite) {
-        fs::rename(stagePath, dest, ec);   // atomic replace on POSIX
-        if (ec) {
-            err = "Cannot publish output file " + dest.filename().string() + ": " + ec.message();
+        if (!replaceFileAtomic(stagePath, dest, err)) {
+            err = "Cannot publish output file " + dest.filename().string() + ": " + err;
             return false;
         }
         return true;
@@ -444,11 +473,21 @@ struct PublishFileSpec {
     PublishFileKind       kind = PublishFileKind::Generic;
 };
 
+struct TransactionalPublishHooks {
+    // Optional test hook: if set and returns non-empty error string, Phase-2 commit fails for `index`
+    // before publishing `dest` (exercising real post-publish rollback of earlier items 0..index-1).
+    std::function<std::string(size_t index, const std::filesystem::path& dest)> injectCommitError;
+    // Optional test hook: if set and returns non-empty error string, rollback restoration/removal of `dest`
+    // fails cleanly without deleting `backup` (exercising incomplete-rollback reporting and backup retention).
+    std::function<std::string(const std::filesystem::path& dest, const std::filesystem::path& backup)> injectRollbackError;
+};
+
 inline bool publishFilesTransactional(
     const std::vector<PublishFileSpec>& specs,
     bool allowOverwrite,
     std::string& err,
-    const std::vector<std::filesystem::path>& forbiddenOverwritePaths = {}) {
+    const std::vector<std::filesystem::path>& forbiddenOverwritePaths = {},
+    const TransactionalPublishHooks& hooks = {}) {
     namespace fs = std::filesystem;
     if (specs.empty()) {
         err = "Refused: empty transactional publish list";
@@ -583,26 +622,75 @@ inline bool publishFilesTransactional(
     }
 
     auto rollbackAll = [&]() {
+        std::vector<std::string> rollbackFailures;
+        std::vector<std::string> retainedBackups;
         for (size_t idx = records.size(); idx > 0u; --idx) {
             auto& rec = records[idx - 1u];
-            std::error_code rc;
-            if (rec.published) {
-                if (rec.hadPreExisting && !rec.backup.empty()) {
-                    fs::rename(rec.backup, rec.dest, rc);
-                    rec.backup.clear();
-                } else {
-                    fs::remove(rec.dest, rc);
+            if (rec.hadPreExisting && !rec.backup.empty()) {
+                std::string rbErr;
+                if (hooks.injectRollbackError) {
+                    rbErr = hooks.injectRollbackError(rec.dest, rec.backup);
                 }
-                rec.published = false;
-            } else if (rec.hadPreExisting && !rec.backup.empty()) {
-                fs::rename(rec.backup, rec.dest, rc);
-                rec.backup.clear();
+                const bool restored = rbErr.empty() && replaceFileAtomic(rec.backup, rec.dest, rbErr);
+                if (restored) {
+                    rec.backup.clear();
+                    rec.published = false;
+                } else {
+                    // Never delete or discard the backup when restoration fails; surface its exact path.
+                    retainedBackups.push_back(rec.backup.string());
+                    rollbackFailures.push_back("restore " + rec.dest.string() +
+                                               " from backup " + rec.backup.string() +
+                                               " failed (" + rbErr + ")");
+                }
+            } else if (rec.published) {
+                std::string rbErr;
+                if (hooks.injectRollbackError) {
+                    rbErr = hooks.injectRollbackError(rec.dest, {});
+                }
+                if (!rbErr.empty()) {
+                    rollbackFailures.push_back("remove newly published " + rec.dest.string() +
+                                               " failed (" + rbErr + ")");
+                } else {
+                    std::error_code rc;
+                    fs::remove(rec.dest, rc);
+                    if (rc) {
+                        rollbackFailures.push_back("remove newly published " + rec.dest.string() +
+                                                   " failed (" + rc.message() + ")");
+                    } else {
+                        rec.published = false;
+                    }
+                }
             }
         }
         cleanupStaged();
+        if (!rollbackFailures.empty()) {
+            std::string rbReport = " [ROLLBACK_INCOMPLETE: partial files may remain";
+            if (!retainedBackups.empty()) {
+                rbReport += "; retained backup(s): ";
+                for (size_t bi = 0; bi < retainedBackups.size(); ++bi) {
+                    if (bi > 0u) rbReport += ", ";
+                    rbReport += retainedBackups[bi];
+                }
+            }
+            rbReport += "; details: ";
+            for (size_t fi = 0; fi < rollbackFailures.size(); ++fi) {
+                if (fi > 0u) rbReport += "; ";
+                rbReport += rollbackFailures[fi];
+            }
+            rbReport += "]";
+            err += rbReport;
+        }
     };
 
     for (size_t i = 0; i < specs.size(); ++i) {
+        if (hooks.injectCommitError) {
+            const std::string injected = hooks.injectCommitError(i, specs[i].dest);
+            if (!injected.empty()) {
+                err = injected;
+                rollbackAll();
+                return false;
+            }
+        }
         if (allowOverwrite) {
             std::error_code lstatEc;
             const auto lstat = fs::symlink_status(specs[i].dest, lstatEc);
@@ -1989,7 +2077,9 @@ private:
         batch.p5_requested_mode = intelligence::arrangementModeName(req.mode);
         batch.p5_target_platform = targetProf.key;
         batch.p5_target_export_notice = targetNotice;
-        if (!targetNotice.empty()) {
+        if (batchNativeStg) {
+            batch.output_format = "NATIVE_PA5X_STG_STRUCTURALLY_VALID_UNVERIFIED_ON_PA5X";
+        } else if (!targetNotice.empty()) {
             batch.output_format = "TARGET_CAPABILITY_PLAN_ONLY — PA5X_SMF0_FORMAT_EXPORTED";
         }
 
@@ -2085,7 +2175,9 @@ private:
 
             if (item.ok) {
                 ++batch.succeeded;
-                if (req.diagnostic_export) item.manifest_relative_path = uniqueStem + "/manifest.json";
+                if (req.diagnostic_export) {
+                    item.manifest_relative_path = uniqueStem + (batchNativeStg ? "/resource_manifest.json" : "/manifest.json");
+                }
                 lastTrackText = res.track_text;
                 lastModeText = res.mode_comp_text;
                 lastEditSheet = res.edit_sheet_text;

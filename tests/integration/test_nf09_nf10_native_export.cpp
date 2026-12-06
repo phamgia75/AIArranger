@@ -933,6 +933,217 @@ void testAuditP2ExclusiveStagingAndSymlinkSafety() {
     fs::remove_all(work, ec);
 }
 
+void testRound2AuditRegressions() {
+    std::printf("\n[Round-2 Audit Regressions] Fault-Injected Rollback (P1) & Native Batch Diagnostic Manifests (P2)\n");
+
+    const fs::path work = makeTempWorkDir("r2_audit");
+
+    // ── P1a: Post-publish failure of 2nd file with clean rollback (allowOverwrite=true AND allowOverwrite=false) ──
+    {
+        const fs::path rbCleanDir = work / "p1_clean_rollback";
+        fs::create_directories(rbCleanDir);
+
+        const KorgStyle minStyle = makeSyntheticKorgStyle(121, 0, 33, 120, 0, 0);
+        const auto validStg = exportKorgStyleToNativeStg(minStyle, MapReport{});
+        CHECK("R2-P1a: build valid .stg bytes for rollback test", validStg.ok());
+
+        const fs::path firstStg = rbCleanDir / "First.stg";
+        const fs::path secondMid = rbCleanDir / "First.diagnostic.mid";
+        const std::string kPreSentinel = "PRE_EXISTING_FIRST_STG_SENTINEL_R2";
+        CHECK("R2-P1a: seed pre-existing First.stg sentinel", writeStringFile(firstStg, kPreSentinel));
+
+        std::vector<conv_detail::PublishFileSpec> txSpecs;
+        txSpecs.push_back({
+            firstStg,
+            std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()),
+                                 reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()) + validStg.stgBytes.size()),
+            conv_detail::PublishFileKind::NativeStg
+        });
+        txSpecs.push_back({secondMid, {'M', 'T', 'h', 'd', 0, 0, 0, 6}, conv_detail::PublishFileKind::SmfMidi});
+
+        conv_detail::TransactionalPublishHooks hooks;
+        bool sawFirstPublishedBeforeSecondFailed = false;
+        hooks.injectCommitError = [&](size_t idx, const fs::path&) -> std::string {
+            if (idx == 1u) {
+                sawFirstPublishedBeforeSecondFailed = (slurpString(firstStg) == validStg.stgBytes);
+                return "injected Phase-2 commit failure on second file";
+            }
+            return {};
+        };
+
+        std::string err;
+        const bool ok = conv_detail::publishFilesTransactional(txSpecs, true, err, {}, hooks);
+        CHECK("R2-P1a (overwrite=true): post-publish failure on 2nd file restores 1st sentinel and removes backups/temps",
+              !ok &&
+                  sawFirstPublishedBeforeSecondFailed &&
+                  err.find("ROLLBACK_INCOMPLETE") == std::string::npos &&
+                  slurpString(firstStg) == kPreSentinel &&
+                  !fs::exists(secondMid) &&
+                  countDirEntries(rbCleanDir) == 1 &&
+                  countTempOrBackupFiles(rbCleanDir) == 0);
+
+        const fs::path rbNewDir = work / "p1_clean_rollback_new";
+        fs::create_directories(rbNewDir);
+        const fs::path newStg = rbNewDir / "Fresh.stg";
+        const fs::path newMid = rbNewDir / "Fresh.diagnostic.mid";
+        std::vector<conv_detail::PublishFileSpec> newSpecs;
+        newSpecs.push_back({
+            newStg,
+            std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()),
+                                 reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()) + validStg.stgBytes.size()),
+            conv_detail::PublishFileKind::NativeStg
+        });
+        newSpecs.push_back({newMid, {'M', 'T', 'h', 'd', 0, 0, 0, 6}, conv_detail::PublishFileKind::SmfMidi});
+        bool sawFreshPublished = false;
+        conv_detail::TransactionalPublishHooks newHooks;
+        newHooks.injectCommitError = [&](size_t idx, const fs::path&) -> std::string {
+            if (idx == 1u) {
+                sawFreshPublished = fs::is_regular_file(newStg);
+                return "injected Phase-2 commit failure on second file (no-overwrite)";
+            }
+            return {};
+        };
+        std::string errNew;
+        const bool okNew = conv_detail::publishFilesTransactional(newSpecs, false, errNew, {}, newHooks);
+        CHECK("R2-P1a (overwrite=false): post-publish failure on 2nd file removes newly published 1st file and all temps",
+              !okNew &&
+                  sawFreshPublished &&
+                  errNew.find("ROLLBACK_INCOMPLETE") == std::string::npos &&
+                  !fs::exists(newStg) &&
+                  !fs::exists(newMid) &&
+                  countDirEntries(rbNewDir) == 0);
+    }
+
+    // ── P1b: Post-publish failure + injected rollback failure -> error reports rollback failure & retains backup ──
+    {
+        const fs::path rbFailDir = work / "p1_rollback_failure";
+        fs::create_directories(rbFailDir);
+
+        const KorgStyle minStyle = makeSyntheticKorgStyle(121, 0, 33, 120, 0, 0);
+        const auto validStg = exportKorgStyleToNativeStg(minStyle, MapReport{});
+        const fs::path firstStg = rbFailDir / "KeepOrig.stg";
+        const fs::path secondMid = rbFailDir / "KeepOrig.diagnostic.mid";
+        const std::string kBackupSentinel = "ORIGINAL_BACKUP_BYTES_MUST_BE_RETAINED_ON_RB_FAIL";
+        CHECK("R2-P1b: seed original KeepOrig.stg sentinel", writeStringFile(firstStg, kBackupSentinel));
+
+        std::vector<conv_detail::PublishFileSpec> txSpecs;
+        txSpecs.push_back({
+            firstStg,
+            std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()),
+                                 reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()) + validStg.stgBytes.size()),
+            conv_detail::PublishFileKind::NativeStg
+        });
+        txSpecs.push_back({secondMid, {'M', 'T', 'h', 'd', 0, 0, 0, 6}, conv_detail::PublishFileKind::SmfMidi});
+
+        fs::path observedBackupPath;
+        conv_detail::TransactionalPublishHooks hooks;
+        hooks.injectCommitError = [&](size_t idx, const fs::path&) -> std::string {
+            if (idx == 1u) return "injected commit error on second output";
+            return {};
+        };
+        hooks.injectRollbackError = [&](const fs::path& dest, const fs::path& backup) -> std::string {
+            if (dest == firstStg && !backup.empty()) {
+                observedBackupPath = backup;
+                return "injected permission-denied rollback failure";
+            }
+            return {};
+        };
+
+        std::string err;
+        const bool ok = conv_detail::publishFilesTransactional(txSpecs, true, err, {}, hooks);
+        size_t leftoverTmpCount = 0;
+        for (const auto& entry : fs::directory_iterator(rbFailDir)) {
+            if (entry.path().filename().string().find(".tmp.") != std::string::npos) {
+                ++leftoverTmpCount;
+            }
+        }
+        CHECK("R2-P1b: injected rollback failure reports ROLLBACK_INCOMPLETE + exact retained backup path, preserves backup bytes on disk, cleans temps",
+              !ok &&
+                  !observedBackupPath.empty() &&
+                  fs::is_regular_file(observedBackupPath) &&
+                  slurpString(observedBackupPath) == kBackupSentinel &&
+                  err.find("ROLLBACK_INCOMPLETE") != std::string::npos &&
+                  err.find(observedBackupPath.string()) != std::string::npos &&
+                  leftoverTmpCount == 0);
+    }
+
+    // ── P2: Native batch export with diagnostic_export=true -> every advertised manifest path exists on disk ──
+    {
+        const fs::path batchIn = work / "p2_batch_in";
+        const fs::path batchOut = work / "p2_batch_out";
+        const fs::path batchDiag = work / "p2_batch_diag";
+        fs::create_directories(batchIn);
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), batchIn / "StyleAlpha.sty");
+        fs::copy_file(fixturePath("SYNTH_WALTZ_68.sty"), batchIn / "StyleBeta.S547.STY");
+
+        StyleConverterController ctl;
+        StyleConvertRequest req;
+        req.source_path = batchIn;
+        req.output_dir = batchOut;
+        req.batch_mode = true;
+        req.flat_batch = true;
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        req.diagnostic_export = true;
+        req.diagnostic_dir = batchDiag;
+
+        std::string startErr;
+        const bool started = ctl.start(req, {}, &startErr);
+        ctl.waitForCompletion();
+        const auto snap = ctl.snapshot();
+
+        CHECK("R2-P2: native batch export with diagnostic_export=true succeeds with 2 validated .stg files",
+              started && startErr.empty() && snap.finished && snap.ok && snap.diagnostic_ok &&
+                  snap.batch_succeeded == 2u && snap.batch_failed == 0u &&
+                  countDirEntries(batchOut) == 2 &&
+                  validateStgBytes(slurpString(batchOut / "StyleAlpha.stg")).ok() &&
+                  validateStgBytes(slurpString(batchOut / "StyleBeta.S547.stg")).ok());
+
+        auto extractJsonStringFieldValues = [](const std::string& json, const std::string& fieldName) {
+            std::vector<std::string> vals;
+            const std::string needle = "\"" + fieldName + "\": \"";
+            size_t pos = 0;
+            while ((pos = json.find(needle, pos)) != std::string::npos) {
+                const size_t valStart = pos + needle.size();
+                const size_t valEnd = json.find('"', valStart);
+                if (valEnd == std::string::npos) break;
+                vals.push_back(json.substr(valStart, valEnd - valStart));
+                pos = valEnd + 1u;
+            }
+            return vals;
+        };
+
+        const std::string batchManifestJson = slurpString(batchDiag / "batch_manifest.json");
+        const std::string batchSummaryJson = slurpString(batchDiag / "batch_summary.json");
+        const auto manRelPaths = extractJsonStringFieldValues(batchManifestJson, "manifestRelativePath");
+        const auto sumRelPaths = extractJsonStringFieldValues(batchSummaryJson, "manifestRelativePath");
+        const auto outSubdirs = extractJsonStringFieldValues(batchSummaryJson, "outputSubdir");
+
+        bool allAdvertisedManifestsExist = (manRelPaths.size() == 2u && sumRelPaths == manRelPaths);
+        for (const auto& rel : manRelPaths) {
+            const fs::path p = batchDiag / rel;
+            if (rel.empty() || !fs::is_regular_file(p) || slurpString(p).empty()) {
+                allAdvertisedManifestsExist = false;
+            }
+        }
+        bool allAdvertisedOutputsExist = (outSubdirs.size() == 2u);
+        for (const auto& outName : outSubdirs) {
+            const fs::path p = batchOut / outName;
+            if (outName.empty() || !fs::is_regular_file(p) || !validateStgBytes(slurpString(p)).ok()) {
+                allAdvertisedOutputsExist = false;
+            }
+        }
+
+        CHECK("R2-P2: every manifestRelativePath and outputSubdir advertised in batch_manifest.json & batch_summary.json exists on disk",
+              !batchManifestJson.empty() && !batchSummaryJson.empty() &&
+                  fs::is_regular_file(batchDiag / "BATCH_SUMMARY.md") &&
+                  allAdvertisedManifestsExist &&
+                  allAdvertisedOutputsExist);
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
 } // namespace
 
 int main() {
@@ -940,6 +1151,7 @@ int main() {
     testNf10CliNativeStgExport();
     testNf10GuiControllerNativeStgExport();
     testAuditP2ExclusiveStagingAndSymlinkSafety();
+    testRound2AuditRegressions();
 
     std::printf("\n=== NF-09 / NF-10 Native Export Integration Test Summary ===\n");
     std::printf("Passed: %d, Failed: %d\n", g_passes, g_failures);
