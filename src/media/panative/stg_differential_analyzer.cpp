@@ -2225,12 +2225,15 @@ bool validateEngineeringHypothesis(const std::string& hypothesis, std::string& o
             outError = "Hypothesis rejected (fail-closed): contains disallowed file: URI";
             return false;
         }
-        // Standalone Windows drive prefix [A-Za-z]: (not preceded by ASCII alnum, not '::').
-        if (i + 1 < n &&
+        // Standalone Windows drive prefix [A-Za-z]:<non-ws-non-colon> (e.g. C:secret.stg;
+        // C:\... and C:/... are already rejected above, while ordinary label colons like
+        // "A: the chord table changed" or "Key A: minor" are followed by whitespace and allowed).
+        if (i + 2 < n &&
             std::isalpha(static_cast<unsigned char>(c)) != 0 &&
             hypothesis[i + 1] == ':' &&
             (i == 0 || std::isalnum(static_cast<unsigned char>(hypothesis[i - 1])) == 0) &&
-            (i + 2 >= n || hypothesis[i + 2] != ':')) {
+            hypothesis[i + 2] != ':' &&
+            std::isspace(static_cast<unsigned char>(hypothesis[i + 2])) == 0) {
             outError = "Hypothesis rejected (fail-closed): contains disallowed Windows drive prefix";
             return false;
         }
@@ -2470,10 +2473,6 @@ StgDiffReport diffStgBytes(
 
     report.pairLabel = sanitizeReportLabel(opts.pairLabel, "unnamed-pair");
     report.changedProperty = redactLocalPaths(trimAsciiWs(opts.changedProperty));
-    if (report.changedProperty.find('/') != std::string::npos ||
-        report.changedProperty.find('\\') != std::string::npos) {
-        report.changedProperty = sanitizeReportLabel(report.changedProperty, "");
-    }
     report.baselineLabel = sanitizeReportLabel(opts.baselineLabel, "baseline.stg");
     report.variantLabel = sanitizeReportLabel(opts.variantLabel, "variant.stg");
 

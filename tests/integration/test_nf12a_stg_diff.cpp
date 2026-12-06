@@ -1149,7 +1149,7 @@ void testSuite7DeterminismLocalePathLeakAndCliSafety(const std::string& baseByte
     {
         const std::string expectedJson = formatStgDiffJson(diffStgBytes(baseBytes, varBytes));
         std::vector<std::thread> threads;
-        std::vector<bool> okFlags(8, false);
+        std::vector<uint8_t> okFlags(8, 0u);
         for (size_t t = 0; t < 8; ++t) {
             threads.emplace_back([&, t]() {
                 bool localOk = true;
@@ -1159,15 +1159,15 @@ void testSuite7DeterminismLocalePathLeakAndCliSafety(const std::string& baseByte
                         localOk = false;
                     }
                 }
-                okFlags[t] = localOk;
+                okFlags[t] = localOk ? 1u : 0u;
             });
         }
         for (auto& th : threads) {
             th.join();
         }
         bool allOk = true;
-        for (bool b : okFlags) {
-            allOk = allOk && b;
+        for (uint8_t b : okFlags) {
+            allOk = allOk && (b != 0u);
         }
         CHECK("8-thread concurrent read-only diffStgBytes is deterministic & race-free", allOk);
     }
@@ -2599,6 +2599,117 @@ void testSuite13Round6ReviewRegressions(const std::string& baseBytes) {
     fs::remove_all(workDir, ec);
 }
 
+void testSuite14Round7ReviewRegressions(const std::string& baseBytes) {
+    std::printf("\n[Suite 14] Cross-model Round-7 review P1 #1 + P2 #1 regressions\n");
+    const fs::path workDir = makeTempWorkDir("r7_reg");
+    const fs::path basePath = workDir / "base.stg";
+    CHECK("R7 setup: write baseline", writeFileBytes(basePath, baseBytes));
+
+    const std::string usersPrefix = std::string("/") + "Users" + "/";
+
+    // R7 P1 #1: changedProperty (--property) is NEVER basename-truncated; it uses the exact same
+    // sensitive OS redaction + bijective-percent-v1 pipeline as XML evidence values.
+    {
+        const fs::path p1Json = workDir / "r7_prop_cgb.json";
+        const fs::path p1Md = workDir / "r7_prop_cgb.md";
+        std::string out;
+        const int rc1 = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+            "--property", "C/G/B", "--json-out", p1Json.string(), "--md-out", p1Md.string()
+        }, out);
+        const std::string j1 = readFileBytes(p1Json);
+        const std::string m1 = readFileBytes(p1Md);
+        CHECK("R7 P1 #1a: --property 'C/G/B' encodes losslessly as C%2FG%2FB in JSON & Markdown (never truncated to B)",
+              rc1 == 0 && isValidJson(j1) && isValidUtf8(m1) &&
+              j1.find("\"changedProperty\": \"C%2FG%2FB\"") != std::string::npos &&
+              m1.find("`C%2FG%2FB`") != std::string::npos);
+
+        const fs::path p2Json = workDir / "r7_prop_timing.json";
+        const fs::path p2Md = workDir / "r7_prop_timing.md";
+        const int rc2 = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+            "--property", "1/2/3ms", "--json-out", p2Json.string(), "--md-out", p2Md.string()
+        }, out);
+        const std::string j2 = readFileBytes(p2Json);
+        const std::string m2 = readFileBytes(p2Md);
+        CHECK("R7 P1 #1b: --property '1/2/3ms' encodes losslessly as 1%2F2%2F3ms in JSON & Markdown (never truncated to 3ms)",
+              rc2 == 0 && isValidJson(j2) && isValidUtf8(m2) &&
+              j2.find("\"changedProperty\": \"1%2F2%2F3ms\"") != std::string::npos &&
+              m2.find("`1%2F2%2F3ms`") != std::string::npos);
+
+        const std::string sensProp = usersPrefix + "alice/x";
+        const std::string expectedSens = redactLocalPaths(sensProp);
+        const fs::path p3Json = workDir / "r7_prop_sens.json";
+        const fs::path p3Md = workDir / "r7_prop_sens.md";
+        const int rc3 = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+            "--property", sensProp, "--json-out", p3Json.string(), "--md-out", p3Md.string()
+        }, out);
+        const std::string j3 = readFileBytes(p3Json);
+        const std::string m3 = readFileBytes(p3Md);
+        CHECK("R7 P1 #1c: sensitive --property redacts to [REDACTED_SENSITIVE_PATH:sha256=...] with 0 leaks",
+              rc3 == 0 && isValidJson(j3) && isValidUtf8(m3) &&
+              expectedSens.rfind("[REDACTED_SENSITIVE_PATH:sha256=", 0) == 0 &&
+              j3.find("\"changedProperty\": \"" + expectedSens + "\"") != std::string::npos &&
+              m3.find("`" + expectedSens + "`") != std::string::npos &&
+              j3.find("alice") == std::string::npos &&
+              j3.find(usersPrefix) == std::string::npos &&
+              m3.find("alice") == std::string::npos &&
+              m3.find(usersPrefix) == std::string::npos);
+    }
+
+    // R7 P2 #1: Ordinary label colons ("A: the chord table changed", "Key A: minor") are accepted
+    // cleanly in caller hypotheses, while Windows drive prefixes ("C:secret.stg", "C:\secret",
+    // "C:/secret", "abcC:\secret") remain rejected fail-closed.
+    {
+        const std::string h1 = "A: the chord table changed";
+        const std::string h2 = "Key A: minor";
+        std::string err;
+        const fs::path okJson = workDir / "r7_colon_ok.json";
+        std::string cliOut;
+        const int rcOk = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+            "--hypothesis", h1, "--hypothesis", h2, "--json-out", okJson.string()
+        }, cliOut);
+        const std::string okJsonText = readFileBytes(okJson);
+        CHECK("R7 P2 #1a: ordinary label colons ('A: the chord table changed', 'Key A: minor') pass library & CLI",
+              validateEngineeringHypothesis(h1, err) &&
+              validateEngineeringHypothesis(h2, err) &&
+              rcOk == 0 && isValidJson(okJsonText) &&
+              okJsonText.find(h1) != std::string::npos &&
+              okJsonText.find(h2) != std::string::npos);
+
+        const std::vector<std::string> badDrives = {
+            "C:secret.stg",
+            "check C:secret.stg",
+            "C:\\secret",
+            "C:/secret",
+            "abcC:\\secret"
+        };
+        bool allBadRejected = true;
+        const fs::path blockedJson = workDir / "r7_drive_blocked.json";
+        for (const auto& bad : badDrives) {
+            std::string bErr;
+            if (validateEngineeringHypothesis(bad, bErr) || bErr.empty()) {
+                allBadRejected = false;
+            }
+            std::string bOut;
+            const int rcBad = runSubprocess({
+                STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+                "--hypothesis", bad, "--json-out", blockedJson.string()
+            }, bOut);
+            if (rcBad == 0 || fs::exists(blockedJson)) {
+                allBadRejected = false;
+            }
+        }
+        CHECK("R7 P2 #1b: Windows drive prefixes (C:secret.stg, C:\\secret, C:/secret, abcC:\\secret) remain rejected fail-closed",
+              allBadRejected && !fs::exists(blockedJson));
+    }
+
+    std::error_code ec;
+    fs::remove_all(workDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -2622,6 +2733,7 @@ int main() {
     testSuite11Round4ReviewRegressions(baseBytes);
     testSuite12Round5ReviewRegressions(baseBytes);
     testSuite13Round6ReviewRegressions(baseBytes);
+    testSuite14Round7ReviewRegressions(baseBytes);
 
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_passes, g_failures);
     return g_failures == 0 ? 0 : 1;
