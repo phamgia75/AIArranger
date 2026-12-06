@@ -226,6 +226,36 @@ bool readLeafInVar1Bass(const std::string& stgBytes,
     return true;
 }
 
+bool addCompatibleChordTableInVar1Bass(const std::string& baseStg,
+                                       std::string& outStg,
+                                       std::string& expectedClipXmlOut) {
+    auto tree = roottree::parse(reinterpret_cast<const uint8_t*>(baseStg.data()), baseStg.size());
+    if (!tree.ok) return false;
+    auto* session = findStyleSession(tree.root);
+    if (!session) return false;
+    auto* var1 = findChild(*session, "Var1.scn");
+    if (!var1) return false;
+    auto* bass = findChild(*var1, "Bass.pdc");
+    if (!bass) return false;
+    auto* clipDesc = findChild(*bass, "ClipDescription.xml");
+    if (!clipDesc || clipDesc->kind != roottree::Node::Leaf) return false;
+    const auto pos = clipDesc->payload.find("</PARAMS>");
+    if (pos == std::string::npos) return false;
+    clipDesc->payload.insert(pos,
+        "    <CHORD_TABLE>\n"
+        "      <Maj cv=\"1\" />\n"
+        "      <Min cv=\"1\" />\n"
+        "      <Dom7 cv=\"1\" />\n"
+        "    </CHORD_TABLE>\n  ");
+    expectedClipXmlOut = clipDesc->payload;
+    std::string err;
+    return roottree::write(tree.root, outStg, err);
+}
+
+bool readVar1BassClipXml(const std::string& stgBytes, std::string& payloadOut) {
+    return readLeafInVar1Bass(stgBytes, "ClipDescription.xml", payloadOut);
+}
+
 KorgStyle makeSyntheticKorgStyle(uint8_t bassMsb, uint8_t bassLsb, uint8_t bassPc,
                                  uint8_t drumMsb, uint8_t drumLsb, uint8_t drumPc) {
     KorgStyle s;
@@ -300,21 +330,24 @@ void testNf09UnifiedResolverAndBridge() {
               resLocale.resourceManifestJson == res1.resourceManifestJson &&
               resLocale.resourceManifestText == res1.resourceManifestText);
 
-    // Template patcher mode preserving opaque XML leaf
+    // Template patcher mode preserving NF-12A verified-compatible XML metadata (uniform CV1 CHORD_TABLE)
     std::string tplBytes;
-    const std::string kOpaqueXml = "<PARAMS nf09_opaque=\"keep_verbatim_42\"/>";
-    CHECK("NF-09: inject benign opaque XML leaf into structural .stg template",
-          injectLeafInVar1Bass(res1.stgBytes, "Nf09Opaque.xml", kOpaqueXml, tplBytes));
+    std::string expectedBassClipXml;
+    CHECK("NF-09: construct NF-12A compatible minimal synthetic .stg template",
+          addCompatibleChordTableInVar1Bass(res1.stgBytes, tplBytes, expectedBassClipXml));
     NativeStgBridgeOptions tplOpts;
     tplOpts.templateBytes = tplBytes;
     const NativeStgExportResult resTpl = exportKorgStyleToNativeStg(mapped.style, mapped.report, tplOpts);
     std::string preservedPayload;
-    CHECK("NF-09: template patcher succeeds, validates, and preserves opaque XML byte-for-byte",
+    CHECK("NF-09: template patcher succeeds, validates, surfaces compatibility report, and preserves XML byte-for-byte",
           resTpl.ok() &&
               validateStgBytes(resTpl.stgBytes).ok() &&
-              resTpl.resourceManifestJson == res1.resourceManifestJson &&
-              readLeafInVar1Bass(resTpl.stgBytes, "Nf09Opaque.xml", preservedPayload) &&
-              preservedPayload == kOpaqueXml);
+              resTpl.templateCompatibility.audited &&
+              resTpl.templateCompatibility.compatible &&
+              resTpl.resourceManifestJson.find("\"templateCompatibility\":{\"audited\":true,\"compatible\":true") !=
+                  std::string::npos &&
+              readVar1BassClipXml(resTpl.stgBytes, preservedPayload) &&
+              preservedPayload == expectedBassClipXml);
 
     // 2. Direct KorgStyle -> .stg parity check (active element count, track count, note count, exact bank/PC)
     {
@@ -436,26 +469,27 @@ void testNf10CliNativeStgExport() {
     CHECK("NF-10 CLI: --native-stg alias matches --format stg byte-for-byte with single file output",
           rAlias.exitCode == 0 && countDirEntries(outAlias) == 1 && aliasBytes == stgBytes);
 
-    // 3. --format stg --stg-template <tpl.stg>: opaque XML preserved + passes validateStgBytes()
+    // 3. --format stg --stg-template <tpl.stg>: NF-12A compatible template XML preserved + passes validateStgBytes()
     const fs::path tplPath = work / "template_valid.stg";
-    std::string tplWithOpaque;
-    const std::string kCliOpaque = "<PARAMS cli_template_tag=\"preserved_nf10\"/>";
-    CHECK("NF-10 CLI: construct benign opaque-XML .stg template",
-          injectLeafInVar1Bass(stgBytes, "CliOpaque.xml", kCliOpaque, tplWithOpaque) &&
-              writeStringFile(tplPath, tplWithOpaque));
+    std::string tplCompatible;
+    std::string expectedCliClipXml;
+    CHECK("NF-10 CLI: construct NF-12A compatible .stg template",
+          addCompatibleChordTableInVar1Bass(stgBytes, tplCompatible, expectedCliClipXml) &&
+              writeStringFile(tplPath, tplCompatible));
 
     const fs::path outTpl = work / "out_tpl";
     const auto rTpl = runConvertCli(
         {styNamed.string(), "--format", "stg", "--stg-template", tplPath.string(), "--dest", outTpl.string()},
         logDir);
     const std::string patchedBytes = slurpString(outTpl / "OrchRockBallad.S547.stg");
-    std::string preservedCliOpaque;
-    CHECK("NF-10 CLI: --format stg --stg-template preserves opaque XML and passes validateStgBytes",
+    std::string preservedCliClipXml;
+    CHECK("NF-10 CLI: --format stg --stg-template preserves verified XML and passes validateStgBytes",
           rTpl.exitCode == 0 &&
               countDirEntries(outTpl) == 1 &&
               validateStgBytes(patchedBytes).ok() &&
-              readLeafInVar1Bass(patchedBytes, "CliOpaque.xml", preservedCliOpaque) &&
-              preservedCliOpaque == kCliOpaque);
+              rTpl.stdoutText.find("TemplateCompatibility: COMPATIBLE") != std::string::npos &&
+              readVar1BassClipXml(patchedBytes, preservedCliClipXml) &&
+              preservedCliClipXml == expectedCliClipXml);
 
     // 4. --format stg --diagnostic-midi --emit-resource-manifest: opt-in sidecars emitted cleanly
     const fs::path outSidecars = work / "out_sidecars";
@@ -642,12 +676,12 @@ void testNf10GuiControllerNativeStgExport() {
               snapStruct.resource_manifest_json.find("NATIVE_SOUND_WRITE_HOLD=ACTIVE") != std::string::npos &&
               !snapStruct.resource_manifest_text.empty());
 
-    // 2. Template mode: opaque XML preserved byte-for-byte
+    // 2. Template mode: NF-12A compatible template XML preserved byte-for-byte
     const fs::path tplPath = work / "gui_tpl.stg";
     std::string tplBytes;
-    const std::string kGuiOpaque = "<PARAMS gui_opaque_keep=\"yes_nf10\"/>";
-    CHECK("NF-10 GUI: build valid opaque-XML template",
-          injectLeafInVar1Bass(structBytes, "GuiOpaque.xml", kGuiOpaque, tplBytes) &&
+    std::string expectedGuiClipXml;
+    CHECK("NF-10 GUI: build NF-12A compatible minimal template",
+          addCompatibleChordTableInVar1Bass(structBytes, tplBytes, expectedGuiClipXml) &&
               writeStringFile(tplPath, tplBytes));
 
     const fs::path outTpl = work / "out_tpl";
@@ -657,13 +691,15 @@ void testNf10GuiControllerNativeStgExport() {
     reqTpl.output_format = ExportOutputFormat::NativePa5xStg;
     reqTpl.stg_template_path = tplPath;
     const auto snapTpl = ctl.exportNativeStg(reqTpl, &err);
-    std::string preservedGuiOpaque;
-    CHECK("NF-10 GUI: template mode succeeds, writes single .stg, preserves opaque XML, validates cleanly",
+    std::string preservedGuiClipXml;
+    CHECK("NF-10 GUI: template mode succeeds, writes single .stg, preserves verified XML, validates cleanly",
           snapTpl.finished && snapTpl.ok &&
+              snapTpl.template_compatibility_audited &&
+              snapTpl.template_compatibility_ok &&
               countDirEntries(outTpl) == 1 &&
               validateStgBytes(slurpString(snapTpl.output_stg_path)).ok() &&
-              readLeafInVar1Bass(slurpString(snapTpl.output_stg_path), "GuiOpaque.xml", preservedGuiOpaque) &&
-              preservedGuiOpaque == kGuiOpaque);
+              readVar1BassClipXml(slurpString(snapTpl.output_stg_path), preservedGuiClipXml) &&
+              preservedGuiClipXml == expectedGuiClipXml);
 
     // 3. Opt-in diagnostic MIDI + resource manifest sidecars
     const fs::path outDiag = work / "out_diag";

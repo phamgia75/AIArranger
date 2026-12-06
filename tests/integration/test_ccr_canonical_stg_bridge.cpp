@@ -921,7 +921,7 @@ void testEndToEndSyntheticSff1ToNativeStg() {
           structRes2.ok() && structRes2.stgBytes == structRes.stgBytes &&
               structRes2.summary.totalNoteCount == structRes.summary.totalNoteCount);
 
-    // ── Mode 2: Template Patcher preserving opaque XML and Korg SysEx leaves ──
+    // ── Mode 2: Template Patcher with NF-12A compatible minimal synthetic template ──
     auto tmplTree = roottree::parse(
         reinterpret_cast<const uint8_t*>(structRes.stgBytes.data()), structRes.stgBytes.size());
     CHECK("Template base RootTree parses", tmplTree.ok);
@@ -929,25 +929,47 @@ void testEndToEndSyntheticSff1ToNativeStg() {
     auto* tmplSession = findStyleSession(tmplTree.root, &stcName);
     CHECK("Template style session located", tmplSession != nullptr && !stcName.empty());
 
-    const std::string kOpaqueXmlPayload = "<PARAMS opaque_vendor_field=\"preserve_me_ccr06\" flag=\"42\"/>";
-    const std::string kKorgSysexBytes("\xf0\x04\x42\x7f\x01\xf7", 6);
-
-    // Inject opaque XML leaf + Korg SysEx in Var1/Bass.pdc and Intro1/Drum.pdc.
+    // Add NF-12A verified-compatible XML metadata: matching Stage Tempo/Signature, neutral Track9Params,
+    // uniform CV1-only CHORD_TABLE on Var1/Bass, and standard tick-0 GM2 System On reset header.
+    const std::string kGm2ResetSysex("\xf0\x05\x7e\x7f\x09\x03\xf7", 7);
+    auto* stageDesc = findChild(tmplTree.root, "StageDescription.xml");
     auto* var1Scn = findChild(*tmplSession, "Var1.scn");
     auto* var1Bass = var1Scn ? findChild(*var1Scn, "Bass.pdc") : nullptr;
     auto* intro1Scn = findChild(*tmplSession, "Intro1.scn");
     auto* intro1Drum = intro1Scn ? findChild(*intro1Scn, "Drum.pdc") : nullptr;
     CHECK("Template target scenes/tracks exist",
-          var1Bass != nullptr && intro1Drum != nullptr);
+          stageDesc != nullptr && var1Bass != nullptr && intro1Drum != nullptr);
 
-    var1Bass->children.push_back(build::detail::leaf("OpaqueMeta.xml", kOpaqueXmlPayload));
-    intro1Drum->children.push_back(build::detail::leaf("OpaqueMeta.xml", kOpaqueXmlPayload));
+    {
+        const auto pos = stageDesc->payload.find("</PARAMS>");
+        CHECK("StageDescription.xml has </PARAMS>", pos != std::string::npos);
+        stageDesc->payload.insert(pos,
+            "    <Tempo value=\"120\" />\n"
+            "    <Signature value=\"4/4\" />\n"
+            "    <Track9Params fxGroup=\"0\" mute=\"0\" />\n  ");
+    }
+    const std::string expectedStageXml = stageDesc->payload;
+
+    auto* var1BassClipXml = findChild(*var1Bass, "ClipDescription.xml");
+    CHECK("Var1/Bass ClipDescription.xml located", var1BassClipXml != nullptr);
+    {
+        const auto pos = var1BassClipXml->payload.find("</PARAMS>");
+        CHECK("Var1/Bass ClipDescription.xml has </PARAMS>", pos != std::string::npos);
+        var1BassClipXml->payload.insert(pos,
+            "    <CHORD_TABLE>\n"
+            "      <Maj cv=\"1\" />\n"
+            "      <Min cv=\"1\" />\n"
+            "      <Dom7 cv=\"1\" />\n"
+            "    </CHORD_TABLE>\n  ");
+    }
+    const std::string expectedBassClipXml = var1BassClipXml->payload;
+
     auto* var1BassMid = findChild(*var1Bass, "Main.mid");
-    CHECK("Template Var1/Bass/Main.mid located after opaque leaf push", var1BassMid != nullptr);
+    CHECK("Template Var1/Bass/Main.mid located", var1BassMid != nullptr);
     {
         auto head = build::detail::head(true, 120);
         build::detail::select(head, {121, 0, 33});
-        head.push_back({0, 6, kKorgSysexBytes});
+        head.push_back({0, 6, kGm2ResetSysex});
         var1BassMid->payload = build::detail::smf(1, {build::detail::track(head, 3072),
                                                       build::detail::notesTrack({}, 3072)});
     }
@@ -965,32 +987,67 @@ void testEndToEndSyntheticSff1ToNativeStg() {
     CHECK("Template Patcher emitMode == TemplatePatcher",
           patchRes.summary.emitMode == NativeStgEmitMode::TemplatePatcher);
     CHECK("Template Patcher validateStgBytes passes", validateStgBytes(patchRes.stgBytes).ok());
+    CHECK("Template Patcher compatibility report audited and COMPATIBLE",
+          patchRes.templateCompatibility.audited && patchRes.templateCompatibility.compatible &&
+              patchRes.templateCompatibility.totalBlocked() == 0u);
 
     verifyStgLeavesMatchCanonical("TemplatePatcher", patchRes.stgBytes, patchRes.canonicalStyle);
     verifyStgLeavesMatchRawKorgStyle("TemplatePatcher", patchRes.stgBytes, mapped.style, true);
 
-    // Verify opaque XML leaves and Korg SysEx event survived byte-for-byte!
+    // Verify compatible XML leaves and tick-0 GM2 reset header survived byte-for-byte!
     auto patchedTree = roottree::parse(
         reinterpret_cast<const uint8_t*>(patchRes.stgBytes.data()), patchRes.stgBytes.size());
     CHECK("Patched RootTree parses", patchedTree.ok);
     auto* pSession = findStyleSession(patchedTree.root);
     auto* pVar1Bass = findChild(*findChild(*pSession, "Var1.scn"), "Bass.pdc");
-    auto* pIntro1Drum = findChild(*findChild(*pSession, "Intro1.scn"), "Drum.pdc");
-    auto* pVar1Opaque = findChild(*pVar1Bass, "OpaqueMeta.xml");
-    auto* pIntro1Opaque = findChild(*pIntro1Drum, "OpaqueMeta.xml");
+    auto* pStageDesc = findChild(patchedTree.root, "StageDescription.xml");
+    auto* pVar1ClipXml = findChild(*pVar1Bass, "ClipDescription.xml");
     auto* pVar1BassMid = findChild(*pVar1Bass, "Main.mid");
 
-    CHECK("Template Patcher preserves Var1/Bass/OpaqueMeta.xml byte-for-byte",
-          pVar1Opaque != nullptr && pVar1Opaque->payload == kOpaqueXmlPayload);
-    CHECK("Template Patcher preserves Intro1/Drum/OpaqueMeta.xml byte-for-byte",
-          pIntro1Opaque != nullptr && pIntro1Opaque->payload == kOpaqueXmlPayload);
+    CHECK("Template Patcher preserves StageDescription.xml byte-for-byte",
+          pStageDesc != nullptr && pStageDesc->payload == expectedStageXml);
+    CHECK("Template Patcher preserves Var1/Bass/ClipDescription.xml (uniform CV1 CHORD_TABLE) byte-for-byte",
+          pVar1ClipXml != nullptr && pVar1ClipXml->payload == expectedBassClipXml);
 
     const auto pVar1Parsed = parseLeafSmf(pVar1BassMid->payload);
     bool sysexPreserved = false;
     for (const auto& [trIdx, tick, raw] : pVar1Parsed.sysexes) {
-        if (trIdx == 0 && tick == 0 && raw == kKorgSysexBytes) sysexPreserved = true;
+        if (trIdx == 0 && tick == 0 && raw == kGm2ResetSysex) sysexPreserved = true;
     }
-    CHECK("Template Patcher preserves Korg SysEx F0 42 7F 01 F7 at exact track/tick", sysexPreserved);
+    CHECK("Template Patcher preserves tick-0 GM2 reset header at exact track/tick", sysexPreserved);
+
+    // NF-12A Families 8 & 10: unverified Korg SysEx F0 42 7F 01 F7 and unknown OpaqueMeta.xml MUST be rejected fail-closed!
+    {
+        auto unkTree = roottree::parse(
+            reinterpret_cast<const uint8_t*>(templateBytes.data()), templateBytes.size());
+        auto* uBass = findChild(*findChild(*findStyleSession(unkTree.root), "Var1.scn"), "Bass.pdc");
+        uBass->children.push_back(build::detail::leaf("OpaqueMeta.xml", "<PARAMS opaque_vendor_field=\"x\"/>"));
+        std::string unkBytes, uErr;
+        CHECK("Unverified OpaqueMeta.xml template serializes", roottree::write(unkTree.root, unkBytes, uErr));
+        NativeStgBridgeOptions unkOpts = structOpts;
+        unkOpts.templateBytes = unkBytes;
+        const auto unkRes = exportKorgStyleToNativeStg(mapped.style, mapped.report, unkOpts);
+        CHECK("NF-12A Family 10: unverified OpaqueMeta.xml rejected fail-closed with empty stgBytes",
+              !unkRes.ok() && unkRes.error == BridgeError::TemplateCompatibilityBlocked && unkRes.stgBytes.empty());
+    }
+    {
+        auto sxTree = roottree::parse(
+            reinterpret_cast<const uint8_t*>(templateBytes.data()), templateBytes.size());
+        auto* sxMid = findChild(*findChild(*findChild(*findStyleSession(sxTree.root), "Var1.scn"), "Bass.pdc"), "Main.mid");
+        auto sxHead = build::detail::head(true, 120);
+        build::detail::select(sxHead, {121, 0, 33});
+        sxHead.push_back({0, 6, std::string("\xf0\x04\x42\x7f\x01\xf7", 6)});
+        sxMid->payload = build::detail::smf(1, {build::detail::track(sxHead, 3072),
+                                                build::detail::notesTrack({}, 3072)});
+        std::string sxBytes, sxErr;
+        CHECK("Unverified Korg SysEx template serializes", roottree::write(sxTree.root, sxBytes, sxErr));
+        NativeStgBridgeOptions sxOpts = structOpts;
+        sxOpts.templateBytes = sxBytes;
+        const auto sxRes = exportKorgStyleToNativeStg(mapped.style, mapped.report, sxOpts);
+        CHECK("NF-12A Family 8: unverified Korg F0 42 7F SysEx rejected fail-closed with empty stgBytes",
+              !sxRes.ok() && sxRes.error == BridgeError::TemplateCompatibilityBlocked && sxRes.stgBytes.empty() &&
+                  sxRes.templateCompatibility.sysexKorg7fCount == 1u);
+    }
 
     // Collect exact patched Main.mid paths and verify verifyOpaqueLeavesPreserved() PASS.
     std::set<std::string> patchedPaths;
@@ -1444,8 +1501,9 @@ void testRound1AuditRegressions() {
         checkTemplateOpaqueArtifactRejected("LeadingZeroEntity.txt", "file=P&#000000000000000067;M/SAMPLE&#000000000000000046;KSF");
 
         // Round-3 Audit P2 regression: benign mid-word text (e.g. ADPCM/, LPCM/, .pcmx, doc310,
-        // including entity-encoded AD&#80;CM/decoder) MUST NOT trigger false positives.
-        auto checkTemplateBenignOpaqueLeafAccepted = [&](const std::string& leafName, const std::string& payload) {
+        // including entity-encoded AD&#80;CM/decoder) MUST NOT trigger HOLD false positives in validateStgBytes(),
+        // while NF-12A Family 10 cleanly rejects the unknown extra leaf as TemplateCompatibilityBlocked (NOT ForbiddenSoundArtifactDetected).
+        auto checkTemplateBenignOpaqueLeafNoHoldFalsePositive = [&](const std::string& leafName, const std::string& payload) {
             auto t = roottree::parse(reinterpret_cast<const uint8_t*>(base.stgBytes.data()), base.stgBytes.size());
             auto* session = findStyleSession(t.root);
             auto* var1Bass = findChild(*findChild(*session, "Var1.scn"), "Bass.pdc");
@@ -1453,24 +1511,19 @@ void testRound1AuditRegressions() {
             std::string tmplBytes, err;
             const bool wrote = roottree::write(t.root, tmplBytes, err);
 
+            CHECK(("R3-P2: validateStgBytes has zero HOLD false positive on benign token leaf '" + leafName + "'").c_str(),
+                  wrote && validateStgBytes(tmplBytes).ok());
+
             NativeStgBridgeOptions opts;
             opts.templateBytes = tmplBytes;
             const auto res = exportKorgStyleToNativeStg(makeBassOnlyKorgStyle(), MapReport{}, opts);
-            CHECK(("R3-P2: template with benign opaque leaf '" + leafName + "' passes cleanly").c_str(),
-                  wrote && res.ok() && validateStgBytes(res.stgBytes).ok());
-            if (res.ok()) {
-                auto outTree = roottree::parse(
-                    reinterpret_cast<const uint8_t*>(res.stgBytes.data()), res.stgBytes.size());
-                auto* outSession = findStyleSession(outTree.root);
-                auto* outLeaf = findChild(*findChild(*findChild(*outSession, "Var1.scn"), "Bass.pdc"), leafName);
-                CHECK(("R3-P2: benign opaque leaf '" + leafName + "' preserved byte-for-byte").c_str(),
-                      outLeaf != nullptr && outLeaf->payload == payload);
-            }
+            CHECK(("NF-12A F10: unknown extra leaf '" + leafName + "' rejected as TemplateCompatibilityBlocked (not HOLD)").c_str(),
+                  !res.ok() && res.error == BridgeError::TemplateCompatibilityBlocked && res.stgBytes.empty());
         };
 
-        checkTemplateBenignOpaqueLeafAccepted("BenignAdpcm.xml", "<PARAMS comment=\"ADPCM/decoder documentation\"/>");
-        checkTemplateBenignOpaqueLeafAccepted("BenignEntityAdpcm.xml", "<PARAMS comment=\"AD&#80;CM/decoder\"/>");
-        checkTemplateBenignOpaqueLeafAccepted("BenignTokens.xml", "<PARAMS note=\"LPCM\\codec ext=.pcmx ref=doc310 myuserdkinfo\"/>");
+        checkTemplateBenignOpaqueLeafNoHoldFalsePositive("BenignAdpcm.xml", "<PARAMS comment=\"ADPCM/decoder documentation\"/>");
+        checkTemplateBenignOpaqueLeafNoHoldFalsePositive("BenignEntityAdpcm.xml", "<PARAMS comment=\"AD&#80;CM/decoder\"/>");
+        checkTemplateBenignOpaqueLeafNoHoldFalsePositive("BenignTokens.xml", "<PARAMS note=\"LPCM\\codec ext=.pcmx ref=doc310 myuserdkinfo\"/>");
 
         // Round-5 Audit P2 regression: strictly O(N) performance on 400 KB adversarial opaque binary
         // leaves filled with '&', unclosed '<!--', or unclosed '<?' (must finish well under 2000 ms).
@@ -1482,15 +1535,17 @@ void testRound1AuditRegressions() {
             std::string tmplBytes, err;
             const bool wrote = roottree::write(t.root, tmplBytes, err);
 
+            const auto t0 = std::chrono::steady_clock::now();
+            const auto val = validateStgBytes(tmplBytes);
             NativeStgBridgeOptions opts;
             opts.templateBytes = tmplBytes;
-            const auto t0 = std::chrono::steady_clock::now();
             const auto res = exportKorgStyleToNativeStg(makeBassOnlyKorgStyle(), MapReport{}, opts);
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                 std::chrono::steady_clock::now() - t0)
                                 .count();
-            CHECK(("R5-P2: 400 KB opaque leaf '" + leafName + "' completes in linear time (<2000ms) and passes").c_str(),
-                  wrote && res.ok() && validateStgBytes(res.stgBytes).ok() && ms < 2000);
+            CHECK(("R5-P2: 400 KB opaque leaf '" + leafName + "' completes in linear time (<2000ms), passes HOLD scan, blocked as Unknown").c_str(),
+                  wrote && val.ok() && !res.ok() &&
+                      res.error == BridgeError::TemplateCompatibilityBlocked && ms < 2000);
         };
 
         checkLinearTimeLargeOpaqueLeaf("Amp400k.bin", std::string(400u * 1024u, '&'));

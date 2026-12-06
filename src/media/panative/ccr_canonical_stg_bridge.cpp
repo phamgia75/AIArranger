@@ -1,7 +1,5 @@
 #include "media/panative/ccr_canonical_stg_bridge.h"
-#include "media/panative/kst_closure.h"
 #include "media/panative/root_tree.h"
-#include "media/panative/stg_xml.h"
 
 #include <algorithm>
 #include <cctype>
@@ -40,18 +38,6 @@ bool isBankRoleCrossContaminated(int role, int msb) noexcept {
     if (isDrumOrPercRole(role)) return msb == 121;
     if (role == 1 || (role >= 4 && role <= 8)) return msb == 120;
     return false;
-}
-
-std::string toLowerAscii(std::string s) {
-    for (char& c : s) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return s;
-}
-
-bool endsWithAscii(const std::string& value, const std::string& suffix) {
-    return value.size() >= suffix.size() &&
-           value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
 bool scaleTickExact(uint64_t tick, uint16_t srcPpqn, int64_t& scaledOut) noexcept {
@@ -141,530 +127,60 @@ void appendUniqueUnresolvedParam(std::vector<UnresolvedParam>& dst, const Unreso
     dst.push_back(item);
 }
 
-bool isAsciiWordChar(char c) noexcept {
-    const auto u = static_cast<unsigned char>(c);
-    return std::isalnum(u) != 0 || c == '_';
+std::string embedTemplateCompatibilityInManifestJson(
+    const std::string& baseManifestJson,
+    const std::string& templateCompatJson) {
+    if (templateCompatJson.empty() || baseManifestJson.empty() || baseManifestJson.back() != '}') {
+        return baseManifestJson;
+    }
+    return baseManifestJson.substr(0u, baseManifestJson.size() - 1u) +
+           ",\"templateCompatibility\":" + templateCompatJson + "}";
 }
 
-bool hasTokenWithBoundary(
-    const std::string& text,
-    const char* token,
-    bool requireLeftWordBoundary,
-    bool requireRightWordBoundary,
-    bool allowRightDigits = false,
-    bool allowRightUnderscore = false) {
-    const size_t tokLen = std::strlen(token);
-    if (tokLen == 0 || text.size() < tokLen) return false;
-    size_t pos = 0;
-    while ((pos = text.find(token, pos)) != std::string::npos) {
-        bool leftOk = true;
-        if (requireLeftWordBoundary && pos > 0) {
-            leftOk = !isAsciiWordChar(text[pos - 1]);
-        }
-        bool rightOk = true;
-        const size_t end = pos + tokLen;
-        if (requireRightWordBoundary && end < text.size()) {
-            const char next = text[end];
-            const auto u = static_cast<unsigned char>(next);
-            if (allowRightDigits && std::isdigit(u) != 0) {
-                rightOk = true;
-            } else if (allowRightUnderscore && next == '_') {
-                rightOk = true;
-            } else {
-                rightOk = !isAsciiWordChar(next);
-            }
-        }
-        if (leftOk && rightOk) return true;
-        pos += 1;
-    }
-    return false;
-}
-
-bool containsForbiddenSoundToken(const std::string& lowerText) {
-    // Directory path components: PCM/ or PCM\ must begin on a non-word boundary (never mid-word like ADPCM/).
-    if (hasTokenWithBoundary(lowerText, "pcm/", true, false) ||
-        hasTokenWithBoundary(lowerText, "pcm\\", true, false)) {
-        return true;
-    }
-    // Artifact file extensions must terminate on a non-word boundary (never mid-word like .pcmx).
-    if (hasTokenWithBoundary(lowerText, ".pcg", false, true) ||
-        hasTokenWithBoundary(lowerText, ".kmp", false, true) ||
-        hasTokenWithBoundary(lowerText, ".ksf", false, true) ||
-        hasTokenWithBoundary(lowerText, ".pcm", false, true)) {
-        return true;
-    }
-    // Standalone Pa5X User DrumKit / OC31 identifiers (allow bank suffix digits/underscore, reject mid-word collisions).
-    if (hasTokenWithBoundary(lowerText, "userdk", true, true, /*allowRightDigits=*/true, /*allowRightUnderscore=*/true) ||
-        hasTokenWithBoundary(lowerText, "oc31", true, true, /*allowRightDigits=*/false, /*allowRightUnderscore=*/true)) {
-        return true;
-    }
-    return false;
-}
-
-// Strictly O(N) single-pass XML 1.0 character/entity reference decoder: never backtracks
-// or scans unboundedly across remaining bytes (handles 400+ KB of '&' or '&#0...' in linear time).
-bool decodeXmlEntitiesSinglePass(const std::string& input, bool strictXml, std::string& out) {
-    out.clear();
-    out.reserve(input.size());
-    const size_t n = input.size();
-    for (size_t i = 0; i < n;) {
-        if (input[i] != '&') {
-            out += input[i++];
+BridgeError classifyTemplateAuditBridgeError(
+    const StgTemplateCompatibilityReport& compat,
+    StgValidationCode& valCodeOut) noexcept {
+    valCodeOut = StgValidationCode::Ok;
+    for (const auto& f : compat.findings) {
+        if (f.verdict == StgCompatibilityVerdict::Compatible) {
             continue;
         }
-        if (i + 1 >= n) {
-            if (strictXml) return false;
-            out += input[i++];
+        if (f.family == StgAssumptionFamily::EmbeddedResourcesAndHold &&
+            f.reason.find("forbidden native sound artifact") != std::string::npos) {
+            valCodeOut = StgValidationCode::UserBankRejected;
+            return BridgeError::ForbiddenSoundArtifactDetected;
+        }
+    }
+    for (const auto& f : compat.findings) {
+        if (f.verdict == StgCompatibilityVerdict::Compatible) {
             continue;
         }
-        if (input[i + 1] == '#') {
-            size_t k = i + 2;
-            uint32_t base = 10;
-            bool badUpperHex = false;
-            if (k < n && (input[k] == 'x' || input[k] == 'X')) {
-                if (strictXml && input[k] == 'X') badUpperHex = true; // XML 1.0 requires lowercase 'x'
-                base = 16;
-                ++k;
-            }
-            bool sawDigit = false;
-            bool overflow = false;
-            uint32_t cp = 0;
-            while (k < n) {
-                const char c = input[k];
-                uint32_t digit = 99;
-                if (c >= '0' && c <= '9') digit = static_cast<uint32_t>(c - '0');
-                else if (base == 16 && c >= 'a' && c <= 'f') digit = static_cast<uint32_t>(c - 'a' + 10);
-                else if (base == 16 && c >= 'A' && c <= 'F') digit = static_cast<uint32_t>(c - 'A' + 10);
-                if (digit >= base) break;
-                sawDigit = true;
-                if (!overflow) {
-                    if (cp > (0x10FFFFu - digit) / base) {
-                        overflow = true;
-                    } else {
-                        cp = cp * base + digit;
-                    }
-                }
-                ++k;
-            }
-            const bool hasSemi = (k < n && input[k] == ';');
-            const bool validXmlChar =
-                hasSemi && !badUpperHex && sawDigit && !overflow && cp != 0 &&
-                !(cp < 32u && cp != 9u && cp != 10u && cp != 13u) &&
-                cp <= 0x10FFFFu &&
-                !(cp >= 0xD800u && cp <= 0xDFFFu) &&
-                cp != 0xFFFEu && cp != 0xFFFFu;
-            if (validXmlChar) {
-                if (cp < 0x80u) {
-                    out += static_cast<char>(cp);
-                } else if (cp < 0x800u) {
-                    out += static_cast<char>(0xC0u | (cp >> 6));
-                    out += static_cast<char>(0x80u | (cp & 0x3Fu));
-                } else if (cp < 0x10000u) {
-                    out += static_cast<char>(0xE0u | (cp >> 12));
-                    out += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
-                    out += static_cast<char>(0x80u | (cp & 0x3Fu));
-                } else {
-                    out += static_cast<char>(0xF0u | (cp >> 18));
-                    out += static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
-                    out += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
-                    out += static_cast<char>(0x80u | (cp & 0x3Fu));
-                }
-                i = k + 1;
-            } else {
-                if (strictXml) return false;
-                // Advance linearly to k without re-scanning [i..k-1]; input[k] (e.g. '&') is examined next.
-                out.append(input, i, k - i);
-                i = k;
-            }
-        } else {
-            size_t k = i + 1;
-            while (k < n && (k - (i + 1)) < 5 && std::isalpha(static_cast<unsigned char>(input[k])) != 0) {
-                ++k;
-            }
-            char decodedChar = 0;
-            if (k < n && input[k] == ';') {
-                const size_t len = k - (i + 1);
-                if (len == 3 && input.compare(i + 1, 3, "amp") == 0) decodedChar = '&';
-                else if (len == 2 && input.compare(i + 1, 2, "lt") == 0) decodedChar = '<';
-                else if (len == 2 && input.compare(i + 1, 2, "gt") == 0) decodedChar = '>';
-                else if (len == 4 && input.compare(i + 1, 4, "quot") == 0) decodedChar = '"';
-                else if (len == 4 && input.compare(i + 1, 4, "apos") == 0) decodedChar = '\'';
-            }
-            if (decodedChar != 0) {
-                out += decodedChar;
-                i = k + 1;
-            } else {
-                if (strictXml) return false;
-                // Advance linearly to k (at least 1 byte if input[i+1] wasn't alpha, e.g. another '&').
-                const size_t step = (k > i) ? (k - i) : 1;
-                out.append(input, i, step);
-                i += step;
-            }
+        if (f.family == StgAssumptionFamily::EmbeddedResourcesAndHold &&
+            f.reason.find("NATIVE_SOUND_WRITE_HOLD") != std::string::npos) {
+            valCodeOut = StgValidationCode::UserBankRejected;
+            return BridgeError::UserBankRejected;
         }
     }
-    return true;
-}
-
-// Strictly O(N) XML comment and PI stripper: remembers when no further closing delimiter exists
-// so unclosed '<!--' or '<?' runs never degrade to quadratic re-scanning.
-std::string stripXmlCommentsAndPis(const std::string& input) {
-    std::string out;
-    out.reserve(input.size());
-    bool noMoreCommentEnd = false;
-    bool noMorePiEnd = false;
-    for (size_t i = 0; i < input.size();) {
-        if (!noMoreCommentEnd && input.compare(i, 4, "<!--") == 0) {
-            const size_t end = input.find("-->", i + 4);
-            if (end != std::string::npos) {
-                i = end + 3;
-                continue;
-            }
-            noMoreCommentEnd = true;
-        } else if (!noMorePiEnd && input.compare(i, 2, "<?") == 0) {
-            const size_t end = input.find("?>", i + 2);
-            if (end != std::string::npos) {
-                i = end + 2;
-                continue;
-            }
-            noMorePiEnd = true;
+    for (const auto& f : compat.findings) {
+        if (f.verdict == StgCompatibilityVerdict::Compatible) {
+            continue;
         }
-        out += input[i++];
-    }
-    return out;
-}
-
-bool xmlElementContainsForbiddenToken(const stgxml::Element& el) {
-    if (containsForbiddenSoundToken(toLowerAscii(el.name))) return true;
-    for (const auto& [k, v] : el.attrs) {
-        if (containsForbiddenSoundToken(toLowerAscii(k)) ||
-            containsForbiddenSoundToken(toLowerAscii(v))) {
-            return true;
+        if (f.family == StgAssumptionFamily::StageTempoSignature &&
+            f.reason.find("TimeSignature") != std::string::npos) {
+            return BridgeError::TemplateMeterMismatch;
         }
     }
-    for (const auto& child : el.children) {
-        if (xmlElementContainsForbiddenToken(child)) return true;
-    }
-    return false;
-}
-
-bool containsForbiddenSoundArtifactNode(const roottree::Node& node, const std::string& path, std::string& offender) {
-    if (node.kind != roottree::Node::Root) {
-        const std::string lowerName = toLowerAscii(node.name);
-        const std::string lowerPath = toLowerAscii(path);
-        if (lowerName == "pcm" ||
-            endsWithAscii(lowerPath, "/pcm") ||
-            containsForbiddenSoundToken(lowerName) ||
-            containsForbiddenSoundToken(lowerPath)) {
-            offender = path;
-            return true;
+    for (const auto& f : compat.findings) {
+        if (f.verdict == StgCompatibilityVerdict::Compatible) {
+            continue;
         }
-        if (node.kind == roottree::Node::Leaf) {
-            if (node.payload.size() >= 4 &&
-                (std::memcmp(node.payload.data(), "OC31", 4) == 0 ||
-                 std::memcmp(node.payload.data(), "KORF", 4) == 0)) {
-                offender = path + " (forbidden sound container payload)";
-                return true;
-            }
-            if (!endsWithAscii(lowerName, ".mid")) {
-                const bool isXml = endsWithAscii(lowerName, ".xml");
-                if (containsForbiddenSoundToken(toLowerAscii(node.payload))) {
-                    offender = path + " (forbidden sound/sample artifact reference in opaque leaf)";
-                    return true;
-                }
-                // Single-pass XML entity decoding on raw payload (catches entity-obfuscated tokens anywhere, incl. comments).
-                std::string decodedRaw;
-                if (!decodeXmlEntitiesSinglePass(node.payload, false, decodedRaw)) {
-                    offender = path + " (malformed character reference in opaque leaf)";
-                    return true;
-                }
-                if (containsForbiddenSoundToken(toLowerAscii(decodedRaw))) {
-                    offender = path + " (entity-encoded forbidden sound/sample artifact reference in opaque leaf)";
-                    return true;
-                }
-                // Strip XML comments/PIs then decode entities (catches comment-split tokens like PCM<!--x-->/SAMPLE.KSF).
-                const std::string stripped = stripXmlCommentsAndPis(node.payload);
-                std::string decodedStripped;
-                if (!decodeXmlEntitiesSinglePass(stripped, isXml, decodedStripped)) {
-                    offender = path + " (malformed XML character reference in opaque XML leaf)";
-                    return true;
-                }
-                if (containsForbiddenSoundToken(toLowerAscii(decodedStripped))) {
-                    offender = path + " (obfuscated forbidden sound/sample artifact reference in opaque leaf)";
-                    return true;
-                }
-                if (isXml) {
-                    stgxml::Element parsedXml;
-                    if (!stgxml::Parser(node.payload).parse(parsedXml)) {
-                        offender = path + " (malformed XML leaf)";
-                        return true;
-                    }
-                    if (xmlElementContainsForbiddenToken(parsedXml)) {
-                        offender = path + " (decoded XML attribute/element references forbidden sound/sample artifact)";
-                        return true;
-                    }
-                }
-            }
+        if (f.reason.find("missing required target track role") != std::string::npos ||
+            f.reason.find("unpatched idle track") != std::string::npos ||
+            f.reason.find("unpatched absent style element scene") != std::string::npos) {
+            return BridgeError::TemplateCoverageMismatch;
         }
     }
-    for (const auto& child : node.children) {
-        const std::string childPath = path + "/" + child.name;
-        if (containsForbiddenSoundArtifactNode(child, childPath, offender)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-const roottree::Node* findChildNode(const roottree::Node& node, const std::string& name) {
-    for (const auto& c : node.children) {
-        if (c.name == name) return &c;
-    }
-    return nullptr;
-}
-
-const roottree::Node* findStyleSessionNode(const roottree::Node& root) {
-    const roottree::Node* mainSsn = findChildNode(root, "Main.ssn");
-    if (!mainSsn) return nullptr;
-    const roottree::Node* songScn = findChildNode(*mainSsn, "SongStyle1.scn");
-    if (!songScn) return nullptr;
-    const roottree::Node* stc = nullptr;
-    for (const auto& c : songScn->children) {
-        if (c.kind == roottree::Node::Branch && c.name.size() > 4 &&
-            c.name.compare(c.name.size() - 4, 4, ".stc") == 0) {
-            if (stc) return nullptr;
-            stc = &c;
-        }
-    }
-    return stc ? findChildNode(*stc, "Main.ssn") : nullptr;
-}
-
-// Inspects a MIDI leaf and returns false on malformed SMF; sets hasMusical=true if ANY SysEx (0xF0/0xF7),
-// any timed channel event (tick > 0), or any non-bank/non-program channel event (Note, CC != 0/32,
-// PitchBend, Aftertouch) exists (i.e. anything beyond silent tick-0 bank/PC + meta scaffolding).
-bool inspectMidiLeafMusicalContent(const std::string& bytes, bool& hasMusical) {
-    hasMusical = false;
-    const auto* p = reinterpret_cast<const uint8_t*>(bytes.data());
-    const size_t n = bytes.size();
-    std::vector<closure::Select> selects;
-    std::string err;
-    if (!closure::selects(p, n, selects, err)) {
-        return false;
-    }
-    auto be32 = [&](size_t i) -> uint32_t {
-        return (uint32_t(p[i]) << 24) | (uint32_t(p[i + 1]) << 16) | (uint32_t(p[i + 2]) << 8) | uint32_t(p[i + 3]);
-    };
-    auto vlq = [&](size_t& o, size_t end, uint32_t& v) -> bool {
-        v = 0;
-        for (int i = 0; i < 4 && o < end; ++i) {
-            const uint8_t c = p[o++];
-            v = (v << 7) | (c & 0x7Fu);
-            if (!(c & 0x80u)) return true;
-        }
-        return false;
-    };
-    size_t o = 8 + be32(4);
-    while (o < n) {
-        const size_t end = o + 8 + be32(o + 4);
-        o += 8;
-        uint8_t status = 0;
-        uint64_t tick = 0;
-        while (o < end) {
-            uint32_t delta = 0;
-            if (!vlq(o, end, delta) || o >= end) return false;
-            tick += delta;
-            const uint8_t b0 = p[o];
-            if (b0 == 0xFF) {
-                o += 2;
-                uint32_t mlen = 0;
-                if (!vlq(o, end, mlen) || mlen > end - o) return false;
-                o += mlen;
-                status = 0;
-            } else if (b0 == 0xF0 || b0 == 0xF7) {
-                ++o;
-                uint32_t slen = 0;
-                if (!vlq(o, end, slen) || slen > end - o) return false;
-                o += slen;
-                hasMusical = true; // Any SysEx command on an unmatched template track is active content.
-                status = 0;
-            } else {
-                if (b0 & 0x80u) {
-                    status = b0;
-                    ++o;
-                }
-                const uint8_t hi = status & 0xF0u;
-                const size_t count = (hi == 0xC0u || hi == 0xD0u) ? 1u : 2u;
-                if (count > end - o) return false;
-                const bool isTickZeroBankOrPc =
-                    (tick == 0) &&
-                    ((hi == 0xB0u && (p[o] == 0 || p[o] == 32)) || hi == 0xC0u);
-                if (!isTickZeroBankOrPc) {
-                    hasMusical = true;
-                }
-                o += count;
-            }
-        }
-    }
-    return true;
-}
-
-// Strict preflight for template patching (closes P1-1, P1-2, P1-3, P1-4):
-//   - Input template MUST pass unconditional validateStgBytes() (HOLD + artifact check).
-//   - Every present source element & track role MUST exist in template (no silent omission).
-//   - Every present source element's meter MUST match template SceneDescription.xml TimeSignature.
-//   - Zero unpatched non-empty template scenes/tracks absent from source may remain.
-bool verifyTemplateStrictCompatibility(
-    const std::string& templateBytes,
-    const CanonicalStyle& style,
-    BridgeError& errOut,
-    StgValidationCode& valCodeOut,
-    std::string& msgOut) {
-    const StgValidationResult preVal = validateStgBytes(templateBytes);
-    if (!preVal.ok()) {
-        valCodeOut = preVal.code;
-        if (preVal.code == StgValidationCode::UserBankRejected) {
-            errOut = (preVal.error.find("forbidden native sound artifact") != std::string::npos)
-                         ? BridgeError::ForbiddenSoundArtifactDetected
-                         : BridgeError::UserBankRejected;
-        } else {
-            errOut = BridgeError::StgBuildFailed;
-        }
-        msgOut = "template failed HOLD/structural validation: " + preVal.error;
-        return false;
-    }
-
-    auto tree = roottree::parse(reinterpret_cast<const uint8_t*>(templateBytes.data()), templateBytes.size());
-    if (!tree.ok) {
-        errOut = BridgeError::StgBuildFailed;
-        msgOut = "template RootTree parse failed: " + tree.error;
-        return false;
-    }
-    const roottree::Node* session = findStyleSessionNode(tree.root);
-    if (!session) {
-        errOut = BridgeError::StgBuildFailed;
-        msgOut = "template missing StyleClip Main.ssn session";
-        return false;
-    }
-
-    for (size_t i = 0; i < style.elements.size(); ++i) {
-        const auto& el = style.elements[i];
-        const std::string elName = kElementMappings[i].name;
-        const std::string sceneName = elName + ".scn";
-        const roottree::Node* scene = findChildNode(*session, sceneName);
-        if (!scene) {
-            errOut = BridgeError::TemplateCoverageMismatch;
-            msgOut = "template missing required scene '" + sceneName + "'";
-            return false;
-        }
-        const roottree::Node* desc = findChildNode(*scene, "SceneDescription.xml");
-        if (!desc || desc->kind != roottree::Node::Leaf) {
-            errOut = BridgeError::StgBuildFailed;
-            msgOut = "template scene '" + sceneName + "' missing SceneDescription.xml";
-            return false;
-        }
-        stgxml::Element sceneXml;
-        if (!stgxml::Parser(desc->payload).parse(sceneXml)) {
-            errOut = BridgeError::StgBuildFailed;
-            msgOut = "template scene '" + sceneName + "' has malformed SceneDescription.xml";
-            return false;
-        }
-
-        // Map template track role -> (pdcName, Main.mid node)
-        std::map<int, std::pair<std::string, const roottree::Node*>> tmplTracks;
-        for (const auto& res : sceneXml.children) {
-            if (res.name != "RESOURCE") continue;
-            unsigned role = 0;
-            const auto* target = stgxml::attr(res, "name");
-            if (!stgxml::number(res, "track", role) || !target || role < 1 || role > 8) {
-                errOut = BridgeError::StgBuildFailed;
-                msgOut = "template scene '" + sceneName + "' has invalid RESOURCE entry";
-                return false;
-            }
-            const roottree::Node* pdc = findChildNode(*scene, *target);
-            const roottree::Node* mid = pdc ? findChildNode(*pdc, "Main.mid") : nullptr;
-            if (!mid || mid->kind != roottree::Node::Leaf) {
-                errOut = BridgeError::StgBuildFailed;
-                msgOut = "template scene '" + sceneName + "' resource '" + *target + "' missing Main.mid leaf";
-                return false;
-            }
-            if (!tmplTracks.emplace(static_cast<int>(role), std::make_pair(*target, mid)).second) {
-                errOut = BridgeError::StgBuildFailed;
-                msgOut = "template scene '" + sceneName + "' has duplicate track role " + std::to_string(role);
-                return false;
-            }
-        }
-
-        std::set<int> sourceRoles;
-        if (el.present) {
-            // P1-3: Verify SceneDescription.xml TimeSignature matches source element meter exactly.
-            const stgxml::Element* params = nullptr;
-            for (const auto& c : sceneXml.children) {
-                if (c.name == "PARAMS") {
-                    if (params) {
-                        errOut = BridgeError::TemplateMeterMismatch;
-                        msgOut = "template scene '" + sceneName + "' has duplicate PARAMS block";
-                        return false;
-                    }
-                    params = &c;
-                }
-            }
-            const stgxml::Element* ts = nullptr;
-            if (params) {
-                for (const auto& c : params->children) {
-                    if (c.name == "TimeSignature") {
-                        if (ts) {
-                            errOut = BridgeError::TemplateMeterMismatch;
-                            msgOut = "template scene '" + sceneName + "' has duplicate TimeSignature";
-                            return false;
-                        }
-                        ts = &c;
-                    }
-                }
-            }
-            unsigned tmplNum = 0;
-            unsigned tmplDenPow = 0;
-            if (!ts || !stgxml::number(*ts, "numerator", tmplNum) ||
-                !stgxml::number(*ts, "denominator", tmplDenPow) || tmplDenPow > 7) {
-                errOut = BridgeError::TemplateMeterMismatch;
-                msgOut = "template scene '" + sceneName + "' missing valid SceneDescription.xml TimeSignature";
-                return false;
-            }
-            const unsigned tmplDen = 1u << tmplDenPow;
-            if (tmplNum != static_cast<unsigned>(el.meter.numerator) ||
-                tmplDen != static_cast<unsigned>(el.meter.denominator)) {
-                errOut = BridgeError::TemplateMeterMismatch;
-                msgOut = "template scene '" + sceneName + "' meter " +
-                         std::to_string(tmplNum) + "/" + std::to_string(tmplDen) +
-                         " does not match source meter " +
-                         std::to_string(el.meter.numerator) + "/" + std::to_string(el.meter.denominator);
-                return false;
-            }
-
-            // P1-2: Every authored source track MUST have a target in the template (no silent omission).
-            for (const auto& track : el.cvs[0].tracks) {
-                sourceRoles.insert(track.role);
-                if (tmplTracks.find(track.role) == tmplTracks.end()) {
-                    errOut = BridgeError::TemplateCoverageMismatch;
-                    msgOut = "template scene '" + sceneName + "' missing required track role " +
-                             std::to_string(track.role) + " from source style";
-                    return false;
-                }
-            }
-        }
-
-        // P1-1: Fail closed if template contains ANY non-empty track or section absent from source.
-        for (const auto& [role, entry] : tmplTracks) {
-            if (sourceRoles.count(role) > 0) continue;
-            bool hasMusical = false;
-            if (!inspectMidiLeafMusicalContent(entry.second->payload, hasMusical) || hasMusical) {
-                errOut = BridgeError::TemplateCoverageMismatch;
-                msgOut = "template scene '" + sceneName + "' track '" + entry.first + "' (role " +
-                         std::to_string(role) + ") contains unpatched musical events absent from source style";
-                return false;
-            }
-        }
-    }
-
-    return true;
+    return BridgeError::TemplateCompatibilityBlocked;
 }
 
 void populateSummaryStats(const CanonicalStyle& style, BridgeSummary& summary) {
@@ -723,6 +239,7 @@ BridgeError mapStgBuildError(StgBuildError err) noexcept {
         case StgBuildError::UnsupportedEvent: return BridgeError::UnsupportedEvent;
         case StgBuildError::MissingTarget: return BridgeError::TemplateCoverageMismatch;
         case StgBuildError::InvalidTemplate: return BridgeError::StgBuildFailed;
+        case StgBuildError::IncompatibleTemplate: return BridgeError::TemplateCompatibilityBlocked;
         case StgBuildError::ValidationFailed: return BridgeError::StgValidationFailed;
     }
     return BridgeError::StgBuildFailed;
@@ -747,6 +264,7 @@ const char* bridgeErrorName(BridgeError error) noexcept {
         case BridgeError::CanonicalValidationFailed: return "CanonicalValidationFailed";
         case BridgeError::TemplateCoverageMismatch: return "TemplateCoverageMismatch";
         case BridgeError::TemplateMeterMismatch: return "TemplateMeterMismatch";
+        case BridgeError::TemplateCompatibilityBlocked: return "TemplateCompatibilityBlocked";
         case BridgeError::StgBuildFailed: return "StgBuildFailed";
         case BridgeError::StgValidationFailed: return "StgValidationFailed";
         case BridgeError::ForbiddenSoundArtifactDetected: return "ForbiddenSoundArtifactDetected";
@@ -765,7 +283,7 @@ StgValidationResult validateStgBytes(const std::string& bytes) {
         return {StgValidationCode::MalformedRootTree, tree.error};
     }
     std::string offender;
-    if (containsForbiddenSoundArtifactNode(tree.root, "", offender)) {
+    if (findForbiddenSoundArtifactInTree(tree.root, offender)) {
         return {StgValidationCode::UserBankRejected,
                 "forbidden native sound artifact under NATIVE_SOUND_WRITE_HOLD: " + offender};
     }
@@ -1354,10 +872,33 @@ NativeStgBridgeResult exportCanonicalStyleToNativeStg(
     out.canonicalStyle = resolvedStyle;
 
     if (!options.templateBytes.empty()) {
-        BridgeError tmplErr = BridgeError::None;
-        StgValidationCode tmplValCode = StgValidationCode::Ok;
-        std::string tmplMsg;
-        if (!verifyTemplateStrictCompatibility(options.templateBytes, resolvedStyle, tmplErr, tmplValCode, tmplMsg)) {
+        const StgValidationResult preVal = validateStgBytes(options.templateBytes);
+        out.templateCompatibility = auditStgTemplateCompatibility(options.templateBytes, resolvedStyle);
+        out.templateCompatibilityJson = formatTemplateCompatibilityJson(out.templateCompatibility);
+        out.templateCompatibilityText = formatTemplateCompatibilityText(out.templateCompatibility);
+        out.resourceManifestJson =
+            embedTemplateCompatibilityInManifestJson(out.resourceManifestJson, out.templateCompatibilityJson);
+        out.resourceManifestText = out.resourceManifestJson + "\n";
+
+        if (!preVal.ok()) {
+            BridgeError tmplErr = BridgeError::StgBuildFailed;
+            if (preVal.code == StgValidationCode::UserBankRejected) {
+                tmplErr = (preVal.error.find("forbidden native sound artifact") != std::string::npos)
+                              ? BridgeError::ForbiddenSoundArtifactDetected
+                              : BridgeError::UserBankRejected;
+            }
+            return fail(tmplErr, "template failed HOLD/structural validation: " + preVal.error, preVal.code);
+        }
+
+        if (!out.templateCompatibility.compatible) {
+            StgValidationCode tmplValCode = StgValidationCode::Ok;
+            const BridgeError tmplErr = classifyTemplateAuditBridgeError(out.templateCompatibility, tmplValCode);
+            std::string tmplMsg =
+                "template failed NF-12A compatibility audit: " +
+                formatTemplateCompatibilityOneLineSummary(out.templateCompatibility);
+            if (!out.templateCompatibility.blockingReasons.empty()) {
+                tmplMsg += " — " + out.templateCompatibility.blockingReasons.front();
+            }
             return fail(tmplErr, std::move(tmplMsg), tmplValCode);
         }
     }
@@ -1400,6 +941,11 @@ NativeStgBridgeResult exportCanonicalStyleToNativeStg(
             " gm2Fallback=" + std::to_string(out.resourceManifest.gm2FallbackCount) +
             " blockedUserBank=" + std::to_string(out.resourceManifest.blockedUserBankCount) +
             " invalid=" + std::to_string(out.resourceManifest.invalidCount));
+    if (out.templateCompatibility.audited) {
+        appendUniqueString(
+            out.diagnostics,
+            "NF-12A template compatibility: " + formatTemplateCompatibilityOneLineSummary(out.templateCompatibility));
+    }
     return out;
 }
 
