@@ -3430,6 +3430,35 @@ int main() {
                      fs::is_regular_file(convDiag / "fidelity_ledger.json") &&
                      refSnap.effective_mode_label.find("Reference") != std::string::npos);
                 st.setConverterDiagnostic(false);
+                // NF-10 studio: Native Pa5X .stg export (single <OriginalStem>.stg, honest epistemic status, off UI thread)
+                {
+                    const fs::path convOutStg = root / "nf10_gui_stg_out";
+                    st.setConverterOutputDir(juce::File(convOutStg.string()));
+                    st.setConverterMode(intelligence::ArrangementMode::ModeA_Faithful);
+                    st.setConverterTarget(intelligence::TargetPlatformId::KorgPa5X);
+                    st.setConverterOutputFormat(ui::studio::ExportOutputFormat::NativePa5xStg);
+                    const bool stgStarted = st.startStyleConversion(false);
+                    waitIdle(10000);
+                    pump(50);
+                    const auto stgSnap = st.converterSnapshot();
+                    const fs::path expectedStg = convOutStg / "SYNTH_WALTZ_68.stg";
+                    std::string stgBytes;
+                    if (fs::is_regular_file(expectedStg)) {
+                        std::ifstream sf(expectedStg, std::ios::binary);
+                        stgBytes.assign((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
+                    }
+                    TEST("NF-10 studio: Native Pa5X .stg export writes ONE validated <OriginalStem>.stg with honest epistemic label",
+                         stgStarted && stgSnap.finished && stgSnap.ok &&
+                         stgSnap.output_format == ui::studio::ExportOutputFormat::NativePa5xStg &&
+                         fs::is_regular_file(expectedStg) && countEntries(convOutStg) == 1 &&
+                         ai_arranger::media::panative::validateStgBytes(stgBytes).ok() &&
+                         !stgSnap.hardware_verified && stgSnap.l3_status == "NOT_TESTED" &&
+                         stgSnap.epistemic_label == "STRUCTURALLY VALID - NOT VERIFIED ON A PA5X" &&
+                         !stgSnap.unresolved_blockers.empty() &&
+                         st.converterResultText().contains("SYNTH_WALTZ_68.stg") &&
+                         st.converterResultText().contains("NOT VERIFIED ON A PA5X"));
+                    st.setConverterOutputFormat(ui::studio::ExportOutputFormat::Pa5xSmfMidi);
+                }
                 st.showDomain(D::StyleStudio, 0);
                 TEST("P6-M4 studio: switching back to Style Editor hides Style Converter page cleanly",
                      !convPg->isVisible() && st.currentPage() != nullptr && st.currentPage()->isVisible());

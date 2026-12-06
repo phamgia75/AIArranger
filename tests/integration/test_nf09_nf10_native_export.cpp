@@ -1,0 +1,1371 @@
+// Missions NF-09 + NF-10 Integration & Adversarial Fail-Closed Tests:
+//   - NF-09: Unified REFERENCE_TRANSLATOR_V1 -> CanonicalStyle -> NF-06 Resource Resolver ->
+//            Structural/Template .stg -> NF-07 Validator round-trip, manifest determinism,
+//            User-bank / cross-contamination / invalid GM2 drum kit rejection, direct KorgStyle parity.
+//   - NF-10 CLI: Real `aiarranger-convert` subprocess tests for --format stg / --native-stg,
+//                <OriginalStem>.stg naming, --stg-template opaque preservation, opt-in sidecars,
+//                anti-disguise .stg guard, and fail-closed zero-file-on-error guarantees.
+//   - NF-10 GUI Controller: StyleConverterController NativePa5xStg structural + template export,
+//                           single-file default, opt-in sidecars, honest epistemic/blocker reporting,
+//                           anti-disguise MIDI->.stg guard, and fail-closed zero-file-on-error.
+//
+// Strictly clean-room: synthetic in-repo fixtures only, zero private names/bytes, zero hardcoded local paths.
+
+#include "exporters/korg/genos_to_korg.h"
+#include "exporters/korg/korg_style_smf.h"
+#include "exporters/korg/sff1_route.h"
+#include "importers/sff1/sff1_mapper.h"
+#include "importers/sff1/sff1_reader.h"
+#include "media/panative/canonical_style.h"
+#include "media/panative/ccr_canonical_stg_bridge.h"
+#include "media/panative/kst_builders.h"
+#include "media/panative/root_tree.h"
+#include "media/panative/stg_resource_resolver.h"
+#include "media/panative/stg_validator.h"
+#include "ui/studio/style_converter_controller.h"
+
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <locale>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace ai_arranger;
+using namespace ai_arranger::exporters::korg;
+using namespace ai_arranger::media::panative;
+using namespace ai_arranger::ui::studio;
+namespace fs = std::filesystem;
+
+namespace {
+
+int g_passes = 0;
+int g_failures = 0;
+
+#define CHECK(name, expr) do { \
+    if (!(expr)) { \
+        std::fprintf(stderr, "  FAIL: %s (line %d)\n", (name), __LINE__); \
+        ++g_failures; \
+    } else { \
+        std::printf("  PASS: %s\n", (name)); \
+        ++g_passes; \
+    } \
+} while (0)
+
+struct GroupingPunct : std::numpunct<char> {
+    char do_thousands_sep() const override { return ','; }
+    std::string do_grouping() const override { return "\1"; }
+};
+
+fs::path fixturePath(const char* name) {
+    return fs::path(REPO_DIR) / "fixtures" / "synthetic" / name;
+}
+
+fs::path makeTempWorkDir(const char* tag) {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path d = fs::temp_directory_path() /
+                       (std::string("aiarr_nf09_nf10_") + tag + "_" +
+                        std::to_string(static_cast<long>(::getpid())) + "_" + std::to_string(stamp));
+    std::error_code ec;
+    fs::remove_all(d, ec);
+    fs::create_directories(d, ec);
+    return d;
+}
+
+size_t countDirEntries(const fs::path& dir) {
+    size_t count = 0;
+    std::error_code ec;
+    if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return 0;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        ++count;
+    }
+    return count;
+}
+
+size_t countTempOrBackupFiles(const fs::path& dir) {
+    size_t count = 0;
+    std::error_code ec;
+    if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return 0;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.find(".tmp.") != std::string::npos || name.find(".bak.") != std::string::npos) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+std::string slurpString(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) return {};
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+bool writeStringFile(const fs::path& p, const std::string& data) {
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    if (!data.empty()) f.write(data.data(), static_cast<std::streamsize>(data.size()));
+    f.close();
+    return static_cast<bool>(f);
+}
+
+struct CliRunResult {
+    int exitCode = -1;
+    std::string stdoutText;
+    std::string stderrText;
+};
+
+CliRunResult runConvertCli(const std::vector<std::string>& args, const fs::path& captureDir) {
+    CliRunResult res;
+    const fs::path outLog = captureDir / "cli_stdout.txt";
+    const fs::path errLog = captureDir / "cli_stderr.txt";
+
+    std::vector<std::string> argvStorage;
+    argvStorage.reserve(args.size() + 1u);
+    argvStorage.emplace_back(CONVERT_BIN);
+    for (const auto& a : args) argvStorage.push_back(a);
+
+    std::vector<char*> argvPtrs;
+    argvPtrs.reserve(argvStorage.size() + 1u);
+    for (auto& s : argvStorage) argvPtrs.push_back(s.data());
+    argvPtrs.push_back(nullptr);
+
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+        const int fdOut = ::open(outLog.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        const int fdErr = ::open(errLog.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fdOut >= 0) {
+            ::dup2(fdOut, STDOUT_FILENO);
+            ::close(fdOut);
+        }
+        if (fdErr >= 0) {
+            ::dup2(fdErr, STDERR_FILENO);
+            ::close(fdErr);
+        }
+        ::execv(CONVERT_BIN, argvPtrs.data());
+        ::_exit(127);
+    }
+    if (pid > 0) {
+        int status = 0;
+        if (::waitpid(pid, &status, 0) == pid && WIFEXITED(status)) {
+            res.exitCode = WEXITSTATUS(status);
+        }
+        res.stdoutText = slurpString(outLog);
+        res.stderrText = slurpString(errLog);
+    }
+    std::error_code ec;
+    fs::remove(outLog, ec);
+    fs::remove(errLog, ec);
+    return res;
+}
+
+roottree::Node* findChild(roottree::Node& n, const std::string& name) {
+    for (auto& c : n.children) {
+        if (c.name == name) return &c;
+    }
+    return nullptr;
+}
+
+roottree::Node* findStyleSession(roottree::Node& root) {
+    auto* mainSsn = findChild(root, "Main.ssn");
+    if (!mainSsn) return nullptr;
+    auto* songScn = findChild(*mainSsn, "SongStyle1.scn");
+    if (!songScn) return nullptr;
+    for (auto& c : songScn->children) {
+        if (c.kind == roottree::Node::Branch && c.name.size() > 4 &&
+            c.name.compare(c.name.size() - 4, 4, ".stc") == 0) {
+            return findChild(c, "Main.ssn");
+        }
+    }
+    return nullptr;
+}
+
+bool injectLeafInVar1Bass(const std::string& baseStg,
+                          const std::string& leafName,
+                          const std::string& leafPayload,
+                          std::string& outStg) {
+    auto tree = roottree::parse(reinterpret_cast<const uint8_t*>(baseStg.data()), baseStg.size());
+    if (!tree.ok) return false;
+    auto* session = findStyleSession(tree.root);
+    if (!session) return false;
+    auto* var1 = findChild(*session, "Var1.scn");
+    if (!var1) return false;
+    auto* bass = findChild(*var1, "Bass.pdc");
+    if (!bass) return false;
+    bass->children.push_back(build::detail::leaf(leafName, leafPayload));
+    std::string err;
+    return roottree::write(tree.root, outStg, err);
+}
+
+bool readLeafInVar1Bass(const std::string& stgBytes,
+                        const std::string& leafName,
+                        std::string& payloadOut) {
+    auto tree = roottree::parse(reinterpret_cast<const uint8_t*>(stgBytes.data()), stgBytes.size());
+    if (!tree.ok) return false;
+    auto* session = findStyleSession(tree.root);
+    if (!session) return false;
+    auto* var1 = findChild(*session, "Var1.scn");
+    if (!var1) return false;
+    auto* bass = findChild(*var1, "Bass.pdc");
+    if (!bass) return false;
+    auto* leaf = findChild(*bass, leafName);
+    if (!leaf || leaf->kind != roottree::Node::Leaf) return false;
+    payloadOut = leaf->payload;
+    return true;
+}
+
+KorgStyle makeSyntheticKorgStyle(uint8_t bassMsb, uint8_t bassLsb, uint8_t bassPc,
+                                 uint8_t drumMsb, uint8_t drumLsb, uint8_t drumPc) {
+    KorgStyle s;
+    s.ppqn = 384;
+    s.mpqn = 500000;
+    Element v1;
+    v1.marker = "v1cv1";
+    v1.num = 4;
+    v1.den = 4;
+    v1.length = 1536;
+    v1.events.push_back({0, static_cast<uint8_t>(0xB0u | kBassCh), 0, bassMsb});
+    v1.events.push_back({0, static_cast<uint8_t>(0xB0u | kBassCh), 32, bassLsb});
+    v1.events.push_back({0, static_cast<uint8_t>(0xC0u | kBassCh), bassPc, 0});
+    v1.events.push_back({0, static_cast<uint8_t>(0x90u | kBassCh), 36, 100});
+    v1.events.push_back({384, static_cast<uint8_t>(0x80u | kBassCh), 36, 0});
+
+    v1.events.push_back({0, static_cast<uint8_t>(0xB0u | kDrumCh), 0, drumMsb});
+    v1.events.push_back({0, static_cast<uint8_t>(0xB0u | kDrumCh), 32, drumLsb});
+    v1.events.push_back({0, static_cast<uint8_t>(0xC0u | kDrumCh), drumPc, 0});
+    v1.events.push_back({0, static_cast<uint8_t>(0x90u | kDrumCh), 36, 110});
+    v1.events.push_back({192, static_cast<uint8_t>(0x80u | kDrumCh), 36, 0});
+
+    std::stable_sort(v1.events.begin(), v1.events.end(),
+                     [](const Event& a, const Event& b) { return a.tick < b.tick; });
+    s.elements.push_back(std::move(v1));
+    return s;
+}
+
+void testNf09UnifiedResolverAndBridge() {
+    std::printf("\n[NF-09] Unified NF-06 Resource Resolver + CCR-06 Canonical STG Bridge\n");
+
+    // 1. E2E REFERENCE_TRANSLATOR_V1 -> CanonicalStyle -> NF-06 -> Structural + Template .stg -> NF-07 Validator
+    const fs::path styPath = fixturePath("SYNTH_FULL_SFF2.sty");
+    importers::sff1::Sff1Reader reader;
+    const auto parsed = reader.parseFile(styPath.string());
+    CHECK("NF-09: SYNTH_FULL_SFF2.sty parses cleanly", parsed.success);
+
+    importers::sff1::Sff1ToUasfMapper mapper;
+    const auto uasfRes = mapper.map(parsed);
+    CHECK("NF-09: SYNTH_FULL_SFF2.sty -> UASF succeeds", uasfRes.success);
+
+    MapOptions opt = MapOptions::referenceTranslatorV1();
+    opt.route = routeFromCasm(parsed);
+    opt.section_tempos = sectionTemposFromSff1(parsed);
+    const auto mapped = mapToKorg(uasfRes.style, opt);
+    CHECK("NF-09: mapToKorg(referenceTranslatorV1()) succeeds", mapped.ok);
+
+    const NativeStgExportResult res1 = exportKorgStyleToNativeStg(mapped.style, mapped.report);
+    CHECK("NF-09: structural exportKorgStyleToNativeStg succeeds", res1.ok());
+    CHECK("NF-09: validateStgBytes passes on emitted structural .stg", validateStgBytes(res1.stgBytes).ok());
+    CHECK("NF-09: resourceManifest populated and canEmitNativeStg==true",
+          res1.resourceManifest.canEmitNativeStg &&
+              res1.resourceManifest.totalActiveTracks > 0 &&
+              res1.resourceManifest.blockedUserBankCount == 0 &&
+              res1.resourceManifest.invalidCount == 0 &&
+              (res1.resourceManifest.factoryCatalogCount + res1.resourceManifest.gm2FallbackCount) ==
+                  res1.resourceManifest.totalActiveTracks);
+    CHECK("NF-09: resourceManifestJson and resourceManifestText are non-empty and match NF-06 formatters",
+          !res1.resourceManifestJson.empty() &&
+              res1.resourceManifestJson == formatManifestJson(res1.resourceManifest) &&
+              res1.resourceManifestText == formatManifestText(res1.resourceManifest) &&
+              res1.resourceManifestJson.find("NATIVE_SOUND_WRITE_HOLD=ACTIVE") != std::string::npos);
+
+    // Determinism under non-classic global locale (e.g., thousands grouping)
+    const std::locale origLoc = std::locale();
+    std::locale::global(std::locale(origLoc, new GroupingPunct));
+    const NativeStgExportResult resLocale = exportKorgStyleToNativeStg(mapped.style, mapped.report);
+    std::locale::global(origLoc);
+    CHECK("NF-09: exact byte determinism for stgBytes, resourceManifestJson, and resourceManifestText across locales",
+          resLocale.ok() &&
+              resLocale.stgBytes == res1.stgBytes &&
+              resLocale.resourceManifestJson == res1.resourceManifestJson &&
+              resLocale.resourceManifestText == res1.resourceManifestText);
+
+    // Template patcher mode preserving opaque XML leaf
+    std::string tplBytes;
+    const std::string kOpaqueXml = "<PARAMS nf09_opaque=\"keep_verbatim_42\"/>";
+    CHECK("NF-09: inject benign opaque XML leaf into structural .stg template",
+          injectLeafInVar1Bass(res1.stgBytes, "Nf09Opaque.xml", kOpaqueXml, tplBytes));
+    NativeStgBridgeOptions tplOpts;
+    tplOpts.templateBytes = tplBytes;
+    const NativeStgExportResult resTpl = exportKorgStyleToNativeStg(mapped.style, mapped.report, tplOpts);
+    std::string preservedPayload;
+    CHECK("NF-09: template patcher succeeds, validates, and preserves opaque XML byte-for-byte",
+          resTpl.ok() &&
+              validateStgBytes(resTpl.stgBytes).ok() &&
+              resTpl.resourceManifestJson == res1.resourceManifestJson &&
+              readLeafInVar1Bass(resTpl.stgBytes, "Nf09Opaque.xml", preservedPayload) &&
+              preservedPayload == kOpaqueXml);
+
+    // 2. Direct KorgStyle -> .stg parity check (active element count, track count, note count, exact bank/PC)
+    {
+        const KorgStyle direct = makeSyntheticKorgStyle(121, 0, 33, 120, 0, 0);
+        const NativeStgExportResult directRes = exportKorgStyleToNativeStg(direct, MapReport{});
+        CHECK("NF-09: direct KorgStyle parity (1 active element, 2 tracks, 2 notes, valid .stg)",
+              directRes.ok() &&
+                  validateStgBytes(directRes.stgBytes).ok() &&
+                  directRes.summary.activeElementCount == 1 &&
+                  directRes.summary.activeTrackCount == 2 &&
+                  directRes.summary.totalNoteCount == 2 &&
+                  directRes.resourceManifest.totalActiveTracks == 2 &&
+                  directRes.resourceManifest.canEmitNativeStg);
+    }
+
+    // 3. GM2 Fallback Normalization: non-catalog melodic bank MSB=0, LSB=5, PC=99 normalized to {121, 0, 99}
+    {
+        const KorgStyle fallbackStyle = makeSyntheticKorgStyle(0, 5, 99, 0, 0, 8);
+        const NativeStgExportResult fbRes = exportKorgStyleToNativeStg(fallbackStyle, MapReport{});
+        CHECK("NF-09: valid non-catalog melodic/drum GM2 triples normalize via applyResolvedFactorySounds and succeed",
+              fbRes.ok() &&
+                  validateStgBytes(fbRes.stgBytes).ok() &&
+                  fbRes.resourceManifest.gm2FallbackCount == 2 &&
+                  fbRes.resourceManifest.blockedUserBankCount == 0 &&
+                  fbRes.resourceManifest.invalidCount == 0);
+        if (fbRes.ok()) {
+            const auto& tracks = fbRes.canonicalStyle.elements[3].cvs[0].tracks;
+            CHECK("NF-09: normalized canonicalStyle reflects {121,0,99} Bass and {120,0,8} Drum",
+                  tracks.size() == 2 &&
+                      tracks[0].sound.bankMsb == 121 && tracks[0].sound.bankLsb == 0 && tracks[0].sound.program == 99 &&
+                      tracks[1].sound.bankMsb == 120 && tracks[1].sound.bankLsb == 0 && tracks[1].sound.program == 8);
+        }
+    }
+
+    // 3. Adversarial fail-closed: User bank (MSB 121 LSB 64 / MSB 120 LSB 75 / isUserBank=true)
+    {
+        const KorgStyle userMel = makeSyntheticKorgStyle(121, 64, 33, 120, 0, 0);
+        const auto r1 = exportKorgStyleToNativeStg(userMel, MapReport{});
+        CHECK("NF-09: User-bank melodic MSB 121 LSB 64 rejected fail-closed with empty stgBytes",
+              !r1.ok() && r1.error == BridgeError::UserBankRejected && r1.stgBytes.empty());
+
+        const KorgStyle userDrum = makeSyntheticKorgStyle(121, 0, 33, 120, 75, 0);
+        const auto r2 = exportKorgStyleToNativeStg(userDrum, MapReport{});
+        CHECK("NF-09: User-bank drum MSB 120 LSB 75 rejected fail-closed with empty stgBytes",
+              !r2.ok() && r2.error == BridgeError::UserBankRejected && r2.stgBytes.empty());
+
+        auto canonValid = buildCanonicalStyleFromKorgStyle(makeSyntheticKorgStyle(121, 0, 33, 120, 0, 0), MapReport{});
+        CHECK("NF-09: baseline CanonicalStyle builds for isUserBank test", canonValid.ok());
+        canonValid.canonicalStyle.elements[3].cvs[0].tracks[0].sound.isUserBank = true;
+        const auto r3 = exportCanonicalStyleToNativeStg(canonValid.canonicalStyle);
+        CHECK("NF-09: isUserBank=true rejected fail-closed with empty stgBytes and manifest blockedUserBankCount==1",
+              !r3.ok() && r3.error == BridgeError::UserBankRejected && r3.stgBytes.empty() &&
+                  !r3.resourceManifest.canEmitNativeStg && r3.resourceManifest.blockedUserBankCount == 1);
+    }
+
+    // 4. Adversarial fail-closed: Drum/Melodic cross-contamination
+    {
+        const KorgStyle badDrumMsb = makeSyntheticKorgStyle(121, 0, 33, 121, 0, 0);
+        const auto r1 = exportKorgStyleToNativeStg(badDrumMsb, MapReport{});
+        CHECK("NF-09: Drum track with melodic MSB 121 rejected fail-closed with empty stgBytes",
+              !r1.ok() && r1.error == BridgeError::BankRoleCrossContamination && r1.stgBytes.empty());
+
+        const KorgStyle badMelMsb = makeSyntheticKorgStyle(120, 0, 33, 120, 0, 0);
+        const auto r2 = exportKorgStyleToNativeStg(badMelMsb, MapReport{});
+        CHECK("NF-09: Melodic track with drum MSB 120 rejected fail-closed with empty stgBytes",
+              !r2.ok() && r2.error == BridgeError::BankRoleCrossContamination && r2.stgBytes.empty());
+    }
+
+    // 5. Adversarial fail-closed: Invalid GM2 drum kit (e.g., MSB 120 LSB 0 PC 4 / PC 99)
+    for (uint8_t badKitPc : {uint8_t{4}, uint8_t{99}, uint8_t{127}}) {
+        const KorgStyle badKit = makeSyntheticKorgStyle(121, 0, 33, 120, 0, badKitPc);
+        const auto r = exportKorgStyleToNativeStg(badKit, MapReport{});
+        CHECK(("NF-09: invalid GM2 drum kit PC=" + std::to_string(badKitPc) + " rejected fail-closed with empty stgBytes").c_str(),
+              !r.ok() &&
+                  r.error == BridgeError::UnresolvedSoundSelection &&
+                  r.stgBytes.empty() &&
+                  !r.resourceManifest.canEmitNativeStg &&
+                  r.resourceManifest.invalidCount >= 1);
+    }
+}
+
+void testNf10CliNativeStgExport() {
+    std::printf("\n[NF-10 CLI] aiarranger-convert Native Pa5X .stg Subprocess Integration Tests\n");
+
+    const fs::path work = makeTempWorkDir("cli");
+    const fs::path inDir = work / "in";
+    const fs::path logDir = work / "logs";
+    fs::create_directories(inDir);
+    fs::create_directories(logDir);
+
+    // Copy clean-room synthetic fixture with dotted multi-extension stem matching spec example:
+    // OrchRockBallad.S547.STY -> OrchRockBallad.S547.stg
+    const fs::path styNamed = inDir / "OrchRockBallad.S547.STY";
+    fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), styNamed);
+
+    // 1. --format stg: single-file <OriginalStem>.stg, zero sidecars by default, validates cleanly
+    const fs::path outDefault = work / "out_default";
+    const auto r1 = runConvertCli({styNamed.string(), "--format", "stg", "--dest", outDefault.string()}, logDir);
+    const fs::path expectedStg = outDefault / "OrchRockBallad.S547.stg";
+    const std::string stgBytes = slurpString(expectedStg);
+    CHECK("NF-10 CLI: --format stg exits 0 and creates exact <OriginalStem>.stg with zero sidecars",
+          r1.exitCode == 0 &&
+              fs::is_regular_file(expectedStg) &&
+              countDirEntries(outDefault) == 1 &&
+              !stgBytes.empty() &&
+              validateStgBytes(stgBytes).ok());
+    CHECK("NF-10 CLI: stdout stamps honest epistemic status, HOLD, and unresolved blockers",
+          r1.stdoutText.find("STRUCTURALLY VALID - NOT VERIFIED ON A PA5X") != std::string::npos &&
+              r1.stdoutText.find("hardwareVerified=false") != std::string::npos &&
+              r1.stdoutText.find("NATIVE_SOUND_WRITE_HOLD=ACTIVE") != std::string::npos &&
+              r1.stdoutText.find("CHORD_TABLE") != std::string::npos &&
+              r1.stdoutText.find("CV2..CV6") != std::string::npos &&
+              r1.stdoutText.find("NTT/Wrap/BassInv/GuitarMode") != std::string::npos);
+
+    // 2. --native-stg convenience alias produces identical validated .stg
+    const fs::path outAlias = work / "out_alias";
+    const auto rAlias = runConvertCli({styNamed.string(), "--native-stg", "--dest", outAlias.string()}, logDir);
+    const std::string aliasBytes = slurpString(outAlias / "OrchRockBallad.S547.stg");
+    CHECK("NF-10 CLI: --native-stg alias matches --format stg byte-for-byte with single file output",
+          rAlias.exitCode == 0 && countDirEntries(outAlias) == 1 && aliasBytes == stgBytes);
+
+    // 3. --format stg --stg-template <tpl.stg>: opaque XML preserved + passes validateStgBytes()
+    const fs::path tplPath = work / "template_valid.stg";
+    std::string tplWithOpaque;
+    const std::string kCliOpaque = "<PARAMS cli_template_tag=\"preserved_nf10\"/>";
+    CHECK("NF-10 CLI: construct benign opaque-XML .stg template",
+          injectLeafInVar1Bass(stgBytes, "CliOpaque.xml", kCliOpaque, tplWithOpaque) &&
+              writeStringFile(tplPath, tplWithOpaque));
+
+    const fs::path outTpl = work / "out_tpl";
+    const auto rTpl = runConvertCli(
+        {styNamed.string(), "--format", "stg", "--stg-template", tplPath.string(), "--dest", outTpl.string()},
+        logDir);
+    const std::string patchedBytes = slurpString(outTpl / "OrchRockBallad.S547.stg");
+    std::string preservedCliOpaque;
+    CHECK("NF-10 CLI: --format stg --stg-template preserves opaque XML and passes validateStgBytes",
+          rTpl.exitCode == 0 &&
+              countDirEntries(outTpl) == 1 &&
+              validateStgBytes(patchedBytes).ok() &&
+              readLeafInVar1Bass(patchedBytes, "CliOpaque.xml", preservedCliOpaque) &&
+              preservedCliOpaque == kCliOpaque);
+
+    // 4. --format stg --diagnostic-midi --emit-resource-manifest: opt-in sidecars emitted cleanly
+    const fs::path outSidecars = work / "out_sidecars";
+    const auto rSide = runConvertCli(
+        {styNamed.string(), "--format", "stg", "--dest", outSidecars.string(),
+         "--diagnostic-midi", "--emit-resource-manifest"},
+        logDir);
+    const fs::path sideStg = outSidecars / "OrchRockBallad.S547.stg";
+    const fs::path sideMid = outSidecars / "OrchRockBallad.S547.diagnostic.mid";
+    const fs::path sideMan = outSidecars / "OrchRockBallad.S547.resource_manifest.json";
+    const std::string sideMidBytes = slurpString(sideMid);
+    const std::string sideManJson = slurpString(sideMan);
+    CHECK("NF-10 CLI: opt-in --diagnostic-midi --emit-resource-manifest writes valid .stg + .diagnostic.mid + .resource_manifest.json",
+          rSide.exitCode == 0 &&
+              countDirEntries(outSidecars) == 3 &&
+              validateStgBytes(slurpString(sideStg)).ok() &&
+              sideMidBytes.size() >= 4 && std::memcmp(sideMidBytes.data(), "MThd", 4) == 0 &&
+              sideManJson.find("\"canEmitNativeStg\":true") != std::string::npos &&
+              sideManJson.find("NATIVE_SOUND_WRITE_HOLD=ACTIVE") != std::string::npos);
+
+    // 5. Hard Anti-Disguise Guard: --format mid -o fake.stg AND default mode -o fake.STG -> fail closed, NO file on disk
+    const fs::path fakeStg1 = work / "fake.stg";
+    const auto rDisg1 = runConvertCli({styNamed.string(), "--format", "mid", "-o", fakeStg1.string()}, logDir);
+    CHECK("NF-10 CLI anti-disguise: --format mid -o fake.stg exits non-zero and leaves NO fake.stg",
+          rDisg1.exitCode != 0 && !fs::exists(fakeStg1));
+
+    const fs::path fakeStg2 = work / "fake_default.STG";
+    const auto rDisg2 = runConvertCli(
+        {"--input", styNamed.string(), "--target", "pa5x", "--output", fakeStg2.string()}, logDir);
+    CHECK("NF-10 CLI anti-disguise: default mode --output fake_default.STG exits non-zero and leaves NO file",
+          rDisg2.exitCode != 0 && !fs::exists(fakeStg2));
+
+    const fs::path fakeStg3 = work / "fake_pos.stg";
+    const auto rDisg3 = runConvertCli({styNamed.string(), "-o", fakeStg3.string()}, logDir);
+    CHECK("NF-10 CLI anti-disguise: positional default mode -o fake_pos.stg exits non-zero and leaves NO file",
+          rDisg3.exitCode != 0 && !fs::exists(fakeStg3));
+
+    const fs::path wrongMid = work / "wrong.mid";
+    const auto rMismatch = runConvertCli({styNamed.string(), "--format", "stg", "-o", wrongMid.string()}, logDir);
+    CHECK("NF-10 CLI: --format stg -o wrong.mid rejects mismatched extension with NO file written",
+          rMismatch.exitCode != 0 && !fs::exists(wrongMid));
+
+    // 6. Fail-closed blocked templates: meter mismatch AND forbidden sound artifacts (PCM/SAMPLE.KSF & USERDK)
+    {
+        // Meter mismatch: 4/4 template with 6/8 style (SYNTH_WALTZ_68.sty)
+        const fs::path outMeterFail = work / "out_meter_fail";
+        const auto rMeter = runConvertCli(
+            {fixturePath("SYNTH_WALTZ_68.sty").string(), "--format", "stg",
+             "--stg-template", tplPath.string(), "--dest", outMeterFail.string()},
+            logDir);
+        CHECK("NF-10 CLI fail-closed: meter mismatch template exits non-zero and writes ZERO .stg file",
+              rMeter.exitCode != 0 && !fs::exists(outMeterFail / "SYNTH_WALTZ_68.stg") &&
+                  countDirEntries(outMeterFail) == 0);
+
+        // Forbidden artifact template 1: PCM/SAMPLE.KSF
+        std::string badTplKsf;
+        const fs::path badTplKsfPath = work / "bad_ksf_template.stg";
+        CHECK("NF-10 CLI: build template with forbidden PCM/SAMPLE.KSF leaf",
+              injectLeafInVar1Bass(stgBytes, "SampleRef.xml", "<PARAMS file=\"PCM/SAMPLE.KSF\"/>", badTplKsf) &&
+                  writeStringFile(badTplKsfPath, badTplKsf));
+        const fs::path outKsfFail = work / "out_ksf_fail";
+        const auto rKsf = runConvertCli(
+            {styNamed.string(), "--format", "stg", "--stg-template", badTplKsfPath.string(),
+             "--dest", outKsfFail.string()},
+            logDir);
+        CHECK("NF-10 CLI fail-closed: template with PCM/SAMPLE.KSF exits non-zero and writes ZERO .stg file",
+              rKsf.exitCode != 0 && !fs::exists(outKsfFail / "OrchRockBallad.S547.stg") &&
+                  countDirEntries(outKsfFail) == 0);
+
+        // Forbidden artifact template 2: USERDK opaque leaf
+        std::string badTplUserdk;
+        const fs::path badTplUserdkPath = work / "bad_userdk_template.stg";
+        CHECK("NF-10 CLI: build template with forbidden USERDK leaf",
+              injectLeafInVar1Bass(stgBytes, "USERDK_ref.xml", "<PARAMS bank=\"USERDK01\"/>", badTplUserdk) &&
+                  writeStringFile(badTplUserdkPath, badTplUserdk));
+        const fs::path outUserdkFail = work / "out_userdk_fail";
+        const auto rUserdk = runConvertCli(
+            {styNamed.string(), "--format", "stg", "--stg-template", badTplUserdkPath.string(),
+             "--dest", outUserdkFail.string()},
+            logDir);
+        CHECK("NF-10 CLI fail-closed: template with USERDK leaf exits non-zero and writes ZERO .stg file",
+              rUserdk.exitCode != 0 && !fs::exists(outUserdkFail / "OrchRockBallad.S547.stg") &&
+                  countDirEntries(outUserdkFail) == 0);
+    }
+
+    // 7. Round-1 Audit P1 Regression (CLI): Transactional all-or-nothing multi-file publication
+    {
+        // Case A: Pre-existing <stem>.diagnostic.mid (overwrite OFF) + --diagnostic-midi
+        // -> export MUST fail AND leave ZERO <stem>.stg or temp files on disk!
+        const fs::path outTxA = work / "out_tx_existing_diag_mid";
+        fs::create_directories(outTxA);
+        const fs::path preDiagMid = outTxA / "OrchRockBallad.S547.diagnostic.mid";
+        const std::string kDiagSentinel = "EXISTING_DIAG_MID_DO_NOT_OVERWRITE";
+        CHECK("P1 CLI A: seed pre-existing diagnostic MIDI sentinel", writeStringFile(preDiagMid, kDiagSentinel));
+        const auto rTxA = runConvertCli(
+            {styNamed.string(), "--format", "stg", "--dest", outTxA.string(), "--diagnostic-midi"},
+            logDir);
+        CHECK("P1 CLI A: existing diagnostic.mid (overwrite off) fails cleanly with ZERO .stg and ZERO temp files",
+              rTxA.exitCode != 0 &&
+                  !fs::exists(outTxA / "OrchRockBallad.S547.stg") &&
+                  slurpString(preDiagMid) == kDiagSentinel &&
+                  countDirEntries(outTxA) == 1 &&
+                  countTempOrBackupFiles(outTxA) == 0);
+
+        // Case B: Pre-existing <stem>.stg (sentinel) + overwrite ON + directory at <stem>.diagnostic.mid
+        // -> export MUST fail AND original <stem>.stg sentinel bytes MUST remain 100% intact with ZERO temp files!
+        const fs::path outTxB = work / "out_tx_dir_collision_diag_mid";
+        fs::create_directories(outTxB);
+        const fs::path preStgB = outTxB / "OrchRockBallad.S547.stg";
+        const std::string kStgSentinelB = "ORIGINAL_STG_SENTINEL_BYTES_CLI_B";
+        CHECK("P1 CLI B: seed existing .stg sentinel + directory collision at diagnostic.mid",
+              writeStringFile(preStgB, kStgSentinelB) &&
+                  fs::create_directory(outTxB / "OrchRockBallad.S547.diagnostic.mid"));
+        const auto rTxB = runConvertCli(
+            {styNamed.string(), "--format", "stg", "--dest", outTxB.string(),
+             "--overwrite", "--diagnostic-midi"},
+            logDir);
+        CHECK("P1 CLI B: overwrite ON + directory at diagnostic.mid fails AND preserves original .stg sentinel intact",
+              rTxB.exitCode != 0 &&
+                  slurpString(preStgB) == kStgSentinelB &&
+                  fs::is_directory(outTxB / "OrchRockBallad.S547.diagnostic.mid") &&
+                  countTempOrBackupFiles(outTxB) == 0);
+
+        // Case C: Pre-existing <stem>.stg (sentinel) + overwrite ON + directory at <stem>.resource_manifest.json
+        const fs::path outTxC = work / "out_tx_dir_collision_manifest";
+        fs::create_directories(outTxC);
+        const fs::path preStgC = outTxC / "OrchRockBallad.S547.stg";
+        const std::string kStgSentinelC = "ORIGINAL_STG_SENTINEL_BYTES_CLI_C";
+        CHECK("P1 CLI C: seed existing .stg sentinel + directory collision at resource_manifest.json",
+              writeStringFile(preStgC, kStgSentinelC) &&
+                  fs::create_directory(outTxC / "OrchRockBallad.S547.resource_manifest.json"));
+        const auto rTxC = runConvertCli(
+            {styNamed.string(), "--format", "stg", "--dest", outTxC.string(),
+             "--overwrite", "--emit-resource-manifest"},
+            logDir);
+        CHECK("P1 CLI C: overwrite ON + directory at resource_manifest.json fails AND preserves original .stg sentinel intact",
+              rTxC.exitCode != 0 &&
+                  slurpString(preStgC) == kStgSentinelC &&
+                  fs::is_directory(outTxC / "OrchRockBallad.S547.resource_manifest.json") &&
+                  countTempOrBackupFiles(outTxC) == 0);
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
+void testNf10GuiControllerNativeStgExport() {
+    std::printf("\n[NF-10 GUI Controller] StyleConverterController Native Pa5X .stg Tests\n");
+
+    const fs::path work = makeTempWorkDir("gui");
+    const fs::path inDir = work / "in";
+    fs::create_directories(inDir);
+    const fs::path styNamed = inDir / "OrchRockBallad.S547.STY";
+    fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), styNamed);
+
+    // 1. Structural mode: single <OriginalStem>.stg default, honest epistemic/blocker/resource manifest fields
+    const fs::path outStruct = work / "out_struct";
+    StyleConverterController ctl;
+    StyleConvertRequest reqStruct;
+    reqStruct.source_path = styNamed;
+    reqStruct.output_dir = outStruct;
+    reqStruct.output_format = ExportOutputFormat::NativePa5xStg;
+    std::string err;
+    const auto snapStruct = ctl.exportNativeStg(reqStruct, &err);
+    const fs::path structStgPath = outStruct / "OrchRockBallad.S547.stg";
+    const std::string structBytes = slurpString(structStgPath);
+
+    std::set<std::string> blockers(snapStruct.unresolved_blockers.begin(), snapStruct.unresolved_blockers.end());
+    CHECK("NF-10 GUI: structural exportNativeStg succeeds with single <OriginalStem>.stg and passes validateStgBytes",
+          snapStruct.finished && snapStruct.ok && err.empty() &&
+              snapStruct.output_format == ExportOutputFormat::NativePa5xStg &&
+              snapStruct.output_stg_path == structStgPath &&
+              fs::is_regular_file(structStgPath) &&
+              countDirEntries(outStruct) == 1 &&
+              validateStgBytes(structBytes).ok());
+    CHECK("NF-10 GUI: honest epistemic label, hardware_verified=false, HOLD active, explicit blockers, deterministic manifest",
+          snapStruct.epistemic_label == "STRUCTURALLY VALID - NOT VERIFIED ON A PA5X" &&
+              !snapStruct.hardware_verified &&
+              snapStruct.l3_status == "NOT_TESTED" &&
+              snapStruct.native_sound_write_hold_active &&
+              blockers.count("CHORD_TABLE") == 1 &&
+              blockers.count("CV2..CV6") == 1 &&
+              blockers.count("NTT/Wrap/BassInv/GuitarMode") == 1 &&
+              snapStruct.resource_manifest_json.find("NATIVE_SOUND_WRITE_HOLD=ACTIVE") != std::string::npos &&
+              !snapStruct.resource_manifest_text.empty());
+
+    // 2. Template mode: opaque XML preserved byte-for-byte
+    const fs::path tplPath = work / "gui_tpl.stg";
+    std::string tplBytes;
+    const std::string kGuiOpaque = "<PARAMS gui_opaque_keep=\"yes_nf10\"/>";
+    CHECK("NF-10 GUI: build valid opaque-XML template",
+          injectLeafInVar1Bass(structBytes, "GuiOpaque.xml", kGuiOpaque, tplBytes) &&
+              writeStringFile(tplPath, tplBytes));
+
+    const fs::path outTpl = work / "out_tpl";
+    StyleConvertRequest reqTpl;
+    reqTpl.source_path = styNamed;
+    reqTpl.output_dir = outTpl;
+    reqTpl.output_format = ExportOutputFormat::NativePa5xStg;
+    reqTpl.stg_template_path = tplPath;
+    const auto snapTpl = ctl.exportNativeStg(reqTpl, &err);
+    std::string preservedGuiOpaque;
+    CHECK("NF-10 GUI: template mode succeeds, writes single .stg, preserves opaque XML, validates cleanly",
+          snapTpl.finished && snapTpl.ok &&
+              countDirEntries(outTpl) == 1 &&
+              validateStgBytes(slurpString(snapTpl.output_stg_path)).ok() &&
+              readLeafInVar1Bass(slurpString(snapTpl.output_stg_path), "GuiOpaque.xml", preservedGuiOpaque) &&
+              preservedGuiOpaque == kGuiOpaque);
+
+    // 3. Opt-in diagnostic MIDI + resource manifest sidecars
+    const fs::path outDiag = work / "out_diag";
+    StyleConvertRequest reqDiag;
+    reqDiag.source_path = styNamed;
+    reqDiag.output_dir = outDiag;
+    reqDiag.output_format = ExportOutputFormat::NativePa5xStg;
+    reqDiag.emit_diagnostic_midi = true;
+    reqDiag.emit_resource_manifest = true;
+    const auto snapDiag = ctl.exportNativeStg(reqDiag, &err);
+    const std::string diagMidBytes = slurpString(snapDiag.diagnostic_midi_path);
+    const std::string diagManJson = slurpString(snapDiag.resource_manifest_path);
+    CHECK("NF-10 GUI: opt-in emit_diagnostic_midi + emit_resource_manifest creates valid sidecars alongside .stg",
+          snapDiag.finished && snapDiag.ok &&
+              countDirEntries(outDiag) == 3 &&
+              fs::is_regular_file(snapDiag.output_stg_path) &&
+              fs::is_regular_file(snapDiag.diagnostic_midi_path) &&
+              fs::is_regular_file(snapDiag.resource_manifest_path) &&
+              diagMidBytes.size() >= 4 && std::memcmp(diagMidBytes.data(), "MThd", 4) == 0 &&
+              diagManJson == snapStruct.resource_manifest_json);
+
+    // 4. Hard Anti-Disguise Guard on MIDI export (refuses .stg and .STG explicit output path)
+    for (const char* badName : {"disguised.stg", "DISGUISED.STG"}) {
+        const fs::path outDisg = work / "out_disguise";
+        fs::create_directories(outDisg);
+        StyleConvertRequest reqDisg;
+        reqDisg.source_path = styNamed;
+        reqDisg.output_dir = outDisg;
+        reqDisg.output_format = ExportOutputFormat::Pa5xSmfMidi;
+        reqDisg.explicit_output_path = outDisg / badName;
+        std::string disgErr;
+        const bool started = ctl.start(reqDisg, {}, &disgErr);
+        const auto snapDisg = ctl.snapshot();
+        CHECK((std::string("NF-10 GUI anti-disguise: MIDI mode refuses ") + badName + " with zero file written").c_str(),
+              !started && !snapDisg.ok && !disgErr.empty() && !fs::exists(outDisg / badName) &&
+                  countDirEntries(outDisg) == 0);
+    }
+
+    // 5. Fail-closed zero-file-on-error: forbidden PCM/SAMPLE.KSF template + meter-mismatch template
+    {
+        std::string badKsfBytes;
+        const fs::path badKsfPath = work / "gui_bad_ksf.stg";
+        CHECK("NF-10 GUI: build forbidden PCM/SAMPLE.KSF template",
+              injectLeafInVar1Bass(structBytes, "BadKsf.xml", "<PARAMS path=\"PCM/SAMPLE.KSF\"/>", badKsfBytes) &&
+                  writeStringFile(badKsfPath, badKsfBytes));
+
+        const fs::path outBadKsf = work / "out_bad_ksf";
+        StyleConvertRequest reqBadKsf;
+        reqBadKsf.source_path = styNamed;
+        reqBadKsf.output_dir = outBadKsf;
+        reqBadKsf.output_format = ExportOutputFormat::NativePa5xStg;
+        reqBadKsf.stg_template_path = badKsfPath;
+        const auto snapBadKsf = ctl.exportNativeStg(reqBadKsf);
+        CHECK("NF-10 GUI fail-closed: forbidden PCM/SAMPLE.KSF template rejected with ZERO .stg written",
+              snapBadKsf.finished && !snapBadKsf.ok &&
+                  snapBadKsf.status == ExportStatus::Rejected &&
+                  snapBadKsf.output_stg_path.empty() &&
+                  countDirEntries(outBadKsf) == 0);
+
+        const fs::path outBadMeter = work / "out_bad_meter";
+        StyleConvertRequest reqBadMeter;
+        reqBadMeter.source_path = fixturePath("SYNTH_WALTZ_68.sty");
+        reqBadMeter.output_dir = outBadMeter;
+        reqBadMeter.output_format = ExportOutputFormat::NativePa5xStg;
+        reqBadMeter.stg_template_path = tplPath;
+        const auto snapBadMeter = ctl.exportNativeStg(reqBadMeter);
+        CHECK("NF-10 GUI fail-closed: meter-mismatch template rejected with ZERO .stg written",
+              snapBadMeter.finished && !snapBadMeter.ok &&
+                  snapBadMeter.status == ExportStatus::Rejected &&
+                  snapBadMeter.output_stg_path.empty() &&
+                  countDirEntries(outBadMeter) == 0);
+    }
+
+    // 6. Round-1 Audit P1 Regression (GUI Controller): Transactional all-or-nothing multi-file publication
+    {
+        // Case A: Pre-existing <stem>.diagnostic.mid + emit_diagnostic_midi=true (allow_overwrite=false)
+        const fs::path outGuiTxA = work / "gui_tx_existing_diag_mid";
+        fs::create_directories(outGuiTxA);
+        const fs::path preDiagMid = outGuiTxA / "OrchRockBallad.S547.diagnostic.mid";
+        const std::string kGuiDiagSentinel = "GUI_EXISTING_DIAG_MID_SENTINEL";
+        CHECK("P1 GUI A: seed pre-existing diagnostic MIDI sentinel", writeStringFile(preDiagMid, kGuiDiagSentinel));
+        StyleConvertRequest reqTxA;
+        reqTxA.source_path = styNamed;
+        reqTxA.output_dir = outGuiTxA;
+        reqTxA.output_format = ExportOutputFormat::NativePa5xStg;
+        reqTxA.emit_diagnostic_midi = true;
+        reqTxA.allow_overwrite = false;
+        const auto snapTxA = ctl.exportNativeStg(reqTxA);
+        CHECK("P1 GUI A: existing diagnostic.mid (overwrite off) fails cleanly with ZERO .stg and ZERO temp files",
+              snapTxA.finished && !snapTxA.ok &&
+                  snapTxA.status == ExportStatus::Rejected &&
+                  snapTxA.output_stg_path.empty() &&
+                  !fs::exists(outGuiTxA / "OrchRockBallad.S547.stg") &&
+                  slurpString(preDiagMid) == kGuiDiagSentinel &&
+                  countDirEntries(outGuiTxA) == 1 &&
+                  countTempOrBackupFiles(outGuiTxA) == 0);
+
+        // Case B: Pre-existing <stem>.stg (sentinel) + allow_overwrite=true + directory at <stem>.diagnostic.mid
+        const fs::path outGuiTxB = work / "gui_tx_dir_collision_diag_mid";
+        fs::create_directories(outGuiTxB);
+        const fs::path preStgB = outGuiTxB / "OrchRockBallad.S547.stg";
+        const std::string kGuiStgSentinelB = "GUI_ORIGINAL_STG_SENTINEL_B";
+        CHECK("P1 GUI B: seed existing .stg sentinel + directory at diagnostic.mid",
+              writeStringFile(preStgB, kGuiStgSentinelB) &&
+                  fs::create_directory(outGuiTxB / "OrchRockBallad.S547.diagnostic.mid"));
+        StyleConvertRequest reqTxB;
+        reqTxB.source_path = styNamed;
+        reqTxB.output_dir = outGuiTxB;
+        reqTxB.output_format = ExportOutputFormat::NativePa5xStg;
+        reqTxB.emit_diagnostic_midi = true;
+        reqTxB.allow_overwrite = true;
+        const auto snapTxB = ctl.exportNativeStg(reqTxB);
+        CHECK("P1 GUI B: overwrite ON + directory at diagnostic.mid fails AND preserves original .stg sentinel intact",
+              snapTxB.finished && !snapTxB.ok &&
+                  snapTxB.status == ExportStatus::Rejected &&
+                  snapTxB.output_stg_path.empty() &&
+                  slurpString(preStgB) == kGuiStgSentinelB &&
+                  fs::is_directory(outGuiTxB / "OrchRockBallad.S547.diagnostic.mid") &&
+                  countTempOrBackupFiles(outGuiTxB) == 0);
+
+        // Case C: Pre-existing <stem>.stg (sentinel) + allow_overwrite=true + directory at <stem>.resource_manifest.json
+        const fs::path outGuiTxC = work / "gui_tx_dir_collision_manifest";
+        fs::create_directories(outGuiTxC);
+        const fs::path preStgC = outGuiTxC / "OrchRockBallad.S547.stg";
+        const std::string kGuiStgSentinelC = "GUI_ORIGINAL_STG_SENTINEL_C";
+        CHECK("P1 GUI C: seed existing .stg sentinel + directory at resource_manifest.json",
+              writeStringFile(preStgC, kGuiStgSentinelC) &&
+                  fs::create_directory(outGuiTxC / "OrchRockBallad.S547.resource_manifest.json"));
+        StyleConvertRequest reqTxC;
+        reqTxC.source_path = styNamed;
+        reqTxC.output_dir = outGuiTxC;
+        reqTxC.output_format = ExportOutputFormat::NativePa5xStg;
+        reqTxC.emit_resource_manifest = true;
+        reqTxC.allow_overwrite = true;
+        const auto snapTxC = ctl.exportNativeStg(reqTxC);
+        CHECK("P1 GUI C: overwrite ON + directory at resource_manifest.json fails AND preserves original .stg sentinel intact",
+              snapTxC.finished && !snapTxC.ok &&
+                  snapTxC.status == ExportStatus::Rejected &&
+                  snapTxC.output_stg_path.empty() &&
+                  slurpString(preStgC) == kGuiStgSentinelC &&
+                  fs::is_directory(outGuiTxC / "OrchRockBallad.S547.resource_manifest.json") &&
+                  countTempOrBackupFiles(outGuiTxC) == 0);
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
+void testAuditP2ExclusiveStagingAndSymlinkSafety() {
+    std::printf("\n[Round-1 Audit P2] Exclusive Symlink-Safe Unique Staging & Concurrent Safety\n");
+
+    const fs::path work = makeTempWorkDir("p2_staging");
+
+    // 1. Concurrent multi-threaded exclusive staging calls targeting the same destination path
+    {
+        const fs::path concDir = work / "concurrent";
+        fs::create_directories(concDir);
+        const fs::path sharedDest = concDir / "SharedOutput.stg";
+
+        constexpr int kThreads = 8;
+        constexpr int kIters = 16;
+        std::mutex pathMu;
+        std::set<std::string> uniquePaths;
+        std::atomic<int> okCount{0};
+        std::atomic<int> payloadOkCount{0};
+
+        std::vector<std::thread> workers;
+        workers.reserve(kThreads);
+        for (int t = 0; t < kThreads; ++t) {
+            workers.emplace_back([&, t]() {
+                for (int k = 0; k < kIters; ++k) {
+                    const std::string payload = "worker=" + std::to_string(t) + ";iter=" + std::to_string(k);
+                    fs::path staged;
+                    std::string err;
+                    const bool ok = conv_detail::writeExclusiveStagingFile(
+                        sharedDest,
+                        reinterpret_cast<const uint8_t*>(payload.data()),
+                        payload.size(),
+                        staged,
+                        err);
+                    if (ok) {
+                        okCount.fetch_add(1, std::memory_order_relaxed);
+                        const bool match = (slurpString(staged) == payload);
+                        if (match) payloadOkCount.fetch_add(1, std::memory_order_relaxed);
+                        {
+                            std::lock_guard<std::mutex> lk(pathMu);
+                            uniquePaths.insert(staged.string());
+                        }
+                        std::error_code rc;
+                        fs::remove(staged, rc);
+                    }
+                }
+            });
+        }
+        for (auto& w : workers) w.join();
+
+        CHECK("P2 concurrent: 8x16 simultaneous exclusive staging calls all succeed with distinct paths, intact payloads, and zero leftovers",
+              okCount.load() == (kThreads * kIters) &&
+                  payloadOkCount.load() == (kThreads * kIters) &&
+                  uniquePaths.size() == static_cast<size_t>(kThreads * kIters) &&
+                  countDirEntries(concDir) == 0);
+    }
+
+    // 2. Symlink-at-temp-path safety: O_CREAT|O_EXCL|O_NOFOLLOW must NEVER follow or corrupt a symlink target
+    {
+        const fs::path symDir = work / "symlink_safety";
+        fs::create_directories(symDir);
+        const fs::path victim = symDir / "victim.dat";
+        const std::string kVictimSentinel = "VICTIM_MUST_REMAIN_100_PERCENT_INTACT";
+        CHECK("P2 symlink: create victim sentinel file", writeStringFile(victim, kVictimSentinel));
+
+        const fs::path target = symDir / "Published.mid";
+        // Pre-plant a symlink pointing to victim (and a dangling symlink) right beside target.
+        const fs::path symToVictim = symDir / ".Published.mid.tmp.preplanted";
+        const fs::path symDangling = symDir / ".Published.mid.tmp.dangling";
+        std::error_code sec;
+        fs::create_symlink(victim, symToVictim, sec);
+        CHECK("P2 symlink: create symlink to victim", !sec);
+        fs::create_symlink(symDir / "nonexistent_target", symDangling, sec);
+        CHECK("P2 symlink: create dangling symlink", !sec);
+
+        // Verify direct open with O_CREAT|O_EXCL|O_NOFOLLOW refuses both existing symlinks
+        const int fdVictim = ::open(symToVictim.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, static_cast<mode_t>(0600));
+        const int fdDangling = ::open(symDangling.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, static_cast<mode_t>(0600));
+        CHECK("P2 symlink: O_CREAT|O_EXCL|O_NOFOLLOW refuses both live and dangling symlinks",
+              fdVictim < 0 && fdDangling < 0);
+        if (fdVictim >= 0) (void)::close(fdVictim);
+        if (fdDangling >= 0) (void)::close(fdDangling);
+
+        // Publish repeatedly via publishFileAtomic -> must succeed cleanly, never touch victim, leave 0 new temp files
+        const std::vector<uint8_t> data = {'O', 'K', '_', 'P', '2', '_', 'S', 'A', 'F', 'E'};
+        std::string pubErr;
+        const bool pub1 = conv_detail::publishFileAtomic(target, data, false, pubErr);
+        const bool pub2 = conv_detail::publishFileAtomic(target, data, true, pubErr);
+        CHECK("P2 symlink: publishFileAtomic succeeds without corrupting victim or leaving new temp files",
+              pub1 && pub2 &&
+                  slurpString(victim) == kVictimSentinel &&
+                  slurpString(target) == "OK_P2_SAFE" &&
+                  fs::is_symlink(symToVictim) &&
+                  fs::is_symlink(symDangling));
+
+        // Cleanup pre-planted symlinks and verify zero leftover staging/backup files
+        fs::remove(symToVictim, sec);
+        fs::remove(symDangling, sec);
+        CHECK("P2 symlink: zero leftover .tmp./.bak. files in directory", countTempOrBackupFiles(symDir) == 0);
+
+        // Symlink-to-directory destination collision in transactional multi-file publish with allowOverwrite=true
+        const fs::path subDir = symDir / "real_dir";
+        fs::create_directory(subDir);
+        const fs::path symToDir = symDir / "sidecar_link_to_dir.json";
+        fs::create_symlink(subDir, symToDir, sec);
+        const fs::path txFile0 = symDir / "keep_me.dat";
+        const std::string kTx0Sentinel = "TX0_KEEP_INTACT";
+        CHECK("P1/P2 tx symlink-to-dir: seed sentinel file and symlink-to-directory",
+              !sec && writeStringFile(txFile0, kTx0Sentinel));
+        std::vector<conv_detail::PublishFileSpec> txBad = {
+            {txFile0, {'N', 'E', 'W'}, conv_detail::PublishFileKind::Generic},
+            {symToDir, {'{', '}'}, conv_detail::PublishFileKind::Generic},
+        };
+        std::string txErr;
+        const bool txRes = conv_detail::publishFilesTransactional(txBad, true, txErr);
+        CHECK("P1/P2 tx symlink-to-dir: publishFilesTransactional fails and leaves sentinel intact with zero temp files",
+              !txRes && !txErr.empty() && slurpString(txFile0) == kTx0Sentinel && countTempOrBackupFiles(symDir) == 0);
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
+void testRound2AuditRegressions() {
+    std::printf("\n[Round-2 Audit Regressions] Fault-Injected Rollback (P1) & Native Batch Diagnostic Manifests (P2)\n");
+
+    const fs::path work = makeTempWorkDir("r2_audit");
+
+    // ── P1a: Post-publish failure of 2nd file with clean rollback (allowOverwrite=true AND allowOverwrite=false) ──
+    {
+        const fs::path rbCleanDir = work / "p1_clean_rollback";
+        fs::create_directories(rbCleanDir);
+
+        const KorgStyle minStyle = makeSyntheticKorgStyle(121, 0, 33, 120, 0, 0);
+        const auto validStg = exportKorgStyleToNativeStg(minStyle, MapReport{});
+        CHECK("R2-P1a: build valid .stg bytes for rollback test", validStg.ok());
+
+        const fs::path firstStg = rbCleanDir / "First.stg";
+        const fs::path secondMid = rbCleanDir / "First.diagnostic.mid";
+        const std::string kPreSentinel = "PRE_EXISTING_FIRST_STG_SENTINEL_R2";
+        CHECK("R2-P1a: seed pre-existing First.stg sentinel", writeStringFile(firstStg, kPreSentinel));
+
+        std::vector<conv_detail::PublishFileSpec> txSpecs;
+        txSpecs.push_back({
+            firstStg,
+            std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()),
+                                 reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()) + validStg.stgBytes.size()),
+            conv_detail::PublishFileKind::NativeStg
+        });
+        txSpecs.push_back({secondMid, {'M', 'T', 'h', 'd', 0, 0, 0, 6}, conv_detail::PublishFileKind::SmfMidi});
+
+        conv_detail::TransactionalPublishHooks hooks;
+        bool sawFirstPublishedBeforeSecondFailed = false;
+        hooks.injectCommitError = [&](size_t idx, const fs::path&) -> std::string {
+            if (idx == 1u) {
+                sawFirstPublishedBeforeSecondFailed = (slurpString(firstStg) == validStg.stgBytes);
+                return "injected Phase-2 commit failure on second file";
+            }
+            return {};
+        };
+
+        std::string err;
+        const bool ok = conv_detail::publishFilesTransactional(txSpecs, true, err, {}, hooks);
+        CHECK("R2-P1a (overwrite=true): post-publish failure on 2nd file restores 1st sentinel and removes backups/temps",
+              !ok &&
+                  sawFirstPublishedBeforeSecondFailed &&
+                  err.find("ROLLBACK_INCOMPLETE") == std::string::npos &&
+                  slurpString(firstStg) == kPreSentinel &&
+                  !fs::exists(secondMid) &&
+                  countDirEntries(rbCleanDir) == 1 &&
+                  countTempOrBackupFiles(rbCleanDir) == 0);
+
+        const fs::path rbNewDir = work / "p1_clean_rollback_new";
+        fs::create_directories(rbNewDir);
+        const fs::path newStg = rbNewDir / "Fresh.stg";
+        const fs::path newMid = rbNewDir / "Fresh.diagnostic.mid";
+        std::vector<conv_detail::PublishFileSpec> newSpecs;
+        newSpecs.push_back({
+            newStg,
+            std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()),
+                                 reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()) + validStg.stgBytes.size()),
+            conv_detail::PublishFileKind::NativeStg
+        });
+        newSpecs.push_back({newMid, {'M', 'T', 'h', 'd', 0, 0, 0, 6}, conv_detail::PublishFileKind::SmfMidi});
+        bool sawFreshPublished = false;
+        conv_detail::TransactionalPublishHooks newHooks;
+        newHooks.injectCommitError = [&](size_t idx, const fs::path&) -> std::string {
+            if (idx == 1u) {
+                sawFreshPublished = fs::is_regular_file(newStg);
+                return "injected Phase-2 commit failure on second file (no-overwrite)";
+            }
+            return {};
+        };
+        std::string errNew;
+        const bool okNew = conv_detail::publishFilesTransactional(newSpecs, false, errNew, {}, newHooks);
+        CHECK("R2-P1a (overwrite=false): post-publish failure on 2nd file removes newly published 1st file and all temps",
+              !okNew &&
+                  sawFreshPublished &&
+                  errNew.find("ROLLBACK_INCOMPLETE") == std::string::npos &&
+                  !fs::exists(newStg) &&
+                  !fs::exists(newMid) &&
+                  countDirEntries(rbNewDir) == 0);
+    }
+
+    // ── P1b: Post-publish failure + injected rollback failure -> error reports rollback failure & retains backup ──
+    {
+        const fs::path rbFailDir = work / "p1_rollback_failure";
+        fs::create_directories(rbFailDir);
+
+        const KorgStyle minStyle = makeSyntheticKorgStyle(121, 0, 33, 120, 0, 0);
+        const auto validStg = exportKorgStyleToNativeStg(minStyle, MapReport{});
+        const fs::path firstStg = rbFailDir / "KeepOrig.stg";
+        const fs::path secondMid = rbFailDir / "KeepOrig.diagnostic.mid";
+        const std::string kBackupSentinel = "ORIGINAL_BACKUP_BYTES_MUST_BE_RETAINED_ON_RB_FAIL";
+        CHECK("R2-P1b: seed original KeepOrig.stg sentinel", writeStringFile(firstStg, kBackupSentinel));
+
+        std::vector<conv_detail::PublishFileSpec> txSpecs;
+        txSpecs.push_back({
+            firstStg,
+            std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()),
+                                 reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()) + validStg.stgBytes.size()),
+            conv_detail::PublishFileKind::NativeStg
+        });
+        txSpecs.push_back({secondMid, {'M', 'T', 'h', 'd', 0, 0, 0, 6}, conv_detail::PublishFileKind::SmfMidi});
+
+        fs::path observedBackupPath;
+        conv_detail::TransactionalPublishHooks hooks;
+        hooks.injectCommitError = [&](size_t idx, const fs::path&) -> std::string {
+            if (idx == 1u) return "injected commit error on second output";
+            return {};
+        };
+        hooks.injectRollbackError = [&](const fs::path& dest, const fs::path& backup) -> std::string {
+            if (dest == firstStg && !backup.empty()) {
+                observedBackupPath = backup;
+                return "injected permission-denied rollback failure";
+            }
+            return {};
+        };
+
+        std::string err;
+        const bool ok = conv_detail::publishFilesTransactional(txSpecs, true, err, {}, hooks);
+        size_t leftoverTmpCount = 0;
+        for (const auto& entry : fs::directory_iterator(rbFailDir)) {
+            if (entry.path().filename().string().find(".tmp.") != std::string::npos) {
+                ++leftoverTmpCount;
+            }
+        }
+        CHECK("R2-P1b: injected rollback failure reports ROLLBACK_INCOMPLETE + exact retained backup path, preserves backup bytes on disk, cleans temps",
+              !ok &&
+                  !observedBackupPath.empty() &&
+                  fs::is_regular_file(observedBackupPath) &&
+                  slurpString(observedBackupPath) == kBackupSentinel &&
+                  err.find("ROLLBACK_INCOMPLETE") != std::string::npos &&
+                  err.find(observedBackupPath.string()) != std::string::npos &&
+                  leftoverTmpCount == 0);
+    }
+
+    // ── P2: Native batch export with diagnostic_export=true -> every advertised manifest path exists on disk ──
+    {
+        const fs::path batchIn = work / "p2_batch_in";
+        const fs::path batchOut = work / "p2_batch_out";
+        const fs::path batchDiag = work / "p2_batch_diag";
+        fs::create_directories(batchIn);
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), batchIn / "StyleAlpha.sty");
+        fs::copy_file(fixturePath("SYNTH_WALTZ_68.sty"), batchIn / "StyleBeta.S547.STY");
+
+        StyleConverterController ctl;
+        StyleConvertRequest req;
+        req.source_path = batchIn;
+        req.output_dir = batchOut;
+        req.batch_mode = true;
+        req.flat_batch = true;
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        req.diagnostic_export = true;
+        req.diagnostic_dir = batchDiag;
+
+        std::string startErr;
+        const bool started = ctl.start(req, {}, &startErr);
+        ctl.waitForCompletion();
+        const auto snap = ctl.snapshot();
+
+        CHECK("R2-P2: native batch export with diagnostic_export=true succeeds with 2 validated .stg files",
+              started && startErr.empty() && snap.finished && snap.ok && snap.diagnostic_ok &&
+                  snap.batch_succeeded == 2u && snap.batch_failed == 0u &&
+                  countDirEntries(batchOut) == 2 &&
+                  validateStgBytes(slurpString(batchOut / "StyleAlpha.stg")).ok() &&
+                  validateStgBytes(slurpString(batchOut / "StyleBeta.S547.stg")).ok());
+
+        auto extractJsonStringFieldValues = [](const std::string& json, const std::string& fieldName) {
+            std::vector<std::string> vals;
+            const std::string needle = "\"" + fieldName + "\": \"";
+            size_t pos = 0;
+            while ((pos = json.find(needle, pos)) != std::string::npos) {
+                const size_t valStart = pos + needle.size();
+                const size_t valEnd = json.find('"', valStart);
+                if (valEnd == std::string::npos) break;
+                vals.push_back(json.substr(valStart, valEnd - valStart));
+                pos = valEnd + 1u;
+            }
+            return vals;
+        };
+
+        const std::string batchManifestJson = slurpString(batchDiag / "batch_manifest.json");
+        const std::string batchSummaryJson = slurpString(batchDiag / "batch_summary.json");
+        const auto manRelPaths = extractJsonStringFieldValues(batchManifestJson, "manifestRelativePath");
+        const auto sumRelPaths = extractJsonStringFieldValues(batchSummaryJson, "manifestRelativePath");
+        const auto outSubdirs = extractJsonStringFieldValues(batchSummaryJson, "outputSubdir");
+
+        bool allAdvertisedManifestsExist = (manRelPaths.size() == 2u && sumRelPaths == manRelPaths);
+        for (const auto& rel : manRelPaths) {
+            const fs::path p = batchDiag / rel;
+            if (rel.empty() || !fs::is_regular_file(p) || slurpString(p).empty()) {
+                allAdvertisedManifestsExist = false;
+            }
+        }
+        bool allAdvertisedOutputsExist = (outSubdirs.size() == 2u);
+        for (const auto& outName : outSubdirs) {
+            const fs::path p = batchOut / outName;
+            if (outName.empty() || !fs::is_regular_file(p) || !validateStgBytes(slurpString(p)).ok()) {
+                allAdvertisedOutputsExist = false;
+            }
+        }
+
+        CHECK("R2-P2: every manifestRelativePath and outputSubdir advertised in batch_manifest.json & batch_summary.json exists on disk",
+              !batchManifestJson.empty() && !batchSummaryJson.empty() &&
+                  fs::is_regular_file(batchDiag / "BATCH_SUMMARY.md") &&
+                  allAdvertisedManifestsExist &&
+                  allAdvertisedOutputsExist);
+    }
+
+    // ── R3-P2: Phase-1 and Phase-2 staged-temp cleanup failures must surface ROLLBACK_INCOMPLETE + exact temp path ──
+    if (::geteuid() != 0) {
+        struct PermRestoreGuard {
+            fs::path dir;
+            ~PermRestoreGuard() {
+                if (!dir.empty()) {
+                    std::error_code rec;
+                    fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, rec);
+                }
+            }
+        };
+
+        const KorgStyle minStyle = makeSyntheticKorgStyle(121, 0, 33, 120, 0, 0);
+        const auto validStg = exportKorgStyleToNativeStg(minStyle, MapReport{});
+        const std::vector<uint8_t> validStgVec(
+            reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()),
+            reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()) + validStg.stgBytes.size());
+
+        // Case A: Phase-1 failure after staged dir becomes read-only -> surviving .tmp. file reported with ROLLBACK_INCOMPLETE
+        {
+            const fs::path dirA = work / "r3_p1_ro_a";
+            const fs::path dirB = work / "r3_p1_ro_b";
+            fs::create_directories(dirA);
+            fs::create_directories(dirB);
+            PermRestoreGuard guardA{dirA};
+
+            const fs::path stgDest = dirA / "Phase1Fail.stg";
+            const fs::path midDest = dirB / "Phase1Fail.diagnostic.mid";
+            std::vector<conv_detail::PublishFileSpec> specs = {
+                {stgDest, validStgVec, conv_detail::PublishFileKind::NativeStg},
+                {midDest, {'M', 'T', 'h', 'd', 0, 0, 0, 6}, conv_detail::PublishFileKind::SmfMidi}
+            };
+
+            conv_detail::TransactionalPublishHooks hooks;
+            hooks.injectStageError = [&](size_t idx, const fs::path&) -> std::string {
+                if (idx == 1u) {
+                    std::error_code pec;
+                    fs::permissions(dirA, fs::perms::owner_read | fs::perms::owner_exec,
+                                    fs::perm_options::replace, pec);
+                    return "injected Phase-1 staging error on second file";
+                }
+                return {};
+            };
+
+            std::string err;
+            const bool ok = conv_detail::publishFilesTransactional(specs, false, err, {}, hooks);
+
+            fs::path survivingTemp;
+            for (const auto& entry : fs::directory_iterator(dirA)) {
+                if (entry.path().filename().string().find(".tmp.") != std::string::npos) {
+                    survivingTemp = entry.path();
+                }
+            }
+            CHECK("R3-P2a (Phase-1): read-only staged dir cleanup failure reports ROLLBACK_INCOMPLETE + exact surviving temp path",
+                  !ok &&
+                      !fs::exists(stgDest) &&
+                      !survivingTemp.empty() &&
+                      fs::is_regular_file(survivingTemp) &&
+                      err.find("ROLLBACK_INCOMPLETE") != std::string::npos &&
+                      err.find("retained temp(s):") != std::string::npos &&
+                      err.find(survivingTemp.string()) != std::string::npos);
+        }
+
+        // Case B: Phase-2 failure after 2nd file's staged dir becomes read-only -> surviving .tmp. file reported with ROLLBACK_INCOMPLETE
+        {
+            const fs::path dirA = work / "r3_p2_ro_a";
+            const fs::path dirB = work / "r3_p2_ro_b";
+            fs::create_directories(dirA);
+            fs::create_directories(dirB);
+            PermRestoreGuard guardB{dirB};
+
+            const fs::path stgDest = dirA / "Phase2Fail.stg";
+            const fs::path midDest = dirB / "Phase2Fail.diagnostic.mid";
+            std::vector<conv_detail::PublishFileSpec> specs = {
+                {stgDest, validStgVec, conv_detail::PublishFileKind::NativeStg},
+                {midDest, {'M', 'T', 'h', 'd', 0, 0, 0, 6}, conv_detail::PublishFileKind::SmfMidi}
+            };
+
+            conv_detail::TransactionalPublishHooks hooks;
+            hooks.injectCommitError = [&](size_t idx, const fs::path&) -> std::string {
+                if (idx == 1u) {
+                    std::error_code pec;
+                    fs::permissions(dirB, fs::perms::owner_read | fs::perms::owner_exec,
+                                    fs::perm_options::replace, pec);
+                    return "injected Phase-2 commit error on second file";
+                }
+                return {};
+            };
+
+            std::string err;
+            const bool ok = conv_detail::publishFilesTransactional(specs, false, err, {}, hooks);
+
+            fs::path survivingTemp;
+            for (const auto& entry : fs::directory_iterator(dirB)) {
+                if (entry.path().filename().string().find(".tmp.") != std::string::npos) {
+                    survivingTemp = entry.path();
+                }
+            }
+            CHECK("R3-P2b (Phase-2): read-only staged dir cleanup failure rolls back 1st file AND reports ROLLBACK_INCOMPLETE + exact surviving temp path",
+                  !ok &&
+                      !fs::exists(stgDest) &&
+                      !fs::exists(midDest) &&
+                      !survivingTemp.empty() &&
+                      fs::is_regular_file(survivingTemp) &&
+                      err.find("ROLLBACK_INCOMPLETE") != std::string::npos &&
+                      err.find("retained temp(s):") != std::string::npos &&
+                      err.find(survivingTemp.string()) != std::string::npos);
+        }
+
+        // Case C (Round-4 P2): Direct writeExclusiveStagingFile failure on writable dir cleans up temp without ROLLBACK_INCOMPLETE
+        {
+            const fs::path dirClean = work / "r4_direct_write_fail_clean";
+            fs::create_directories(dirClean);
+            const fs::path dest = dirClean / "DirectClean.stg";
+            fs::path stagedOut;
+            std::string err;
+            fs::path createdPath;
+            const bool ok = conv_detail::writeExclusiveStagingFile(
+                dest,
+                validStgVec.data(),
+                validStgVec.size(),
+                stagedOut,
+                err,
+                [&](const fs::path& sp) -> std::string {
+                    createdPath = sp;
+                    return "injected write error on writable dir";
+                });
+            CHECK("R4-P2a (direct writable): writeExclusiveStagingFile removes temp cleanly without ROLLBACK_INCOMPLETE",
+                  !ok &&
+                      !createdPath.empty() &&
+                      stagedOut.empty() &&
+                      !fs::exists(createdPath) &&
+                      countDirEntries(dirClean) == 0 &&
+                      err.find("ROLLBACK_INCOMPLETE") == std::string::npos);
+        }
+
+        // Case D (Round-4 P2): Direct writeExclusiveStagingFile failure after dir becomes read-only retains outStagePath + ROLLBACK_INCOMPLETE
+        {
+            const fs::path dirRo = work / "r4_direct_write_fail_ro";
+            fs::create_directories(dirRo);
+            PermRestoreGuard guardRo{dirRo};
+            const fs::path dest = dirRo / "DirectRo.stg";
+            fs::path stagedOut;
+            std::string err;
+            fs::path createdPath;
+            const bool ok = conv_detail::writeExclusiveStagingFile(
+                dest,
+                validStgVec.data(),
+                validStgVec.size(),
+                stagedOut,
+                err,
+                [&](const fs::path& sp) -> std::string {
+                    createdPath = sp;
+                    std::error_code pec;
+                    fs::permissions(dirRo, fs::perms::owner_read | fs::perms::owner_exec,
+                                    fs::perm_options::replace, pec);
+                    return "injected write error during writeExclusiveStagingFile";
+                });
+            CHECK("R4-P2b (direct read-only): writeExclusiveStagingFile retains outStagePath and reports ROLLBACK_INCOMPLETE + exact temp path",
+                  !ok &&
+                      !createdPath.empty() &&
+                      stagedOut == createdPath &&
+                      fs::is_regular_file(stagedOut) &&
+                      err.find("ROLLBACK_INCOMPLETE") != std::string::npos &&
+                      err.find("retained temp(s):") != std::string::npos &&
+                      err.find(stagedOut.string()) != std::string::npos);
+        }
+
+        // Case E (Round-4 P2): publishFilesTransactional Phase-1 write failure on current file in read-only dir cleans earlier temp AND surfaces ROLLBACK_INCOMPLETE + exact surviving temp
+        {
+            const fs::path dirA = work / "r4_tx_write_fail_a";
+            const fs::path dirB = work / "r4_tx_write_fail_b";
+            fs::create_directories(dirA);
+            fs::create_directories(dirB);
+            PermRestoreGuard guardB{dirB};
+
+            const fs::path stgDest = dirA / "CurWriteFail.stg";
+            const fs::path midDest = dirB / "CurWriteFail.diagnostic.mid";
+            std::vector<conv_detail::PublishFileSpec> specs = {
+                {stgDest, validStgVec, conv_detail::PublishFileKind::NativeStg},
+                {midDest, {'M', 'T', 'h', 'd', 0, 0, 0, 6}, conv_detail::PublishFileKind::SmfMidi}
+            };
+
+            fs::path capturedStagedPath;
+            conv_detail::TransactionalPublishHooks hooks;
+            hooks.injectStageWriteError = [&](size_t idx, const fs::path&, const fs::path& sp) -> std::string {
+                if (idx == 1u) {
+                    capturedStagedPath = sp;
+                    std::error_code pec;
+                    fs::permissions(dirB, fs::perms::owner_read | fs::perms::owner_exec,
+                                    fs::perm_options::replace, pec);
+                    return "injected write error on second staged file";
+                }
+                return {};
+            };
+
+            std::string err;
+            const bool ok = conv_detail::publishFilesTransactional(specs, false, err, {}, hooks);
+
+            CHECK("R4-P2c (Phase-1 current-file write fail in read-only dir): cleans earlier temp AND reports ROLLBACK_INCOMPLETE + exact surviving temp path",
+                  !ok &&
+                      !fs::exists(stgDest) &&
+                      !fs::exists(midDest) &&
+                      countDirEntries(dirA) == 0 &&
+                      !capturedStagedPath.empty() &&
+                      fs::is_regular_file(capturedStagedPath) &&
+                      err.find("ROLLBACK_INCOMPLETE") != std::string::npos &&
+                      err.find("retained temp(s):") != std::string::npos &&
+                      err.find(capturedStagedPath.string()) != std::string::npos);
+        }
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
+} // namespace
+
+int main() {
+    testNf09UnifiedResolverAndBridge();
+    testNf10CliNativeStgExport();
+    testNf10GuiControllerNativeStgExport();
+    testAuditP2ExclusiveStagingAndSymlinkSafety();
+    testRound2AuditRegressions();
+
+    std::printf("\n=== NF-09 / NF-10 Native Export Integration Test Summary ===\n");
+    std::printf("Passed: %d, Failed: %d\n", g_passes, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

@@ -33,6 +33,7 @@
 #include "importers/sff1/sff1_mapper.h"
 #include "importers/sff1/sff1_reader.h"
 #include "intelligence/quality_intelligence.h"
+#include "media/panative/ccr_canonical_stg_bridge.h"
 #include "ui/studio/style_converter_controller.h"
 
 #include <algorithm>
@@ -57,6 +58,10 @@ namespace {
 int usage() {
     std::cerr << "usage: aiarranger-convert <style.sty> --dest <folder> [--mode <faithful|reference|adapt|enhance>] [--overwrite|-f]\n"
                  "                          [--diagnostic-export --diagnostic-dir <folder>]   (Standard Export: writes ONLY <style stem>.mid)\n"
+                 "       aiarranger-convert <style.sty> --format stg [--dest <folder> | -o <out.stg>] [--stg-template <tpl.stg>]\n"
+                 "                          [--diagnostic-midi] [--emit-resource-manifest] [--overwrite|-f]\n"
+                 "                          (Native Pa5X .stg Export — --native-stg is an alias for --format stg;\n"
+                 "                           STRUCTURALLY VALID - NOT VERIFIED ON A PA5X, NATIVE_SOUND_WRITE_HOLD=ACTIVE)\n"
                  "       aiarranger-convert --batch-dir <in_dir> --dest <folder> [--flat] [--overwrite] [--diagnostic-export --diagnostic-dir <folder>]\n"
                  "engineering bundles: aiarranger-convert --input <file.sty> ... (legacy flags below; --batch-dir + --out-dir + --diagnostic-export keeps the bundle layout)\n"
                  "usage: aiarranger-convert --input <file.sty> --target pa5x --output <file.mid>\n"
@@ -488,7 +493,10 @@ SingleConvertOutcome convertOneStyle(
     if (directOutputMid.has_value()) {
         std::error_code oec;
         std::string why;
-        if (ui::studio::conv_detail::samePath(inputPath, *directOutputMid))
+        if (ui::studio::conv_detail::hasStgExtension(*directOutputMid))
+            why = "anti-disguise guard forbids writing raw SMF/MIDI bytes to a .stg path (" + directOutputMid->string() +
+                  "); use --format stg / --native-stg";
+        else if (ui::studio::conv_detail::samePath(inputPath, *directOutputMid))
             why = "--output must not be the source file: " + directOutputMid->string();
         else if (!allowOverwriteOutput && fs::exists(*directOutputMid, oec))
             why = "refused to overwrite existing " + directOutputMid->string() + " (pass --overwrite to replace it)";
@@ -800,7 +808,7 @@ SingleConvertOutcome convertOneStyle(
 
     if (directOutputMid.has_value()) {
         std::string pubErr;
-        if (!ui::studio::conv_detail::publishFileAtomic(*directOutputMid, written.bytes, allowOverwriteOutput, pubErr)) {
+        if (!ui::studio::conv_detail::publishSmfFileAtomic(*directOutputMid, written.bytes, allowOverwriteOutput, pubErr)) {
             outcome.exit_code = 1;
             outcome.manifest.ok = false;
             outcome.manifest.error = "cannot write " + directOutputMid->string() + ": " + pubErr;
@@ -1158,6 +1166,260 @@ SingleConvertOutcome convertOneStyle(
 } // namespace
 
 
+// NF-10 Native Pa5X .stg Export (CLI):
+// Runs REFERENCE_TRANSLATOR_V1 -> NF-06 resource resolution -> StructuralBuilder / TemplatePatcher -> NF-07 validateStgBytes().
+// Writes atomically via same-directory staging + rename; zero partial/corrupt .stg left on failure.
+static int runNativeStgExportCli(
+    const fs::path& inputPath,
+    const std::string& outputArg,
+    const std::string& destDirArg,
+    const std::string& stgTemplatePath,
+    const std::string& soundMapPath,
+    const std::string& targetKstPath,
+    const MapOptions& baseOpt,
+    bool allowOverwrite,
+    bool emitDiagnosticMidi,
+    bool emitResourceManifest,
+    const std::string& diagnosticDirArg) {
+    namespace pan = ai_arranger::media::panative;
+    namespace cd = ui::studio::conv_detail;
+
+    std::error_code ec;
+    if (!fs::exists(inputPath, ec) || !fs::is_regular_file(inputPath, ec)) {
+        std::cerr << "cannot open input style: " << inputPath.string() << "\n";
+        return 1;
+    }
+
+    // Resolve destination .stg path preserving <OriginalStem>.stg unless an explicit .stg file path was given.
+    fs::path destStgPath;
+    if (!outputArg.empty()) {
+        const fs::path outP(outputArg);
+        const bool isExistingDir = fs::exists(outP, ec) && fs::is_directory(outP, ec);
+        const bool trailingSep = (!outputArg.empty() && (outputArg.back() == '/' || outputArg.back() == '\\'));
+        if (isExistingDir || trailingSep) {
+            destStgPath = cd::deriveOutputStgPath(inputPath, outP);
+        } else {
+            if (!cd::hasStgExtension(outP)) {
+                std::cerr << "refused: --format stg / --native-stg requires a .stg output path (got '"
+                          << outputArg << "')\n";
+                return 1;
+            }
+            destStgPath = outP;
+        }
+    } else if (!destDirArg.empty()) {
+        const fs::path destP(destDirArg);
+        if (fs::exists(destP, ec) && !fs::is_directory(destP, ec)) {
+            std::cerr << "refused: destination exists and is not a directory: " << destDirArg << "\n";
+            return 1;
+        }
+        destStgPath = cd::deriveOutputStgPath(inputPath, destP);
+    } else {
+        const fs::path parent = inputPath.parent_path();
+        destStgPath = cd::deriveOutputStgPath(inputPath, parent.empty() ? fs::path(".") : parent);
+    }
+
+    if (cd::samePath(inputPath, destStgPath)) {
+        std::cerr << "refused: output .stg path must not overwrite the source file: " << destStgPath.string() << "\n";
+        return 1;
+    }
+    if (!stgTemplatePath.empty() && cd::samePath(fs::path(stgTemplatePath), destStgPath)) {
+        std::cerr << "refused: output .stg path must not overwrite the --stg-template file: " << destStgPath.string() << "\n";
+        return 1;
+    }
+    if (!allowOverwrite && fs::exists(destStgPath, ec)) {
+        std::cerr << "refused: existing " << destStgPath.string()
+                  << " (pass --overwrite or -f to replace it)\n";
+        return 1;
+    }
+
+    // Load optional .stg template (fail closed if missing/unreadable).
+    std::string templateBytes;
+    if (!stgTemplatePath.empty()) {
+        const fs::path tplP(stgTemplatePath);
+        if (!fs::exists(tplP, ec) || !fs::is_regular_file(tplP, ec)) {
+            std::cerr << "cannot open --stg-template: " << stgTemplatePath << "\n";
+            return 1;
+        }
+        if (!cd::hasStgExtension(tplP)) {
+            std::cerr << "refused: --stg-template must be a .stg file (got '" << stgTemplatePath << "')\n";
+            return 1;
+        }
+        if (!readTextFile(tplP, templateBytes) || templateBytes.empty()) {
+            std::cerr << "cannot read non-empty --stg-template: " << stgTemplatePath << "\n";
+            return 1;
+        }
+    }
+
+    // Parse SFF1/SFF2 -> UASF -> REFERENCE_TRANSLATOR_V1 KorgStyle
+    importers::sff1::Sff1Reader reader;
+    const auto parsed = reader.parseFile(inputPath.string());
+    if (!parsed.success) {
+        std::cerr << "import failed: " << parsed.error << "\n";
+        return 1;
+    }
+    importers::sff1::Sff1ToUasfMapper toUasf;
+    const auto canon = toUasf.map(parsed);
+    if (!canon.success) {
+        std::cerr << "UASF mapping failed: " << canon.error << "\n";
+        return 1;
+    }
+
+    MapOptions opt = baseOpt;
+    opt.route = routeFromCasm(parsed);
+    if (opt.enable_bake_rubato || opt.auto_bake_intro_ending_rubato) {
+        opt.section_tempos = sectionTemposFromSff1(parsed);
+    }
+    if (!soundMapPath.empty()) {
+        std::ifstream in(soundMapPath);
+        if (!in) {
+            std::cerr << "cannot open sound map " << soundMapPath << "\n";
+            return 1;
+        }
+        auto sm = parseSoundMap(in, soundMapPath);
+        if (!sm.ok) {
+            std::cerr << sm.error << "\n";
+            return 1;
+        }
+        opt.sounds = std::move(sm.sounds);
+        opt.element_sounds = std::move(sm.element_sounds);
+    }
+    std::optional<quality::TargetKstReadOnlyBridge> targetBridge;
+    if (!targetKstPath.empty()) {
+        targetBridge = quality::inspectTargetKstReadOnly(targetKstPath);
+        if (!targetBridge->valid) {
+            std::cerr << "target KST inspection failed (read-only fail-closed): " << targetBridge->error << "\n";
+            return 1;
+        }
+        opt.target_sound_catalog = &targetBridge->catalog;
+        if (!targetBridge->drum_key_maps.empty()) {
+            opt.target_drum_key_maps = &targetBridge->drum_key_maps;
+        }
+    }
+
+    const auto mapped = mapToKorg(canon.style, opt);
+    if (!mapped.ok) {
+        std::cerr << "conversion failed: " << mapped.error << "\n";
+        return 2;
+    }
+
+    pan::NativeStgBridgeOptions bridgeOpts;
+    bridgeOpts.canonical.identity = inputPath.filename().stem().string();
+    bridgeOpts.canonical.provenance = opt.reference_mode ? "MODE_0_REFERENCE" : "REFERENCE_TRANSLATOR_V1";
+    bridgeOpts.canonical.source = pan::SourceKind::YamahaSff;
+    bridgeOpts.canonical.require384Ppqn = (opt.ppqn == 384);
+    bridgeOpts.templateBytes = std::move(templateBytes);
+    bridgeOpts.emitDiagnosticSmf = emitDiagnosticMidi;
+
+    const auto bridgeRes = pan::exportKorgStyleToNativeStg(mapped.style, mapped.report, bridgeOpts);
+    if (!bridgeRes.ok()) {
+        std::cerr << "native .stg export failed [" << pan::bridgeErrorName(bridgeRes.error) << "]: "
+                  << bridgeRes.message << "\n";
+        std::cerr << "Epistemic: " << bridgeRes.summary.epistemicLabel
+                  << " | hardwareVerified=false | l3Status=" << bridgeRes.summary.l3Status
+                  << " | NATIVE_SOUND_WRITE_HOLD=ACTIVE\n";
+        std::cerr << "Resources: activeTracks=" << bridgeRes.resourceManifest.totalActiveTracks
+                  << " factoryCatalog=" << bridgeRes.resourceManifest.factoryCatalogCount
+                  << " gm2Fallback=" << bridgeRes.resourceManifest.gm2FallbackCount
+                  << " blockedUserBank=" << bridgeRes.resourceManifest.blockedUserBankCount
+                  << " invalid=" << bridgeRes.resourceManifest.invalidCount << "\n";
+        return 2;
+    }
+
+    // P1 + P2: Strict two-phase transactional publication for primary .stg + all enabled optional sidecars.
+    // Phase 1 validates every destination and stages ALL files into exclusive symlink-safe temp files;
+    // Phase 2 backs up pre-existing targets (when allowOverwrite=true) and commits with full rollback on error.
+    const fs::path sidecarDir = !diagnosticDirArg.empty()
+                                    ? fs::path(diagnosticDirArg)
+                                    : (destStgPath.parent_path().empty() ? fs::path(".") : destStgPath.parent_path());
+    fs::path plannedDiagMid;
+    fs::path plannedResManifest;
+
+    std::vector<cd::PublishFileSpec> txFiles;
+    {
+        cd::PublishFileSpec stgSpec;
+        stgSpec.dest = destStgPath;
+        stgSpec.bytes.assign(
+            reinterpret_cast<const uint8_t*>(bridgeRes.stgBytes.data()),
+            reinterpret_cast<const uint8_t*>(bridgeRes.stgBytes.data()) + bridgeRes.stgBytes.size());
+        stgSpec.kind = cd::PublishFileKind::NativeStg;
+        txFiles.push_back(std::move(stgSpec));
+    }
+    if (emitDiagnosticMidi) {
+        if (bridgeRes.diagnosticSmfBytes.empty()) {
+            std::cerr << "cannot write diagnostic MIDI: empty SMF bytes (zero files written)\n";
+            return 1;
+        }
+        plannedDiagMid = cd::deriveOutputSidecarPath(inputPath, sidecarDir, ".diagnostic.mid");
+        cd::PublishFileSpec midSpec;
+        midSpec.dest = plannedDiagMid;
+        midSpec.bytes = bridgeRes.diagnosticSmfBytes;
+        midSpec.kind = cd::PublishFileKind::SmfMidi;
+        txFiles.push_back(std::move(midSpec));
+    }
+    if (emitResourceManifest) {
+        plannedResManifest = cd::deriveOutputSidecarPath(inputPath, sidecarDir, ".resource_manifest.json");
+        cd::PublishFileSpec manSpec;
+        manSpec.dest = plannedResManifest;
+        manSpec.bytes.assign(
+            reinterpret_cast<const uint8_t*>(bridgeRes.resourceManifestJson.data()),
+            reinterpret_cast<const uint8_t*>(bridgeRes.resourceManifestJson.data()) + bridgeRes.resourceManifestJson.size());
+        manSpec.kind = cd::PublishFileKind::Generic;
+        txFiles.push_back(std::move(manSpec));
+    }
+
+    std::vector<fs::path> protectedInputs = {inputPath};
+    if (!stgTemplatePath.empty()) {
+        protectedInputs.push_back(fs::path(stgTemplatePath));
+    }
+
+    std::string pubErr;
+    std::vector<std::string> postCommitWarnings;
+    if (!cd::publishFilesTransactional(txFiles, allowOverwrite, pubErr, protectedInputs, {}, &postCommitWarnings)) {
+        if (pubErr.find("ROLLBACK_INCOMPLETE") != std::string::npos) {
+            std::cerr << "cannot publish native .stg outputs (ROLLBACK INCOMPLETE — manual recovery required): "
+                      << pubErr << "\n";
+        } else {
+            std::cerr << "cannot publish native .stg outputs (rolled back cleanly; zero partial files committed): "
+                      << pubErr << "\n";
+        }
+        return 1;
+    }
+    for (const auto& w : postCommitWarnings) {
+        std::cerr << "warning: " << w << "\n";
+    }
+
+    const fs::path writtenDiagMid = plannedDiagMid;
+    const fs::path writtenResManifest = plannedResManifest;
+
+    std::cout << "Wrote " << destStgPath.string() << " (" << bridgeRes.stgBytes.size() << " bytes)\n";
+    std::cout << "Epistemic: " << bridgeRes.summary.epistemicLabel << "\n";
+    std::cout << "hardwareVerified=false l3Status=" << bridgeRes.summary.l3Status
+              << " NATIVE_SOUND_WRITE_HOLD=ACTIVE\n";
+    std::cout << "EmitMode: "
+              << (bridgeRes.summary.emitMode == pan::NativeStgEmitMode::TemplatePatcher
+                      ? "TemplatePatcher"
+                      : "StructuralBuilder")
+              << "\n";
+    std::cout << "Resources: activeTracks=" << bridgeRes.resourceManifest.totalActiveTracks
+              << " factoryCatalog=" << bridgeRes.resourceManifest.factoryCatalogCount
+              << " gm2Fallback=" << bridgeRes.resourceManifest.gm2FallbackCount
+              << " blockedUserBank=" << bridgeRes.resourceManifest.blockedUserBankCount
+              << " invalid=" << bridgeRes.resourceManifest.invalidCount << "\n";
+    std::cout << "UnresolvedBlockers: ";
+    for (size_t bi = 0; bi < bridgeRes.summary.unresolvedBlockers.size(); ++bi) {
+        if (bi > 0u) std::cout << ", ";
+        std::cout << bridgeRes.summary.unresolvedBlockers[bi];
+    }
+    std::cout << "\n";
+    if (!writtenDiagMid.empty()) {
+        std::cout << "DiagnosticMIDI: " << writtenDiagMid.string() << "\n";
+    }
+    if (!writtenResManifest.empty()) {
+        std::cout << "ResourceManifest: " << writtenResManifest.string() << "\n";
+    }
+    return 0;
+}
+
 // Phase 7.1 Standard Export (CLI): the shared StyleConverterController produces exactly `<OriginalStem>.mid`.
 static int runStandardExport(const std::string& input, const std::string& batchDir, const std::string& dest,
                       intelligence::ArrangementMode mode, intelligence::TargetPlatformId target,
@@ -1207,6 +1469,8 @@ int main(int argc, char** argv) {
     std::string analyzeQualityArg, listeningRecordPath, validationBundleDir;
     std::string p5ModeArg, p5TargetArg, p5ReportDirArg, p5LockTracksArg;
     std::string destArg, diagnosticDirArg;
+    std::string formatArg, stgTemplatePath;
+    bool nativeStgFlag = false, diagnosticMidiFlag = false, emitResourceManifestFlag = false;
     bool overwriteFlag = false, diagnosticExport = false, explicitBreakPolicy = false, explicitPpqn = false;
     bool hasValidationBundle = false;
     MapOptions opt = MapOptions::referenceTranslatorV1();   // CCR-02..04: unified REFERENCE_TRANSLATOR_V1 default
@@ -1274,6 +1538,18 @@ int main(int argc, char** argv) {
             diagnosticExport = true;
             continue;
         }
+        if (a == "--native-stg") {
+            nativeStgFlag = true;
+            continue;
+        }
+        if (a == "--diagnostic-midi") {
+            diagnosticMidiFlag = true;
+            continue;
+        }
+        if (a == "--emit-resource-manifest") {
+            emitResourceManifestFlag = true;
+            continue;
+        }
         if (!a.empty() && a[0] != '-' && input.empty()) {   // positional style file
             input = a;
             continue;
@@ -1310,7 +1586,15 @@ int main(int argc, char** argv) {
         if (a == "--input") input = v;
         else if (a == "--dest") destArg = v;
         else if (a == "--diagnostic-dir") diagnosticDirArg = v;
-        else if (a == "--output") output = v;
+        else if (a == "--output" || a == "-o") output = v;
+        else if (a == "--format") {
+            const std::string fv = toLowerAscii(v);
+            if (fv == "mid" || fv == "stg") formatArg = fv;
+            else {
+                std::cerr << "invalid flags: --format must be 'mid' or 'stg' (got '" << v << "')\n";
+                return 1;
+            }
+        } else if (a == "--stg-template") stgTemplatePath = v;
         else if (a == "--target") target = v;
         else if (a == "--sound-map" || a == "--soundmap") soundMap = v;
         else if (a == "--report") reportPath = v;
@@ -1468,6 +1752,65 @@ int main(int argc, char** argv) {
     }
 
     // ── Mode dispatch & fail-closed flag combination validation ──
+    if (nativeStgFlag && formatArg == "mid") {
+        std::cerr << "invalid flags: --native-stg cannot be combined with --format mid\n";
+        return 1;
+    }
+    const bool isNativeStgMode = nativeStgFlag || (formatArg == "stg");
+
+    // Hard Anti-Disguise Invariant: ANY non-stg mode attempting to write to a .stg (case-insensitive) path MUST fail closed!
+    if (!isNativeStgMode && !output.empty() && ui::studio::conv_detail::hasStgExtension(fs::path(output))) {
+        std::cerr << "refused: anti-disguise guard forbids writing raw SMF/MIDI bytes to a .stg path ('"
+                  << output << "'); use --format stg or --native-stg for validated native Pa5X .stg export\n";
+        return 1;
+    }
+    if (!isNativeStgMode && (!stgTemplatePath.empty() || diagnosticMidiFlag || emitResourceManifestFlag)) {
+        std::cerr << "invalid flags: --stg-template, --diagnostic-midi, and --emit-resource-manifest require --format stg or --native-stg\n";
+        return 1;
+    }
+
+    if (isNativeStgMode) {
+        if (!compareA.empty() || !compareB.empty() || !batchDir.empty() || !outBundleDir.empty() ||
+            hasValidationBundle || rawModeRequested || enhanceMode == "recommended") {
+            std::cerr << "invalid flags: --format stg / --native-stg cannot be combined with --compare, --batch-dir, --out-bundle, --validation-bundle, --raw, or --enhance recommended\n";
+            return 1;
+        }
+        if (input.empty()) return usage();
+        if (!target.empty() && target != "pa5x") {
+            std::cerr << "unsupported --target '" << target << "': Native Pa5X .stg export only supports pa5x\n";
+            return 1;
+        }
+        if (!output.empty() && (!destArg.empty() || !outDir.empty())) {
+            std::cerr << "invalid flags: specify either --output/-o or --dest/--out-dir (not both)\n";
+            return 1;
+        }
+        if (referenceModeRequested) {
+            MapOptions refOpt = MapOptions::reference();
+            refOpt.ppqn = opt.ppqn;
+            refOpt.break_policy = opt.break_policy;
+            opt = refOpt;
+        }
+        if (explicitAutoSoundMap) opt.enable_sound_matching = true;
+        if (explicitNoAutoSoundMap) {
+            opt.enable_sound_matching = false;
+            opt.enable_gm2_family_fallback = false;
+        }
+        opt.prefer_target_user_sounds = preferTargetUserSounds;
+        if (explicitBakeRubatoOn) {
+            opt.enable_bake_rubato = true;
+            opt.enable_groove_normalization = true;
+        }
+        const std::string effDest = !destArg.empty() ? destArg : outDir;
+        return runNativeStgExportCli(
+            fs::path(input), output, effDest, stgTemplatePath, soundMap, targetKstPath,
+            opt, overwriteFlag || allowOverwrite, diagnosticMidiFlag, emitResourceManifestFlag, diagnosticDirArg);
+    }
+
+    // Convenience: when --format mid is explicitly given with -o/--output and no --target, default target to pa5x.
+    if (formatArg == "mid" && !output.empty() && target.empty()) {
+        target = "pa5x";
+    }
+
     if (hasValidationBundle && validationBundleDir.empty()) {
         std::cerr << "invalid flags: --validation-bundle directory must be non-empty\n";
         return 1;

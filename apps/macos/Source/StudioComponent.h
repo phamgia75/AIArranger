@@ -150,7 +150,11 @@ public:
     void setConverterTarget(intelligence::TargetPlatformId target);
     void setConverterLockedTracks(const juce::String& csv);
     void setConverterAllowOverwrite(bool allow);
-    // Phase 7.1: the Standard Export writes ONE `<OriginalStem>.mid`. Diagnostics are an advanced, OFF-by-default extra
+    void setConverterOutputFormat(ui::studio::ExportOutputFormat fmt);
+    ui::studio::ExportOutputFormat converterOutputFormat() const;
+    void setConverterStgTemplate(const juce::File& stgTemplate);
+    void setConverterNativeSidecars(bool diagnosticMidi, bool resourceManifest);
+    // Phase 7.1: the Standard Export writes ONE `<OriginalStem>.mid` (or `<OriginalStem>.stg` in NativePa5xStg mode). Diagnostics are an advanced, OFF-by-default extra
     // that goes only to its own folder; a failed diagnostic write is reported, never counted as a complete bundle.
     void setConverterDiagnostic(bool on, const juce::File& dir = {});
     bool converterDiagnosticEnabled() const { return convDiagnostic_.getToggleState(); }
@@ -319,14 +323,16 @@ private:
     // Style Studio › Style Converter (Phase 6 P6-M4 async single & batch converter)
     FlowPage converterPage_;
     juce::Label convBanner_, convSourceInfo_, convOutputInfo_, convStatus_;
-    juce::ComboBox convTarget_, convMode_, convReportTab_;
+    juce::ComboBox convTarget_, convOutputFormat_, convMode_, convReportTab_;
     juce::TextEditor convLockTracks_;
-    juce::ToggleButton convAllowOverwrite_{"Replace an existing .mid without asking (default OFF — you are asked first)"};
+    juce::ToggleButton convAllowOverwrite_{"Replace an existing output file without asking (default OFF — you are asked first)"};
     juce::ToggleButton convAdvanced_{"Advanced options"};
     juce::ToggleButton convDiagnostic_{"Export diagnostic bundle (advanced)"};
-    juce::Label convResult_, convDiagInfo_;
+    juce::ToggleButton convDiagMidi_{"Emit diagnostic .mid sidecar (.stg mode, default OFF)"};
+    juce::ToggleButton convEmitResManifest_{"Emit resource manifest JSON (.stg mode, default OFF)"};
+    juce::Label convResult_, convDiagInfo_, convStgTemplateInfo_;
     std::vector<juce::Component*> convAdvancedComps_;
-    juce::File convDiagDir_;
+    juce::File convDiagDir_, convStgTemplate_;
     juce::TextButton *convSingleBtn_ = nullptr, *convBatchBtn_ = nullptr, *convCancelBtn_ = nullptr, *convOpenOutBtn_ = nullptr;
     TextView convReport_;
     juce::File convSourcePath_, convOutputDir_;

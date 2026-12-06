@@ -1036,7 +1036,8 @@ void testAll15MarkersAndAll8TrackRoles() {
             const bool isDrum = (ch0 == kDrumCh || ch0 == kPercCh);
             const uint8_t msb = isDrum ? 120u : 121u;
             const uint8_t lsb = 0u;
-            const uint8_t pc = static_cast<uint8_t>((ch0 - 8u) * 4u);
+            const uint8_t pc = isDrum ? (ch0 == kDrumCh ? 0u : 8u)
+                                      : static_cast<uint8_t>((ch0 - 8u) * 4u);
             el.events.push_back({0, static_cast<uint8_t>(0xB0u | ch0), 0, msb});
             el.events.push_back({0, static_cast<uint8_t>(0xB0u | ch0), 32, lsb});
             el.events.push_back({0, static_cast<uint8_t>(0xC0u | ch0), pc, 0});
