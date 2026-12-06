@@ -1,5 +1,6 @@
 #include "media/panative/stg_template_audit.h"
 #include "media/panative/kst_closure.h"
+#include "media/panative/stg_pipeline_internal.h"
 #include "media/panative/stg_validator.h"
 #include "media/panative/stg_xml.h"
 
@@ -36,6 +37,10 @@ std::string toLowerAscii(std::string s) {
 bool endsWithAscii(const std::string& value, const std::string& suffix) {
     return value.size() >= suffix.size() &&
            value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+bool isAsciiAlpha(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
 }
 
 bool isAsciiWordChar(char c) noexcept {
@@ -191,7 +196,16 @@ bool decodeXmlEntitiesSinglePass(const std::string& input, bool strictXml, std::
             }
         } else {
             size_t k = i + 1u;
-            while (k < n && (k - (i + 1u)) < 5u && std::isalpha(static_cast<unsigned char>(input[k])) != 0) {
+            if (!isAsciiAlpha(input[k])) {
+                if (strictXml) {
+                    return false;
+                }
+                out.push_back('&');
+                ++i;
+                continue;
+            }
+            ++k;
+            while (k < n && (k - (i + 1u)) < 5u && isAsciiAlpha(input[k])) {
                 ++k;
             }
             char decodedChar = 0;
@@ -210,13 +224,13 @@ bool decodeXmlEntitiesSinglePass(const std::string& input, bool strictXml, std::
                 }
             }
             if (decodedChar != 0) {
-                out += decodedChar;
+                out.push_back(decodedChar);
                 i = k + 1u;
             } else {
                 if (strictXml) {
                     return false;
                 }
-                const size_t step = (k > i) ? (k - i) : 1u;
+                const size_t step = k - i;
                 out.append(input, i, step);
                 i += step;
             }
@@ -3232,13 +3246,16 @@ bool findForbiddenSoundArtifactInTree(const roottree::Node& root, std::string& o
     return found;
 }
 
-StgTemplateCompatibilityReport auditStgTemplateCompatibility(
+namespace detail {
+
+ValidatedTemplateAudit validateAndAuditStgTemplate(
     const std::string& templateBytes,
     const CanonicalStyle& style,
     const StgTemplateAuditOptions& options) {
     (void)options;
 
-    StgTemplateCompatibilityReport rep;
+    ValidatedTemplateAudit out;
+    StgTemplateCompatibilityReport& rep = out.compatibility_;
     rep.audited = true;
     rep.compatible = false;
     rep.templateInspectionCompleted = false;
@@ -3263,40 +3280,27 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                     "source CanonicalStyle failed pre-inspection validation: " + canonicalErrors[i]);
         }
         rep.compatible = false;
-        return rep;
+        return out;
     }
 
-    const StgValidationResult baseVal = validateNativeStg(templateBytes, /*enforceNativeSoundWriteHold=*/true);
-    if (!baseVal.ok()) {
-        const bool isHold = (baseVal.code == StgValidationCode::UserBankRejected);
+    // Single-pass unconditional structural + NATIVE_SOUND_WRITE_HOLD + forbidden sound artifact
+    // validation; reuses the parsed RootTree on success without re-parsing or re-scanning.
+    out.baseValidation_ = detail::validateNativeStgWithTree(templateBytes, &out.parsedRoot_);
+    if (!out.baseValidation_.ok()) {
+        const bool isHold = (out.baseValidation_.code == StgValidationCode::UserBankRejected);
         rec.add("stg", "validateNativeStg_failed",
                 isHold ? StgFieldCategory::ResourceSpecific : StgFieldCategory::Unknown,
                 false,
                 StgCompatibilityVerdict::BlockedContradiction,
                 isHold ? StgAssumptionFamily::EmbeddedResourcesAndHold
                        : StgAssumptionFamily::UnknownExtensionsAndScenes,
-                "template failed structural/HOLD validation: " + baseVal.error);
+                "template failed structural/HOLD validation: " + out.baseValidation_.error);
         rep.compatible = false;
-        return rep;
+        return out;
     }
+    out.hasParsedRoot_ = true;
 
-    auto tree = roottree::parse(reinterpret_cast<const uint8_t*>(templateBytes.data()), templateBytes.size());
-    if (!tree.ok) {
-        rec.add("stg", "roottree_parse_failed", StgFieldCategory::Unknown, false,
-                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::UnknownExtensionsAndScenes,
-                "RootTree parse failed: " + tree.error);
-        rep.compatible = false;
-        return rep;
-    }
-
-    std::string offender;
-    if (findForbiddenSoundArtifactInTree(tree.root, offender)) {
-        rec.add(offender, "forbidden_sound_artifact", StgFieldCategory::ResourceSpecific, false,
-                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::EmbeddedResourcesAndHold,
-                "forbidden native sound artifact under NATIVE_SOUND_WRITE_HOLD: " + offender);
-    }
-
-    for (const auto& rch : tree.root.children) {
+    for (const auto& rch : out.parsedRoot_.children) {
         const std::string rPath = "stg::" + rch.name;
         if (rch.kind == Node::Leaf && rch.name == "StageDescription.xml") {
             stgxml::Element stageXml;
@@ -3697,7 +3701,17 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
 
     rep.templateInspectionCompleted = true;
     rep.compatible = (rep.blockedContradictionCount == 0u && rep.blockedUnverifiedOpaqueCount == 0u);
-    return rep;
+    return out;
+}
+
+} // namespace detail
+
+StgTemplateCompatibilityReport auditStgTemplateCompatibility(
+    const std::string& templateBytes,
+    const CanonicalStyle& style,
+    const StgTemplateAuditOptions& options) {
+    auto audited = detail::validateAndAuditStgTemplate(templateBytes, style, options);
+    return std::move(audited.compatibility_);
 }
 
 std::string formatTemplateCompatibilityJson(const StgTemplateCompatibilityReport& r) {
