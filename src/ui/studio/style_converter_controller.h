@@ -35,6 +35,16 @@
 #include <cctype>
 #include <chrono>
 #include <cerrno>
+#include <cstring>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#include <sys/stat.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #ifdef __APPLE__
 #include <stdio.h>   // renamex_np, RENAME_EXCL
 #endif
@@ -134,8 +144,220 @@ inline bool samePath(const std::filesystem::path& a, const std::filesystem::path
     return !e1 && !e2 && ca.lexically_normal() == cb.lexically_normal();
 }
 
-// Same-directory staging + atomic publication. With allow_overwrite=false the final step is a no-clobber
-// hard link, so a file created by someone else after our pre-check is never replaced.
+// P2: Exclusive, symlink-safe same-directory temp-file staging writer.
+// Uses O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW (0600) with PID + atomic sequence + timestamp retries on EEXIST/ELOOP,
+// full EINTR-safe short-write loop, checked close(), and automatic unlink on any error.
+inline std::atomic<uint64_t>& stagingSequenceCounter() noexcept {
+    static std::atomic<uint64_t> counter{0};
+    return counter;
+}
+
+inline long currentProcessIdForStaging() noexcept {
+#ifdef _WIN32
+    return static_cast<long>(::_getpid());
+#else
+    return static_cast<long>(::getpid());
+#endif
+}
+
+inline std::filesystem::path makeUniqueSiblingPath(const std::filesystem::path& dest,
+                                                   std::string_view tag) {
+    const uint64_t seq = stagingSequenceCounter().fetch_add(1u, std::memory_order_relaxed);
+    const auto ts = std::chrono::steady_clock::now().time_since_epoch().count();
+    const long pid = currentProcessIdForStaging();
+    const std::string name = "." + dest.filename().string() + "." + std::string(tag) + "." +
+                             std::to_string(pid) + "." + std::to_string(seq) + "." + std::to_string(ts);
+    const auto parent = dest.parent_path();
+    return parent.empty() ? std::filesystem::path(name) : (parent / name);
+}
+
+inline bool writeExclusiveStagingFile(const std::filesystem::path& dest,
+                                      const uint8_t* data,
+                                      size_t size,
+                                      std::filesystem::path& outStagePath,
+                                      std::string& err) {
+    namespace fs = std::filesystem;
+    outStagePath.clear();
+    if (dest.filename().empty()) {
+        err = "Invalid empty destination filename";
+        return false;
+    }
+
+    constexpr int kMaxAttempts = 64;
+    int fd = -1;
+    fs::path candidate;
+    int lastErrno = 0;
+
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        candidate = makeUniqueSiblingPath(dest, "tmp");
+#ifdef _WIN32
+        fd = ::_open(candidate.string().c_str(),
+                     _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
+                     _S_IREAD | _S_IWRITE);
+#else
+        fd = ::open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, static_cast<mode_t>(0600));
+#endif
+        if (fd >= 0) break;
+        lastErrno = errno;
+        if (lastErrno == EEXIST
+#ifndef _WIN32
+            || lastErrno == ELOOP
+#endif
+        ) {
+            continue;
+        }
+        err = "Cannot create exclusive staging file next to the destination: " + std::string(std::strerror(lastErrno));
+        return false;
+    }
+    if (fd < 0) {
+        err = "Exhausted unique staging file attempts next to the destination: " + std::string(std::strerror(lastErrno));
+        return false;
+    }
+
+    size_t written = 0;
+    while (written < size) {
+#ifdef _WIN32
+        const unsigned int chunk = static_cast<unsigned int>(std::min<size_t>(size - written, 0x40000000u));
+        const int n = ::_write(fd, data + written, chunk);
+#else
+        const ssize_t n = ::write(fd, data + written, size - written);
+#endif
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            const int werr = errno;
+#ifdef _WIN32
+            (void)::_close(fd);
+#else
+            (void)::close(fd);
+#endif
+            std::error_code rc;
+            fs::remove(candidate, rc);
+            err = "Failed while writing staging file: " + std::string(std::strerror(werr));
+            return false;
+        }
+        if (n == 0) {
+#ifdef _WIN32
+            (void)::_close(fd);
+#else
+            (void)::close(fd);
+#endif
+            std::error_code rc;
+            fs::remove(candidate, rc);
+            err = "Unexpected zero-byte write while writing staging file";
+            return false;
+        }
+        written += static_cast<size_t>(n);
+    }
+
+#ifdef _WIN32
+    const int closeRc = ::_close(fd);
+#else
+    const int closeRc = ::close(fd);
+#endif
+    if (closeRc != 0) {
+        const int cerr = errno;
+        std::error_code rc;
+        fs::remove(candidate, rc);
+        err = "Failed while closing staging file: " + std::string(std::strerror(cerr));
+        return false;
+    }
+
+    outStagePath = std::move(candidate);
+    return true;
+}
+
+// Atomically moves an existing regular file/symlink to a unique, non-clobbering same-directory backup path.
+inline bool moveExistingToExclusiveBackup(const std::filesystem::path& dest,
+                                          std::filesystem::path& outBackupPath,
+                                          std::string& err) {
+    namespace fs = std::filesystem;
+    outBackupPath.clear();
+    constexpr int kMaxAttempts = 64;
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        const fs::path bak = makeUniqueSiblingPath(dest, "bak");
+#ifdef __APPLE__
+        if (::renamex_np(dest.c_str(), bak.c_str(), RENAME_EXCL) == 0) {
+            outBackupPath = bak;
+            return true;
+        }
+        if (errno == EEXIST) continue;
+        err = "Cannot create rollback backup for " + dest.filename().string() + ": " + std::string(std::strerror(errno));
+        return false;
+#else
+        std::error_code ec;
+        fs::create_hard_link(dest, bak, ec);
+        if (!ec) {
+            std::error_code rmEc;
+            fs::remove(dest, rmEc);
+            if (rmEc) {
+                std::error_code clEc;
+                fs::remove(bak, clEc);
+                err = "Cannot detach original file for rollback backup: " + rmEc.message();
+                return false;
+            }
+            outBackupPath = bak;
+            return true;
+        }
+        if (ec == std::errc::file_exists) continue;
+        // Fallback for filesystems without hard-link support (e.g. FAT/exFAT on non-Apple hosts).
+        std::error_code stEc;
+        const auto st = fs::symlink_status(bak, stEc);
+        if (!stEc && fs::exists(st)) continue;
+        fs::rename(dest, bak, ec);
+        if (!ec) {
+            outBackupPath = bak;
+            return true;
+        }
+        err = "Cannot move existing " + dest.filename().string() + " to backup: " + ec.message();
+        return false;
+#endif
+    }
+    err = "Exhausted unique backup attempts for " + dest.filename().string();
+    return false;
+}
+
+// Publishes a pre-staged file to dest with atomic no-clobber (when !allowOverwrite) or atomic replace.
+// Consumes stagePath on success (caller must remove stagePath only if this returns false and stagePath still exists).
+inline bool publishStagedFile(const std::filesystem::path& stagePath,
+                              const std::filesystem::path& dest,
+                              bool allowOverwrite,
+                              std::string& err) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (allowOverwrite) {
+        fs::rename(stagePath, dest, ec);   // atomic replace on POSIX
+        if (ec) {
+            err = "Cannot publish output file " + dest.filename().string() + ": " + ec.message();
+            return false;
+        }
+        return true;
+    }
+    std::error_code rc;
+#ifdef __APPLE__
+    // Atomic no-replace rename (also on FAT/exFAT sticks that lack hard links). EEXIST: someone created dest first.
+    if (::renamex_np(stagePath.c_str(), dest.c_str(), RENAME_EXCL) == 0) return true;
+    if (errno == EEXIST) {
+        err = "Refused to overwrite existing " + dest.filename().string();
+        return false;
+    }
+#endif
+    fs::create_hard_link(stagePath, dest, ec);   // fails with EEXIST if dest exists: never clobbers
+    if (ec && ec != std::errc::file_exists) {
+        // No atomic no-replace primitive on this volume (e.g. FAT/exFAT): fail closed, never fall back to rename().
+        err = "Cannot publish without overwriting: atomic no-replace is unavailable on this volume (" + ec.message() +
+              "); choose another folder or confirm overwrite";
+        return false;
+    }
+    if (ec) {
+        err = "Refused to overwrite existing " + dest.filename().string() + " (" + ec.message() + ")";
+        return false;
+    }
+    fs::remove(stagePath, rc);
+    return true;
+}
+
+// Same-directory exclusive staging + atomic publication. With allow_overwrite=false the final step is a no-clobber
+// rename/hard-link, so a file created by someone else after our pre-check is never replaced.
 inline bool publishFileAtomic(const std::filesystem::path& dest, const std::vector<uint8_t>& bytes,
                               bool allowOverwrite, std::string& err) {
     namespace fs = std::filesystem;
@@ -145,37 +367,27 @@ inline bool publishFileAtomic(const std::filesystem::path& dest, const std::vect
         err = "Refused: anti-disguise guard forbids writing raw SMF/MIDI bytes to a .stg path";
         return false;
     }
-    std::error_code ec;
-    fs::path tmp = dest.parent_path() / ("." + dest.filename().string() + ".tmp" +
-                                         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) { err = "Cannot create staging file next to the destination"; return false; }
-        if (!bytes.empty()) f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-        f.flush();
-        if (!f) { fs::remove(tmp, ec); err = "Failed while writing the output file"; return false; }
-    }
-    if (allowOverwrite) {
-        fs::rename(tmp, dest, ec);   // atomic replace on POSIX
-        if (ec) { std::error_code rc; fs::remove(tmp, rc); err = "Cannot publish output file: " + ec.message(); return false; }
-        return true;
-    }
-    std::error_code rc;
-#ifdef __APPLE__
-    // Atomic no-replace rename (also on FAT/exFAT sticks that lack hard links). EEXIST: someone created dest first.
-    if (::renamex_np(tmp.c_str(), dest.c_str(), RENAME_EXCL) == 0) return true;
-    if (errno == EEXIST) { fs::remove(tmp, rc); err = "Refused to overwrite existing " + dest.filename().string(); return false; }
-#endif
-    fs::create_hard_link(tmp, dest, ec);   // fails with EEXIST if dest exists: never clobbers
-    if (ec && ec != std::errc::file_exists) {
-        // No atomic no-replace primitive on this volume (e.g. FAT/exFAT): fail closed, never fall back to rename().
-        fs::remove(tmp, rc);
-        err = "Cannot publish without overwriting: atomic no-replace is unavailable on this volume (" + ec.message() +
-              "); choose another folder or confirm overwrite";
+    std::error_code stEc;
+    const auto st = fs::symlink_status(dest, stEc);
+    if (!stEc && fs::is_directory(st)) {
+        err = "Refused: destination path is a directory: " + dest.string();
         return false;
     }
-    fs::remove(tmp, rc);
-    if (ec) { err = "Refused to overwrite existing " + dest.filename().string() + " (" + ec.message() + ")"; return false; }
+    std::error_code tgtEc;
+    const auto tgtSt = fs::status(dest, tgtEc);
+    if (!tgtEc && fs::is_directory(tgtSt)) {
+        err = "Refused: destination path points to a directory: " + dest.string();
+        return false;
+    }
+    fs::path tmp;
+    if (!writeExclusiveStagingFile(dest, bytes.data(), bytes.size(), tmp, err)) {
+        return false;
+    }
+    if (!publishStagedFile(tmp, dest, allowOverwrite, err)) {
+        std::error_code rc;
+        fs::remove(tmp, rc);
+        return false;
+    }
     return true;
 }
 
@@ -209,6 +421,223 @@ inline bool publishNativeStgFileAtomic(const std::filesystem::path& dest, const 
         reinterpret_cast<const uint8_t*>(stgBytes.data()),
         reinterpret_cast<const uint8_t*>(stgBytes.data()) + stgBytes.size());
     return publishFileAtomic(dest, raw, allowOverwrite, err);
+}
+
+// P1: Strict two-phase transactional all-or-nothing multi-file publisher.
+//   Phase 1: Validate every destination (anti-disguise, format, forbidden overwrite, directory collision,
+//            duplicate destination, non-overwrite existence) and stage ALL files into exclusive same-directory
+//            temp files BEFORE modifying any destination file. Any failure unlinks all staged files and leaves
+//            every destination 100% untouched.
+//   Phase 2: Back up any pre-existing target file (when allowOverwrite=true) to an exclusive same-directory
+//            backup path, then publish each staged file atomically. If ANY step fails, immediately restore all
+//            backed-up targets, delete any newly published targets, and unlink all remaining temp files.
+//            Backups are removed ONLY after ALL requested outputs succeed.
+enum class PublishFileKind : uint8_t {
+    NativeStg = 0,
+    SmfMidi = 1,
+    Generic = 2
+};
+
+struct PublishFileSpec {
+    std::filesystem::path dest;
+    std::vector<uint8_t>  bytes;
+    PublishFileKind       kind = PublishFileKind::Generic;
+};
+
+inline bool publishFilesTransactional(
+    const std::vector<PublishFileSpec>& specs,
+    bool allowOverwrite,
+    std::string& err,
+    const std::vector<std::filesystem::path>& forbiddenOverwritePaths = {}) {
+    namespace fs = std::filesystem;
+    if (specs.empty()) {
+        err = "Refused: empty transactional publish list";
+        return false;
+    }
+
+    // ── Phase 1a: Validate ALL destinations and payloads before touching the filesystem ──
+    for (size_t i = 0; i < specs.size(); ++i) {
+        const auto& sp = specs[i];
+        if (sp.dest.empty() || sp.dest.filename().empty()) {
+            err = "Refused: empty destination path in transactional publish";
+            return false;
+        }
+        // Check duplicate destination paths within this transaction.
+        for (size_t j = 0; j < i; ++j) {
+            if (samePath(sp.dest, specs[j].dest)) {
+                err = "Refused: duplicate destination path in transactional publish: " + sp.dest.filename().string();
+                return false;
+            }
+        }
+        // Protect source / template files from ever being overwritten.
+        for (const auto& forbidden : forbiddenOverwritePaths) {
+            if (!forbidden.empty() && samePath(sp.dest, forbidden)) {
+                err = "Refused: output path would overwrite protected input file: " + sp.dest.filename().string();
+                return false;
+            }
+        }
+        // Enforce format & anti-disguise invariants on every file.
+        if (sp.kind == PublishFileKind::NativeStg) {
+            if (!hasStgExtension(sp.dest)) {
+                err = "Refused: Native Pa5X .stg output path must end with .stg";
+                return false;
+            }
+            if (sp.bytes.empty()) {
+                err = "Refused: empty native .stg payload";
+                return false;
+            }
+            const std::string stgStr(reinterpret_cast<const char*>(sp.bytes.data()), sp.bytes.size());
+            const auto val = media::panative::validateStgBytes(stgStr);
+            if (!val.ok()) {
+                err = "Refused: native .stg validation failed (" + val.error + ")";
+                return false;
+            }
+        } else if (sp.kind == PublishFileKind::SmfMidi) {
+            if (hasStgExtension(sp.dest)) {
+                err = "Refused: anti-disguise guard forbids writing raw SMF/MIDI bytes to a .stg path; use Native Pa5X .stg export";
+                return false;
+            }
+            if (sp.bytes.empty()) {
+                err = "Refused: empty diagnostic SMF/MIDI payload";
+                return false;
+            }
+        } else {
+            if (hasStgExtension(sp.dest) && sp.bytes.size() >= 4u &&
+                sp.bytes[0] == 'M' && sp.bytes[1] == 'T' && sp.bytes[2] == 'h' && sp.bytes[3] == 'd') {
+                err = "Refused: anti-disguise guard forbids writing raw SMF/MIDI bytes to a .stg path";
+                return false;
+            }
+        }
+
+        // Check destination filesystem state (directories, symlinks to directories, non-overwrite conflicts).
+        std::error_code lstatEc;
+        const auto lstat = fs::symlink_status(sp.dest, lstatEc);
+        const bool entryExists = (!lstatEc && lstat.type() != fs::file_type::not_found);
+        if (entryExists) {
+            if (fs::is_directory(lstat)) {
+                err = "Refused: destination path is an existing directory: " + sp.dest.string();
+                return false;
+            }
+            std::error_code statEc;
+            const auto targetStat = fs::status(sp.dest, statEc);
+            if (!statEc && fs::is_directory(targetStat)) {
+                err = "Refused: destination path points to a directory: " + sp.dest.string();
+                return false;
+            }
+            if (!allowOverwrite) {
+                err = "Refused to overwrite existing " + sp.dest.filename().string();
+                return false;
+            }
+        }
+
+        const auto parent = sp.dest.parent_path();
+        if (!parent.empty()) {
+            std::error_code pec;
+            const auto pst = fs::status(parent, pec);
+            if (!pec && pst.type() != fs::file_type::not_found && !fs::is_directory(pst)) {
+                err = "Refused: parent path exists and is not a directory: " + parent.string();
+                return false;
+            }
+        }
+    }
+
+    // ── Phase 1b: Create parent directories and stage ALL files into exclusive temp files ──
+    std::vector<fs::path> stagePaths(specs.size());
+    auto cleanupStaged = [&]() {
+        for (auto& sp : stagePaths) {
+            if (!sp.empty()) {
+                std::error_code rc;
+                fs::remove(sp, rc);
+                sp.clear();
+            }
+        }
+    };
+
+    for (size_t i = 0; i < specs.size(); ++i) {
+        const auto parent = specs[i].dest.parent_path();
+        if (!parent.empty()) {
+            std::error_code pec;
+            fs::create_directories(parent, pec);
+            if (pec) {
+                cleanupStaged();
+                err = "Cannot create output directory " + parent.string() + ": " + pec.message();
+                return false;
+            }
+        }
+        if (!writeExclusiveStagingFile(specs[i].dest, specs[i].bytes.data(), specs[i].bytes.size(), stagePaths[i], err)) {
+            cleanupStaged();
+            return false;
+        }
+    }
+
+    // ── Phase 2: Atomic publish with full backup & rollback on ANY failure ──
+    struct CommitRecord {
+        fs::path dest;
+        fs::path backup;
+        bool hadPreExisting = false;
+        bool published = false;
+    };
+    std::vector<CommitRecord> records(specs.size());
+    for (size_t i = 0; i < specs.size(); ++i) {
+        records[i].dest = specs[i].dest;
+    }
+
+    auto rollbackAll = [&]() {
+        for (size_t idx = records.size(); idx > 0u; --idx) {
+            auto& rec = records[idx - 1u];
+            std::error_code rc;
+            if (rec.published) {
+                if (rec.hadPreExisting && !rec.backup.empty()) {
+                    fs::rename(rec.backup, rec.dest, rc);
+                    rec.backup.clear();
+                } else {
+                    fs::remove(rec.dest, rc);
+                }
+                rec.published = false;
+            } else if (rec.hadPreExisting && !rec.backup.empty()) {
+                fs::rename(rec.backup, rec.dest, rc);
+                rec.backup.clear();
+            }
+        }
+        cleanupStaged();
+    };
+
+    for (size_t i = 0; i < specs.size(); ++i) {
+        if (allowOverwrite) {
+            std::error_code lstatEc;
+            const auto lstat = fs::symlink_status(specs[i].dest, lstatEc);
+            const bool existsNow = (!lstatEc && lstat.type() != fs::file_type::not_found);
+            if (existsNow) {
+                if (fs::is_directory(lstat)) {
+                    err = "Refused: destination path is a directory: " + specs[i].dest.string();
+                    rollbackAll();
+                    return false;
+                }
+                if (!moveExistingToExclusiveBackup(specs[i].dest, records[i].backup, err)) {
+                    rollbackAll();
+                    return false;
+                }
+                records[i].hadPreExisting = true;
+            }
+        }
+
+        if (!publishStagedFile(stagePaths[i], specs[i].dest, allowOverwrite, err)) {
+            rollbackAll();
+            return false;
+        }
+        stagePaths[i].clear();
+        records[i].published = true;
+    }
+
+    // All files committed cleanly: now remove backups.
+    for (auto& rec : records) {
+        if (!rec.backup.empty()) {
+            std::error_code rc;
+            fs::remove(rec.backup, rc);
+            rec.backup.clear();
+        }
+    }
+    return true;
 }
 
 inline std::string fmtSigned2(double v) {
@@ -977,90 +1406,117 @@ private:
             const auto stgTarget = !req.explicit_output_path.empty()
                                        ? req.explicit_output_path
                                        : conv_detail::deriveOutputStgPath(inputPath, destDir);
-            std::error_code sec;
             const auto stgParent = stgTarget.parent_path();
-            if (!stgParent.empty()) {
-                std::filesystem::create_directories(stgParent, sec);
+            const bool useDiagDir = req.diagnostic_export && !diagDir.empty();
+            const auto sidecarBaseDir = useDiagDir ? diagDir : (stgParent.empty() ? destDir : stgParent);
+
+            std::filesystem::path plannedDiagMidPath;
+            std::filesystem::path plannedResManPath;
+
+            // Prepare complete summary text before transactional publish so any diagnostic summary matches exact outputs.
+            std::ostringstream nsumFinal;
+            nsumFinal << nsum.str();
+            nsumFinal << "- **Output File:** `" << stgTarget.filename().string() << "` (" << bridgeRes.stgBytes.size() << " bytes)\n";
+            if (req.emit_diagnostic_midi) {
+                plannedDiagMidPath = conv_detail::deriveOutputSidecarPath(inputPath, sidecarBaseDir, ".diagnostic.mid");
+                nsumFinal << "- **Diagnostic MIDI Sidecar:** `" << plannedDiagMidPath.filename().string() << "`\n";
             }
+            if (req.emit_resource_manifest) {
+                plannedResManPath = conv_detail::deriveOutputSidecarPath(inputPath, sidecarBaseDir, ".resource_manifest.json");
+                nsumFinal << "- **Resource Manifest Sidecar:** `" << plannedResManPath.filename().string() << "`\n";
+            }
+            nsumFinal << "\n" << formatReport(mapped.report, *styleToWrite);
+            const std::string finalSummaryText = nsumFinal.str();
+
+            // P1: Build the complete all-or-nothing transactional publish list (primary .stg + all enabled sidecars).
+            std::vector<conv_detail::PublishFileSpec> txFiles;
+            {
+                conv_detail::PublishFileSpec stgSpec;
+                stgSpec.dest = stgTarget;
+                stgSpec.bytes.assign(
+                    reinterpret_cast<const uint8_t*>(bridgeRes.stgBytes.data()),
+                    reinterpret_cast<const uint8_t*>(bridgeRes.stgBytes.data()) + bridgeRes.stgBytes.size());
+                stgSpec.kind = conv_detail::PublishFileKind::NativeStg;
+                txFiles.push_back(std::move(stgSpec));
+            }
+            if (req.emit_diagnostic_midi) {
+                if (bridgeRes.diagnosticSmfBytes.empty()) {
+                    out.ok = false;
+                    out.status = ExportStatus::Rejected;
+                    out.error = "Diagnostic MIDI serialization produced empty bytes (zero files written)";
+                    out.stg_path.clear();
+                    out.summary_text = nsum.str() + "\n**Status:** REJECTED — " + out.error + "\n";
+                    out.manifest.ok = false;
+                    out.manifest.error = out.error;
+                    return out;
+                }
+                conv_detail::PublishFileSpec midSpec;
+                midSpec.dest = plannedDiagMidPath;
+                midSpec.bytes = bridgeRes.diagnosticSmfBytes;
+                midSpec.kind = conv_detail::PublishFileKind::SmfMidi;
+                txFiles.push_back(std::move(midSpec));
+            }
+            if (req.emit_resource_manifest) {
+                conv_detail::PublishFileSpec manSpec;
+                manSpec.dest = plannedResManPath;
+                manSpec.bytes.assign(
+                    reinterpret_cast<const uint8_t*>(out.resource_manifest_json.data()),
+                    reinterpret_cast<const uint8_t*>(out.resource_manifest_json.data()) + out.resource_manifest_json.size());
+                manSpec.kind = conv_detail::PublishFileKind::Generic;
+                txFiles.push_back(std::move(manSpec));
+            }
+            if (useDiagDir) {
+                conv_detail::PublishFileSpec dManSpec;
+                dManSpec.dest = diagDir / "resource_manifest.json";
+                dManSpec.bytes.assign(
+                    reinterpret_cast<const uint8_t*>(out.resource_manifest_json.data()),
+                    reinterpret_cast<const uint8_t*>(out.resource_manifest_json.data()) + out.resource_manifest_json.size());
+                dManSpec.kind = conv_detail::PublishFileKind::Generic;
+                txFiles.push_back(std::move(dManSpec));
+
+                conv_detail::PublishFileSpec dSumSpec;
+                dSumSpec.dest = diagDir / "native_stg_summary.md";
+                dSumSpec.bytes.assign(
+                    reinterpret_cast<const uint8_t*>(finalSummaryText.data()),
+                    reinterpret_cast<const uint8_t*>(finalSummaryText.data()) + finalSummaryText.size());
+                dSumSpec.kind = conv_detail::PublishFileKind::Generic;
+                txFiles.push_back(std::move(dSumSpec));
+            }
+
+            std::vector<std::filesystem::path> protectedInputs = {inputPath};
+            if (!req.stg_template_path.empty()) {
+                protectedInputs.push_back(req.stg_template_path);
+            }
+
             std::string pubErr;
-            if (sec || conv_detail::samePath(stgTarget, inputPath) ||
-                (!req.stg_template_path.empty() && conv_detail::samePath(stgTarget, req.stg_template_path)) ||
-                !conv_detail::publishNativeStgFileAtomic(stgTarget, bridgeRes.stgBytes, req.allow_overwrite, pubErr)) {
+            if (!conv_detail::publishFilesTransactional(txFiles, req.allow_overwrite, pubErr, protectedInputs)) {
                 out.ok = false;
                 out.status = ExportStatus::Rejected;
-                out.error = sec ? ("Cannot create output directory: " + sec.message())
-                                : (pubErr.empty() ? "Refused: output .stg path conflicts with source or template." : pubErr);
+                out.error = pubErr.empty() ? "Transactional native .stg publish failed" : pubErr;
                 out.stg_path.clear();
+                out.diagnostic_midi_path.clear();
+                out.resource_manifest_path.clear();
+                out.diagnostic_ok = false;
+                out.diagnostic_error = out.error;
                 out.summary_text = nsum.str() + "\n**Status:** REJECTED — " + out.error + "\n";
                 out.manifest.ok = false;
                 out.manifest.error = out.error;
                 return out;
             }
+
             out.stg_path = stgTarget;
-
-            const bool useDiagDir = req.diagnostic_export && !diagDir.empty();
-            std::string sidecarErr;
-            if (useDiagDir) {
-                std::error_code dec;
-                std::filesystem::create_directories(diagDir, dec);
-                if (dec) sidecarErr = "Cannot create diagnostic folder: " + dec.message();
-            }
-
-            if (req.emit_diagnostic_midi) {
-                const auto midBaseDir = useDiagDir ? diagDir : (stgParent.empty() ? destDir : stgParent);
-                const auto diagMidPath = conv_detail::deriveOutputSidecarPath(inputPath, midBaseDir, ".diagnostic.mid");
-                std::string midErr;
-                if (bridgeRes.diagnosticSmfBytes.empty() ||
-                    !conv_detail::publishSmfFileAtomic(diagMidPath, bridgeRes.diagnosticSmfBytes, req.allow_overwrite, midErr)) {
-                    sidecarErr = midErr.empty() ? "Diagnostic MIDI serialization produced empty bytes" : midErr;
-                } else {
-                    out.diagnostic_midi_path = diagMidPath;
-                }
-            }
-
-            if (req.emit_resource_manifest) {
-                const auto manBaseDir = useDiagDir ? diagDir : (stgParent.empty() ? destDir : stgParent);
-                const auto resManPath = conv_detail::deriveOutputSidecarPath(inputPath, manBaseDir, ".resource_manifest.json");
-                const std::vector<uint8_t> manBytes(
-                    reinterpret_cast<const uint8_t*>(out.resource_manifest_json.data()),
-                    reinterpret_cast<const uint8_t*>(out.resource_manifest_json.data()) + out.resource_manifest_json.size());
-                std::string manErr;
-                if (!conv_detail::publishFileAtomic(resManPath, manBytes, req.allow_overwrite, manErr)) {
-                    if (sidecarErr.empty()) sidecarErr = manErr;
-                } else {
-                    out.resource_manifest_path = resManPath;
-                }
-            }
-
-            if (useDiagDir && sidecarErr.empty()) {
-                if (!conv_detail::writeTextFile(diagDir / "resource_manifest.json", out.resource_manifest_json) ||
-                    !conv_detail::writeTextFile(diagDir / "native_stg_summary.md", nsum.str())) {
-                    sidecarErr = "Failed to write native .stg diagnostic files";
-                }
-            }
-
-            out.diagnostic_ok = sidecarErr.empty();
-            out.diagnostic_error = sidecarErr;
-            nsum << "- **Output File:** `" << stgTarget.filename().string() << "` (" << bridgeRes.stgBytes.size() << " bytes)\n";
-            if (!out.diagnostic_midi_path.empty()) {
-                nsum << "- **Diagnostic MIDI Sidecar:** `" << out.diagnostic_midi_path.filename().string() << "`\n";
-            }
-            if (!out.resource_manifest_path.empty()) {
-                nsum << "- **Resource Manifest Sidecar:** `" << out.resource_manifest_path.filename().string() << "`\n";
-            }
-            nsum << "\n" << formatReport(mapped.report, *styleToWrite);
-
+            out.diagnostic_midi_path = plannedDiagMidPath;
+            out.resource_manifest_path = plannedResManPath;
+            out.diagnostic_ok = true;
+            out.diagnostic_error.clear();
             out.status = ExportStatus::Success;
-            out.summary_text = nsum.str();
+            out.summary_text = finalSummaryText;
             out.mode_comp_text = out.summary_text;
             out.track_text = out.resource_manifest_text;
             out.edit_sheet_text = mapped.report.style_edit_sheet_md;
             out.manifest.ok = true;
             out.manifest.elements_exported = static_cast<uint32_t>(bridgeRes.summary.activeElementCount);
-            out.ok = sidecarErr.empty();
-            if (!sidecarErr.empty()) {
-                out.error = sidecarErr;
-            }
+            out.ok = true;
             return out;
         }
 

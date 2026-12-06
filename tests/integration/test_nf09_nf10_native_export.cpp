@@ -37,8 +37,10 @@
 #include <fstream>
 #include <iterator>
 #include <locale>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace ai_arranger;
@@ -88,6 +90,19 @@ size_t countDirEntries(const fs::path& dir) {
     if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return 0;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         ++count;
+    }
+    return count;
+}
+
+size_t countTempOrBackupFiles(const fs::path& dir) {
+    size_t count = 0;
+    std::error_code ec;
+    if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) return 0;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.find(".tmp.") != std::string::npos || name.find(".bak.") != std::string::npos) {
+            ++count;
+        }
     }
     return count;
 }
@@ -526,6 +541,63 @@ void testNf10CliNativeStgExport() {
                   countDirEntries(outUserdkFail) == 0);
     }
 
+    // 7. Round-1 Audit P1 Regression (CLI): Transactional all-or-nothing multi-file publication
+    {
+        // Case A: Pre-existing <stem>.diagnostic.mid (overwrite OFF) + --diagnostic-midi
+        // -> export MUST fail AND leave ZERO <stem>.stg or temp files on disk!
+        const fs::path outTxA = work / "out_tx_existing_diag_mid";
+        fs::create_directories(outTxA);
+        const fs::path preDiagMid = outTxA / "OrchRockBallad.S547.diagnostic.mid";
+        const std::string kDiagSentinel = "EXISTING_DIAG_MID_DO_NOT_OVERWRITE";
+        CHECK("P1 CLI A: seed pre-existing diagnostic MIDI sentinel", writeStringFile(preDiagMid, kDiagSentinel));
+        const auto rTxA = runConvertCli(
+            {styNamed.string(), "--format", "stg", "--dest", outTxA.string(), "--diagnostic-midi"},
+            logDir);
+        CHECK("P1 CLI A: existing diagnostic.mid (overwrite off) fails cleanly with ZERO .stg and ZERO temp files",
+              rTxA.exitCode != 0 &&
+                  !fs::exists(outTxA / "OrchRockBallad.S547.stg") &&
+                  slurpString(preDiagMid) == kDiagSentinel &&
+                  countDirEntries(outTxA) == 1 &&
+                  countTempOrBackupFiles(outTxA) == 0);
+
+        // Case B: Pre-existing <stem>.stg (sentinel) + overwrite ON + directory at <stem>.diagnostic.mid
+        // -> export MUST fail AND original <stem>.stg sentinel bytes MUST remain 100% intact with ZERO temp files!
+        const fs::path outTxB = work / "out_tx_dir_collision_diag_mid";
+        fs::create_directories(outTxB);
+        const fs::path preStgB = outTxB / "OrchRockBallad.S547.stg";
+        const std::string kStgSentinelB = "ORIGINAL_STG_SENTINEL_BYTES_CLI_B";
+        CHECK("P1 CLI B: seed existing .stg sentinel + directory collision at diagnostic.mid",
+              writeStringFile(preStgB, kStgSentinelB) &&
+                  fs::create_directory(outTxB / "OrchRockBallad.S547.diagnostic.mid"));
+        const auto rTxB = runConvertCli(
+            {styNamed.string(), "--format", "stg", "--dest", outTxB.string(),
+             "--overwrite", "--diagnostic-midi"},
+            logDir);
+        CHECK("P1 CLI B: overwrite ON + directory at diagnostic.mid fails AND preserves original .stg sentinel intact",
+              rTxB.exitCode != 0 &&
+                  slurpString(preStgB) == kStgSentinelB &&
+                  fs::is_directory(outTxB / "OrchRockBallad.S547.diagnostic.mid") &&
+                  countTempOrBackupFiles(outTxB) == 0);
+
+        // Case C: Pre-existing <stem>.stg (sentinel) + overwrite ON + directory at <stem>.resource_manifest.json
+        const fs::path outTxC = work / "out_tx_dir_collision_manifest";
+        fs::create_directories(outTxC);
+        const fs::path preStgC = outTxC / "OrchRockBallad.S547.stg";
+        const std::string kStgSentinelC = "ORIGINAL_STG_SENTINEL_BYTES_CLI_C";
+        CHECK("P1 CLI C: seed existing .stg sentinel + directory collision at resource_manifest.json",
+              writeStringFile(preStgC, kStgSentinelC) &&
+                  fs::create_directory(outTxC / "OrchRockBallad.S547.resource_manifest.json"));
+        const auto rTxC = runConvertCli(
+            {styNamed.string(), "--format", "stg", "--dest", outTxC.string(),
+             "--overwrite", "--emit-resource-manifest"},
+            logDir);
+        CHECK("P1 CLI C: overwrite ON + directory at resource_manifest.json fails AND preserves original .stg sentinel intact",
+              rTxC.exitCode != 0 &&
+                  slurpString(preStgC) == kStgSentinelC &&
+                  fs::is_directory(outTxC / "OrchRockBallad.S547.resource_manifest.json") &&
+                  countTempOrBackupFiles(outTxC) == 0);
+    }
+
     std::error_code ec;
     fs::remove_all(work, ec);
 }
@@ -665,6 +737,198 @@ void testNf10GuiControllerNativeStgExport() {
                   countDirEntries(outBadMeter) == 0);
     }
 
+    // 6. Round-1 Audit P1 Regression (GUI Controller): Transactional all-or-nothing multi-file publication
+    {
+        // Case A: Pre-existing <stem>.diagnostic.mid + emit_diagnostic_midi=true (allow_overwrite=false)
+        const fs::path outGuiTxA = work / "gui_tx_existing_diag_mid";
+        fs::create_directories(outGuiTxA);
+        const fs::path preDiagMid = outGuiTxA / "OrchRockBallad.S547.diagnostic.mid";
+        const std::string kGuiDiagSentinel = "GUI_EXISTING_DIAG_MID_SENTINEL";
+        CHECK("P1 GUI A: seed pre-existing diagnostic MIDI sentinel", writeStringFile(preDiagMid, kGuiDiagSentinel));
+        StyleConvertRequest reqTxA;
+        reqTxA.source_path = styNamed;
+        reqTxA.output_dir = outGuiTxA;
+        reqTxA.output_format = ExportOutputFormat::NativePa5xStg;
+        reqTxA.emit_diagnostic_midi = true;
+        reqTxA.allow_overwrite = false;
+        const auto snapTxA = ctl.exportNativeStg(reqTxA);
+        CHECK("P1 GUI A: existing diagnostic.mid (overwrite off) fails cleanly with ZERO .stg and ZERO temp files",
+              snapTxA.finished && !snapTxA.ok &&
+                  snapTxA.status == ExportStatus::Rejected &&
+                  snapTxA.output_stg_path.empty() &&
+                  !fs::exists(outGuiTxA / "OrchRockBallad.S547.stg") &&
+                  slurpString(preDiagMid) == kGuiDiagSentinel &&
+                  countDirEntries(outGuiTxA) == 1 &&
+                  countTempOrBackupFiles(outGuiTxA) == 0);
+
+        // Case B: Pre-existing <stem>.stg (sentinel) + allow_overwrite=true + directory at <stem>.diagnostic.mid
+        const fs::path outGuiTxB = work / "gui_tx_dir_collision_diag_mid";
+        fs::create_directories(outGuiTxB);
+        const fs::path preStgB = outGuiTxB / "OrchRockBallad.S547.stg";
+        const std::string kGuiStgSentinelB = "GUI_ORIGINAL_STG_SENTINEL_B";
+        CHECK("P1 GUI B: seed existing .stg sentinel + directory at diagnostic.mid",
+              writeStringFile(preStgB, kGuiStgSentinelB) &&
+                  fs::create_directory(outGuiTxB / "OrchRockBallad.S547.diagnostic.mid"));
+        StyleConvertRequest reqTxB;
+        reqTxB.source_path = styNamed;
+        reqTxB.output_dir = outGuiTxB;
+        reqTxB.output_format = ExportOutputFormat::NativePa5xStg;
+        reqTxB.emit_diagnostic_midi = true;
+        reqTxB.allow_overwrite = true;
+        const auto snapTxB = ctl.exportNativeStg(reqTxB);
+        CHECK("P1 GUI B: overwrite ON + directory at diagnostic.mid fails AND preserves original .stg sentinel intact",
+              snapTxB.finished && !snapTxB.ok &&
+                  snapTxB.status == ExportStatus::Rejected &&
+                  snapTxB.output_stg_path.empty() &&
+                  slurpString(preStgB) == kGuiStgSentinelB &&
+                  fs::is_directory(outGuiTxB / "OrchRockBallad.S547.diagnostic.mid") &&
+                  countTempOrBackupFiles(outGuiTxB) == 0);
+
+        // Case C: Pre-existing <stem>.stg (sentinel) + allow_overwrite=true + directory at <stem>.resource_manifest.json
+        const fs::path outGuiTxC = work / "gui_tx_dir_collision_manifest";
+        fs::create_directories(outGuiTxC);
+        const fs::path preStgC = outGuiTxC / "OrchRockBallad.S547.stg";
+        const std::string kGuiStgSentinelC = "GUI_ORIGINAL_STG_SENTINEL_C";
+        CHECK("P1 GUI C: seed existing .stg sentinel + directory at resource_manifest.json",
+              writeStringFile(preStgC, kGuiStgSentinelC) &&
+                  fs::create_directory(outGuiTxC / "OrchRockBallad.S547.resource_manifest.json"));
+        StyleConvertRequest reqTxC;
+        reqTxC.source_path = styNamed;
+        reqTxC.output_dir = outGuiTxC;
+        reqTxC.output_format = ExportOutputFormat::NativePa5xStg;
+        reqTxC.emit_resource_manifest = true;
+        reqTxC.allow_overwrite = true;
+        const auto snapTxC = ctl.exportNativeStg(reqTxC);
+        CHECK("P1 GUI C: overwrite ON + directory at resource_manifest.json fails AND preserves original .stg sentinel intact",
+              snapTxC.finished && !snapTxC.ok &&
+                  snapTxC.status == ExportStatus::Rejected &&
+                  snapTxC.output_stg_path.empty() &&
+                  slurpString(preStgC) == kGuiStgSentinelC &&
+                  fs::is_directory(outGuiTxC / "OrchRockBallad.S547.resource_manifest.json") &&
+                  countTempOrBackupFiles(outGuiTxC) == 0);
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
+void testAuditP2ExclusiveStagingAndSymlinkSafety() {
+    std::printf("\n[Round-1 Audit P2] Exclusive Symlink-Safe Unique Staging & Concurrent Safety\n");
+
+    const fs::path work = makeTempWorkDir("p2_staging");
+
+    // 1. Concurrent multi-threaded exclusive staging calls targeting the same destination path
+    {
+        const fs::path concDir = work / "concurrent";
+        fs::create_directories(concDir);
+        const fs::path sharedDest = concDir / "SharedOutput.stg";
+
+        constexpr int kThreads = 8;
+        constexpr int kIters = 16;
+        std::mutex pathMu;
+        std::set<std::string> uniquePaths;
+        std::atomic<int> okCount{0};
+        std::atomic<int> payloadOkCount{0};
+
+        std::vector<std::thread> workers;
+        workers.reserve(kThreads);
+        for (int t = 0; t < kThreads; ++t) {
+            workers.emplace_back([&, t]() {
+                for (int k = 0; k < kIters; ++k) {
+                    const std::string payload = "worker=" + std::to_string(t) + ";iter=" + std::to_string(k);
+                    fs::path staged;
+                    std::string err;
+                    const bool ok = conv_detail::writeExclusiveStagingFile(
+                        sharedDest,
+                        reinterpret_cast<const uint8_t*>(payload.data()),
+                        payload.size(),
+                        staged,
+                        err);
+                    if (ok) {
+                        okCount.fetch_add(1, std::memory_order_relaxed);
+                        const bool match = (slurpString(staged) == payload);
+                        if (match) payloadOkCount.fetch_add(1, std::memory_order_relaxed);
+                        {
+                            std::lock_guard<std::mutex> lk(pathMu);
+                            uniquePaths.insert(staged.string());
+                        }
+                        std::error_code rc;
+                        fs::remove(staged, rc);
+                    }
+                }
+            });
+        }
+        for (auto& w : workers) w.join();
+
+        CHECK("P2 concurrent: 8x16 simultaneous exclusive staging calls all succeed with distinct paths, intact payloads, and zero leftovers",
+              okCount.load() == (kThreads * kIters) &&
+                  payloadOkCount.load() == (kThreads * kIters) &&
+                  uniquePaths.size() == static_cast<size_t>(kThreads * kIters) &&
+                  countDirEntries(concDir) == 0);
+    }
+
+    // 2. Symlink-at-temp-path safety: O_CREAT|O_EXCL|O_NOFOLLOW must NEVER follow or corrupt a symlink target
+    {
+        const fs::path symDir = work / "symlink_safety";
+        fs::create_directories(symDir);
+        const fs::path victim = symDir / "victim.dat";
+        const std::string kVictimSentinel = "VICTIM_MUST_REMAIN_100_PERCENT_INTACT";
+        CHECK("P2 symlink: create victim sentinel file", writeStringFile(victim, kVictimSentinel));
+
+        const fs::path target = symDir / "Published.mid";
+        // Pre-plant a symlink pointing to victim (and a dangling symlink) right beside target.
+        const fs::path symToVictim = symDir / ".Published.mid.tmp.preplanted";
+        const fs::path symDangling = symDir / ".Published.mid.tmp.dangling";
+        std::error_code sec;
+        fs::create_symlink(victim, symToVictim, sec);
+        CHECK("P2 symlink: create symlink to victim", !sec);
+        fs::create_symlink(symDir / "nonexistent_target", symDangling, sec);
+        CHECK("P2 symlink: create dangling symlink", !sec);
+
+        // Verify direct open with O_CREAT|O_EXCL|O_NOFOLLOW refuses both existing symlinks
+        const int fdVictim = ::open(symToVictim.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, static_cast<mode_t>(0600));
+        const int fdDangling = ::open(symDangling.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, static_cast<mode_t>(0600));
+        CHECK("P2 symlink: O_CREAT|O_EXCL|O_NOFOLLOW refuses both live and dangling symlinks",
+              fdVictim < 0 && fdDangling < 0);
+        if (fdVictim >= 0) (void)::close(fdVictim);
+        if (fdDangling >= 0) (void)::close(fdDangling);
+
+        // Publish repeatedly via publishFileAtomic -> must succeed cleanly, never touch victim, leave 0 new temp files
+        const std::vector<uint8_t> data = {'O', 'K', '_', 'P', '2', '_', 'S', 'A', 'F', 'E'};
+        std::string pubErr;
+        const bool pub1 = conv_detail::publishFileAtomic(target, data, false, pubErr);
+        const bool pub2 = conv_detail::publishFileAtomic(target, data, true, pubErr);
+        CHECK("P2 symlink: publishFileAtomic succeeds without corrupting victim or leaving new temp files",
+              pub1 && pub2 &&
+                  slurpString(victim) == kVictimSentinel &&
+                  slurpString(target) == "OK_P2_SAFE" &&
+                  fs::is_symlink(symToVictim) &&
+                  fs::is_symlink(symDangling));
+
+        // Cleanup pre-planted symlinks and verify zero leftover staging/backup files
+        fs::remove(symToVictim, sec);
+        fs::remove(symDangling, sec);
+        CHECK("P2 symlink: zero leftover .tmp./.bak. files in directory", countTempOrBackupFiles(symDir) == 0);
+
+        // Symlink-to-directory destination collision in transactional multi-file publish with allowOverwrite=true
+        const fs::path subDir = symDir / "real_dir";
+        fs::create_directory(subDir);
+        const fs::path symToDir = symDir / "sidecar_link_to_dir.json";
+        fs::create_symlink(subDir, symToDir, sec);
+        const fs::path txFile0 = symDir / "keep_me.dat";
+        const std::string kTx0Sentinel = "TX0_KEEP_INTACT";
+        CHECK("P1/P2 tx symlink-to-dir: seed sentinel file and symlink-to-directory",
+              !sec && writeStringFile(txFile0, kTx0Sentinel));
+        std::vector<conv_detail::PublishFileSpec> txBad = {
+            {txFile0, {'N', 'E', 'W'}, conv_detail::PublishFileKind::Generic},
+            {symToDir, {'{', '}'}, conv_detail::PublishFileKind::Generic},
+        };
+        std::string txErr;
+        const bool txRes = conv_detail::publishFilesTransactional(txBad, true, txErr);
+        CHECK("P1/P2 tx symlink-to-dir: publishFilesTransactional fails and leaves sentinel intact with zero temp files",
+              !txRes && !txErr.empty() && slurpString(txFile0) == kTx0Sentinel && countTempOrBackupFiles(symDir) == 0);
+    }
+
     std::error_code ec;
     fs::remove_all(work, ec);
 }
@@ -675,6 +939,7 @@ int main() {
     testNf09UnifiedResolverAndBridge();
     testNf10CliNativeStgExport();
     testNf10GuiControllerNativeStgExport();
+    testAuditP2ExclusiveStagingAndSymlinkSafety();
 
     std::printf("\n=== NF-09 / NF-10 Native Export Integration Test Summary ===\n");
     std::printf("Passed: %d, Failed: %d\n", g_passes, g_failures);

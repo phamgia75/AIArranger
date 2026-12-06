@@ -827,7 +827,7 @@ inline void applyPianoMudVoicing(Style& style,
                     for (size_t k = 1u; k < low_idx.size(); ++k) {
                         const uint8_t p_prev = notes[low_idx[k - 1u]].pitch;
                         const uint8_t p_curr = notes[low_idx[k]].pitch;
-                        if (p_curr > p_prev && (p_curr - p_prev) <= 4u) {
+                        if (p_curr > p_prev && (p_curr - p_prev) <= 4) {
                             has_mud = true;
                             break;
                         }
@@ -864,7 +864,7 @@ inline void applyPianoMudVoicing(Style& style,
                             for (size_t k = 1u; k < cur_low.size(); ++k) {
                                 const uint8_t p_prev = notes[cur_low[k - 1u]].pitch;
                                 const uint8_t p_curr = notes[cur_low[k]].pitch;
-                                if (p_curr > p_prev && (p_curr - p_prev) <= 4u) {
+                                if (p_curr > p_prev && (p_curr - p_prev) <= 4) {
                                     cur_has_mud = true;
                                     break;
                                 }
@@ -877,7 +877,7 @@ inline void applyPianoMudVoicing(Style& style,
                             for (size_t k = 1u; k < cur_low.size(); ++k) {
                                 const size_t idx = cur_low[k];
                                 const uint8_t p = notes[idx].pitch;
-                                if (p > prev_kept && (p - prev_kept) <= 4u) {
+                                if (p > prev_kept && (p - prev_kept) <= 4) {
                                     const int lifted_i = static_cast<int>(p) + 12;
                                     if (lifted_i <= 84 &&
                                         !hasSimultaneousPitchIn(notes, idx, t0, onset_win,

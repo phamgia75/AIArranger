@@ -1325,63 +1325,61 @@ static int runNativeStgExportCli(
         return 2;
     }
 
-    // Create destination directory ONLY after bridge + NF-06 + NF-07 validation have passed.
-    if (!ensureParentDir(destStgPath)) {
-        return 1;
-    }
-
-    std::string pubErr;
-    if (!cd::publishNativeStgFileAtomic(destStgPath, bridgeRes.stgBytes, allowOverwrite, pubErr)) {
-        std::cerr << "cannot write " << destStgPath.string() << ": " << pubErr << "\n";
-        return 1;
-    }
-
+    // P1 + P2: Strict two-phase transactional publication for primary .stg + all enabled optional sidecars.
+    // Phase 1 validates every destination and stages ALL files into exclusive symlink-safe temp files;
+    // Phase 2 backs up pre-existing targets (when allowOverwrite=true) and commits with full rollback on error.
     const fs::path sidecarDir = !diagnosticDirArg.empty()
                                     ? fs::path(diagnosticDirArg)
                                     : (destStgPath.parent_path().empty() ? fs::path(".") : destStgPath.parent_path());
-    fs::path writtenDiagMid;
-    fs::path writtenResManifest;
+    fs::path plannedDiagMid;
+    fs::path plannedResManifest;
 
+    std::vector<cd::PublishFileSpec> txFiles;
+    {
+        cd::PublishFileSpec stgSpec;
+        stgSpec.dest = destStgPath;
+        stgSpec.bytes.assign(
+            reinterpret_cast<const uint8_t*>(bridgeRes.stgBytes.data()),
+            reinterpret_cast<const uint8_t*>(bridgeRes.stgBytes.data()) + bridgeRes.stgBytes.size());
+        stgSpec.kind = cd::PublishFileKind::NativeStg;
+        txFiles.push_back(std::move(stgSpec));
+    }
     if (emitDiagnosticMidi) {
-        if (!diagnosticDirArg.empty()) {
-            std::error_code dec;
-            fs::create_directories(sidecarDir, dec);
-            if (dec) {
-                std::cerr << "cannot create diagnostic directory " << sidecarDir.string() << ": " << dec.message() << "\n";
-                return 1;
-            }
-        }
-        const fs::path diagMidPath = cd::deriveOutputSidecarPath(inputPath, sidecarDir, ".diagnostic.mid");
-        std::string midErr;
-        if (bridgeRes.diagnosticSmfBytes.empty() ||
-            !cd::publishSmfFileAtomic(diagMidPath, bridgeRes.diagnosticSmfBytes, allowOverwrite, midErr)) {
-            std::cerr << "cannot write diagnostic MIDI " << diagMidPath.string() << ": "
-                      << (midErr.empty() ? "empty SMF bytes" : midErr) << "\n";
+        if (bridgeRes.diagnosticSmfBytes.empty()) {
+            std::cerr << "cannot write diagnostic MIDI: empty SMF bytes (zero files written)\n";
             return 1;
         }
-        writtenDiagMid = diagMidPath;
+        plannedDiagMid = cd::deriveOutputSidecarPath(inputPath, sidecarDir, ".diagnostic.mid");
+        cd::PublishFileSpec midSpec;
+        midSpec.dest = plannedDiagMid;
+        midSpec.bytes = bridgeRes.diagnosticSmfBytes;
+        midSpec.kind = cd::PublishFileKind::SmfMidi;
+        txFiles.push_back(std::move(midSpec));
     }
-
     if (emitResourceManifest) {
-        if (!diagnosticDirArg.empty()) {
-            std::error_code dec;
-            fs::create_directories(sidecarDir, dec);
-            if (dec) {
-                std::cerr << "cannot create diagnostic directory " << sidecarDir.string() << ": " << dec.message() << "\n";
-                return 1;
-            }
-        }
-        const fs::path resManPath = cd::deriveOutputSidecarPath(inputPath, sidecarDir, ".resource_manifest.json");
-        const std::vector<uint8_t> manBytes(
+        plannedResManifest = cd::deriveOutputSidecarPath(inputPath, sidecarDir, ".resource_manifest.json");
+        cd::PublishFileSpec manSpec;
+        manSpec.dest = plannedResManifest;
+        manSpec.bytes.assign(
             reinterpret_cast<const uint8_t*>(bridgeRes.resourceManifestJson.data()),
             reinterpret_cast<const uint8_t*>(bridgeRes.resourceManifestJson.data()) + bridgeRes.resourceManifestJson.size());
-        std::string manErr;
-        if (!cd::publishFileAtomic(resManPath, manBytes, allowOverwrite, manErr)) {
-            std::cerr << "cannot write resource manifest " << resManPath.string() << ": " << manErr << "\n";
-            return 1;
-        }
-        writtenResManifest = resManPath;
+        manSpec.kind = cd::PublishFileKind::Generic;
+        txFiles.push_back(std::move(manSpec));
     }
+
+    std::vector<fs::path> protectedInputs = {inputPath};
+    if (!stgTemplatePath.empty()) {
+        protectedInputs.push_back(fs::path(stgTemplatePath));
+    }
+
+    std::string pubErr;
+    if (!cd::publishFilesTransactional(txFiles, allowOverwrite, pubErr, protectedInputs)) {
+        std::cerr << "cannot publish native .stg outputs (zero partial files committed): " << pubErr << "\n";
+        return 1;
+    }
+
+    const fs::path writtenDiagMid = plannedDiagMid;
+    const fs::path writtenResManifest = plannedResManifest;
 
     std::cout << "Wrote " << destStgPath.string() << " (" << bridgeRes.stgBytes.size() << " bytes)\n";
     std::cout << "Epistemic: " << bridgeRes.summary.epistemicLabel << "\n";

@@ -1396,7 +1396,7 @@ inline MusicalQualityReport analyzeMusicalQuality(
 
             shared_ending_snapbacks = ending_snapbacks;
             const bool sidechain_ok = (cc11_events >= 16u && cc11_max >= cc11_min &&
-                                       (cc11_max - cc11_min) >= 40u);
+                                       (cc11_max - cc11_min) >= 40);
             d.applicable = !parsed.empty();
             d.metrics["open_cc64_at_end"] = static_cast<double>(open_cc64);
             d.metrics["uncentered_pb_at_end"] = static_cast<double>(uncentered_pb);
