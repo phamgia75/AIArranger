@@ -5,6 +5,9 @@
 namespace ai_arranger::media::panative {
 enum class StgValidationCode { Ok, DisguisedMidiRejected, MalformedRootTree, InvalidStructure, InvalidMidi, UserBankRejected, OpaqueLeafChanged };
 struct StgValidationResult { StgValidationCode code = StgValidationCode::Ok; std::string error; bool ok() const { return code == StgValidationCode::Ok; } };
+// Validates native Pa5X .stg bytes. NATIVE_SOUND_WRITE_HOLD (User-bank rejection AND
+// forbidden native sound artifact scanning) is unconditionally enforced and CANNOT be
+// disabled even if legacy callers pass enforceNativeSoundWriteHold = false.
 StgValidationResult validateNativeStg(const std::string& bytes, bool enforceNativeSoundWriteHold = true);
 StgValidationResult verifyOpaqueLeavesPreserved(const std::string& before, const std::string& after, const std::set<std::string>& patchedPaths);
 }

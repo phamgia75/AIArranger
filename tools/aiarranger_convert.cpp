@@ -1322,6 +1322,9 @@ static int runNativeStgExportCli(
                   << " gm2Fallback=" << bridgeRes.resourceManifest.gm2FallbackCount
                   << " blockedUserBank=" << bridgeRes.resourceManifest.blockedUserBankCount
                   << " invalid=" << bridgeRes.resourceManifest.invalidCount << "\n";
+        if (bridgeRes.templateCompatibility.audited) {
+            std::cerr << bridgeRes.templateCompatibilityText;
+        }
         return 2;
     }
 
@@ -1405,6 +1408,10 @@ static int runNativeStgExportCli(
               << " gm2Fallback=" << bridgeRes.resourceManifest.gm2FallbackCount
               << " blockedUserBank=" << bridgeRes.resourceManifest.blockedUserBankCount
               << " invalid=" << bridgeRes.resourceManifest.invalidCount << "\n";
+    if (bridgeRes.templateCompatibility.audited) {
+        std::cout << "TemplateCompatibility: "
+                  << pan::formatTemplateCompatibilityOneLineSummary(bridgeRes.templateCompatibility) << "\n";
+    }
     std::cout << "UnresolvedBlockers: ";
     for (size_t bi = 0; bi < bridgeRes.summary.unresolvedBlockers.size(); ++bi) {
         if (bi > 0u) std::cout << ", ";

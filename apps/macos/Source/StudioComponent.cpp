@@ -1895,6 +1895,14 @@ void StudioComponent::refreshConverterUi() {
         juce::String resultStr = juce::String(st::exportStatusLabel(s.status)) + " — " + (s.batch_mode ? juce::String("batch") : name);
         if (s.output_format == st::ExportOutputFormat::NativePa5xStg && s.ok && !s.epistemic_label.empty()) {
             resultStr += " (" + juce::String::fromUTF8(s.epistemic_label.c_str()) + ")";
+        } else if (s.output_format == st::ExportOutputFormat::NativePa5xStg && !s.ok &&
+                   s.template_compatibility_audited && !s.template_blocked_families.empty()) {
+            std::string fams;
+            for (size_t i = 0u; i < s.template_blocked_families.size(); ++i) {
+                if (i > 0u) fams += ", ";
+                fams += s.template_blocked_families[i];
+            }
+            resultStr += " (Template blocked: " + juce::String::fromUTF8(fams.c_str()) + ")";
         }
         convResult_.setText(resultStr, juce::dontSendNotification);
         convResult_.setColour(juce::Label::textColourId, s.status == st::ExportStatus::Rejected ? kPending : kAccent);

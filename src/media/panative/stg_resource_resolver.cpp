@@ -1,6 +1,8 @@
 #include "media/panative/stg_resource_resolver.h"
 #include "exporters/korg/pa5x_sound_matcher.h"
+#include "media/panative/stg_template_audit.h"
 #include <algorithm>
+#include <cctype>
 #include <iomanip>
 #include <locale>
 #include <sstream>
@@ -30,7 +32,8 @@ std::string safeSlot(const std::string& s) {
     }
     return out;
 }
-std::string quote(const std::string& s) {
+std::string quote(const std::string& raw) {
+    const std::string s = sanitizeDiagnosticText(raw, 512u, /*preserveBytesForJsonEscape=*/true);
     std::ostringstream o; o.imbue(std::locale::classic()); o << char(34);
     for(size_t i=0;i<s.size();) {
         const auto c=static_cast<unsigned char>(s[i]); const size_t n=utf8Length(s,i);

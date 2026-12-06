@@ -402,8 +402,11 @@ std::string buildValidSyntheticStgBytes() {
     s.identity = "nf12a_synthetic";
     s.provenance = "TEST_SYNTHETIC";
     s.tempoBpm = 120.0;
-    for (auto& el : s.elements) {
+    for (size_t idx = 0; idx < s.elements.size(); ++idx) {
+        auto& el = s.elements[idx];
         el.present = true;
+        el.loop = (idx >= 3u && idx <= 6u);
+        el.oneShot = !el.loop;
         el.bars = 1;
         el.loopStart = 0;
         el.loopEnd = 1536;

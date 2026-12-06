@@ -10,7 +10,7 @@ using namespace ai_arranger::media::panative;
 struct Grouping : std::numpunct<char> { char do_thousands_sep() const override { return chr(); } std::string do_grouping() const override { return "\1"; } static char chr() { return char(44); } };
 int main() {
     CanonicalStyle s; s.identity="synthetic"; s.provenance="generated";
-    for(int i: {0,3}) { auto& el=s.elements[i]; el.present=true; el.bars=1; el.loopEnd=1536; CanonicalCv cv;
+    for(int i: {0,3}) { auto& el=s.elements[i]; el.present=true; el.loop=(i==3); el.oneShot=!el.loop; el.bars=1; el.loopEnd=1536; CanonicalCv cv;
         for(int role=1;role<=8;++role) { CanonicalTrack t; t.role=role; t.sound.selectionKnown=true; t.sound.bankMsb=(role==2||role==3)?120:121; t.sound.program=(role==2||role==3)?40:1; CanonicalEvent n; n.duration=384; n.pitch=60; n.velocity=90; t.events.push_back(n); cv.tracks.push_back(t); }
         cv.tracks[7].sound.bankMsb=0; cv.tracks[7].sound.program=99; el.cvs.push_back(cv);
     }

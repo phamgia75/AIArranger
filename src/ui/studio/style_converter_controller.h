@@ -1163,6 +1163,14 @@ struct StyleConvertSnapshot {
     size_t                   blocked_user_bank_tracks = 0;
     size_t                   invalid_sound_tracks = 0;
 
+    // NF-12A Section 4 Template Compatibility Audit telemetry
+    bool                     template_compatibility_audited = false;
+    bool                     template_compatibility_ok = false;
+    std::string              template_compatibility_summary;
+    std::string              template_compatibility_json;
+    std::vector<std::string> template_blocked_families;
+    std::vector<std::string> template_blocking_reasons;
+
     // Batch counters
     uint32_t    batch_succeeded = 0;
     uint32_t    batch_failed = 0;
@@ -1375,6 +1383,12 @@ private:
         size_t gm2_fallback_tracks = 0;
         size_t blocked_user_bank_tracks = 0;
         size_t invalid_sound_tracks = 0;
+        bool template_compatibility_audited = false;
+        bool template_compatibility_ok = false;
+        std::string template_compatibility_summary;
+        std::string template_compatibility_json;
+        std::vector<std::string> template_blocked_families;
+        std::vector<std::string> template_blocking_reasons;
     };
 
     void joinWorker() {
@@ -1567,6 +1581,15 @@ private:
             out.gm2_fallback_tracks = bridgeRes.resourceManifest.gm2FallbackCount;
             out.blocked_user_bank_tracks = bridgeRes.resourceManifest.blockedUserBankCount;
             out.invalid_sound_tracks = bridgeRes.resourceManifest.invalidCount;
+            out.template_compatibility_audited = bridgeRes.templateCompatibility.audited;
+            out.template_compatibility_ok = bridgeRes.templateCompatibility.compatible;
+            if (bridgeRes.templateCompatibility.audited) {
+                out.template_compatibility_summary =
+                    media::panative::formatTemplateCompatibilityOneLineSummary(bridgeRes.templateCompatibility);
+                out.template_compatibility_json = bridgeRes.templateCompatibilityJson;
+                out.template_blocked_families = bridgeRes.templateCompatibility.blockedFamilyNames;
+                out.template_blocking_reasons = bridgeRes.templateCompatibility.blockingReasons;
+            }
 
             std::ostringstream nsum;
             nsum << "# Native Pa5X .stg Export Summary\n\n";
@@ -1575,7 +1598,7 @@ private:
             nsum << "- **Hardware Verified:** `false` | **L3 Status:** `NOT_TESTED` | **NATIVE_SOUND_WRITE_HOLD:** `ACTIVE`\n";
             nsum << "- **Emit Mode:** `"
                  << (bridgeRes.summary.emitMode == media::panative::NativeStgEmitMode::TemplatePatcher
-                         ? "TemplatePatcher (opaque XML preserved)"
+                         ? "TemplatePatcher (NF-12A strict compatibility enforced)"
                          : "StructuralBuilder")
                  << "`\n";
             nsum << "- **NF-06 Resource Resolution:** activeTracks=" << bridgeRes.resourceManifest.totalActiveTracks
@@ -1583,6 +1606,12 @@ private:
                  << ", gm2Fallback=" << out.gm2_fallback_tracks
                  << ", blockedUserBank=" << out.blocked_user_bank_tracks
                  << ", invalid=" << out.invalid_sound_tracks << "\n";
+            if (bridgeRes.templateCompatibility.audited) {
+                nsum << "- **NF-12A Template Compatibility Audit:** `" << out.template_compatibility_summary << "`\n";
+                for (const auto& br : out.template_blocking_reasons) {
+                    nsum << "  - BLOCKED: " << br << "\n";
+                }
+            }
             nsum << "- **Unresolved Native Blockers:** ";
             for (size_t bi = 0; bi < out.unresolved_blockers.size(); ++bi) {
                 if (bi > 0u) nsum << ", ";
@@ -2040,7 +2069,9 @@ private:
                 snap_.error = !res.error.empty() ? res.error : (res.ok ? res.diagnostic_error : std::string{});
                 snap_.effective_mode_label = res.effective_mode_label;
                 snap_.gate_decision_label = res.gate_decision_label;
-                snap_.summary_report_text = res.ok ? res.summary_text : ("Conversion failed: " + res.error + "\n");
+                snap_.summary_report_text = !res.summary_text.empty()
+                                                ? res.summary_text
+                                                : ("Conversion failed: " + res.error + "\n");
                 snap_.track_inspection_text = res.track_text;
                 snap_.mode_comparison_text = res.mode_comp_text;
                 snap_.style_edit_sheet_text = res.edit_sheet_text;
@@ -2058,6 +2089,12 @@ private:
                 snap_.gm2_fallback_tracks = res.gm2_fallback_tracks;
                 snap_.blocked_user_bank_tracks = res.blocked_user_bank_tracks;
                 snap_.invalid_sound_tracks = res.invalid_sound_tracks;
+                snap_.template_compatibility_audited = res.template_compatibility_audited;
+                snap_.template_compatibility_ok = res.template_compatibility_ok;
+                snap_.template_compatibility_summary = res.template_compatibility_summary;
+                snap_.template_compatibility_json = res.template_compatibility_json;
+                snap_.template_blocked_families = res.template_blocked_families;
+                snap_.template_blocking_reasons = res.template_blocking_reasons;
                 if (req.output_format == ExportOutputFormat::NativePa5xStg) {
                     snap_.hardware_verified = false;
                     snap_.l3_status = media::panative::kBridgeL3Status;

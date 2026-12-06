@@ -9,8 +9,9 @@
 using namespace ai_arranger::media::panative;
 int main() {
     CanonicalStyle s; s.identity="synthetic"; s.provenance="generated";
-    for (auto& e:s.elements) {
-        e.present=true; e.bars=1; e.loopEnd=1536; CanonicalCv cv; CanonicalTrack t; t.role=2; t.sound.selectionKnown=true;
+    for (size_t idx = 0; idx < s.elements.size(); ++idx) {
+        auto& e = s.elements[idx];
+        e.present=true; e.loop=(idx>=3&&idx<=6); e.oneShot=!e.loop; e.bars=1; e.loopEnd=1536; CanonicalCv cv; CanonicalTrack t; t.role=2; t.sound.selectionKnown=true;
         CanonicalEvent n; n.tick=0; n.duration=384; n.pitch=60; n.velocity=90; t.events.push_back(n);
         cv.tracks.push_back(t); e.cvs.push_back(cv);
     }
@@ -20,19 +21,42 @@ int main() {
     auto find=[](roottree::Node& n,const std::string& name)->roottree::Node* { for(auto& c:n.children) if(c.name==name)return &c; return nullptr; };
     auto* main=find(tree.root,"Main.ssn"); auto* song=find(*main,"SongStyle1.scn"); auto* clip=find(*song,"Synthetic.stc");
     auto* session=find(*clip,"Main.ssn"); auto* scene=find(*session,"Intro1.scn"); auto* drum=find(*scene,"Drum.pdc"); auto* midi=find(*drum,"Main.mid");
+    // NF-12A: Clean compatible template preserves verified tick-0 GM System On header and matching Stage Tempo/Signature.
     auto head=build::detail::head(true,120); build::detail::select(head,{0,0,0});
-    head.push_back({0,6,std::string("\xf0\x04\x42\x7f\x01\xf7",6)});
+    head.push_back({0,6,std::string("\xf0\x05\x7e\x7f\x09\x01\xf7",7)});
     midi->payload=build::detail::smf(1,{build::detail::track(head,1536),build::detail::notesTrack({},1536)});
-    drum->children.push_back(build::detail::leaf("Unknown.xml","<PARAMS opaque=\"yes\"/>"));
+    auto* stageDesc=find(tree.root,"StageDescription.xml");
+    assert(stageDesc!=nullptr && stageDesc->payload.find("<Tempo value=\"120\" />")!=std::string::npos &&
+           stageDesc->payload.find("<Signature value=\"4/4\" />")!=std::string::npos);
     std::string input; assert(roottree::write(tree.root,input,error)); assert(validateNativeStg(input).ok());
     s.elements[0].cvs[0].tracks[0].events[0].pitch=65;
     auto patched=patchStgTemplate(input,s); assert(patched.ok()); assert(validateNativeStg(patched.bytes).ok());
+    assert(patched.templateCompatibility.audited && patched.templateCompatibility.compatible);
     auto after=roottree::parse(reinterpret_cast<const uint8_t*>(patched.bytes.data()),patched.bytes.size()); assert(after.ok);
     auto* afterMain=find(after.root,"Main.ssn"); auto* afterSong=find(*afterMain,"SongStyle1.scn"); auto* afterClip=find(*afterSong,"Synthetic.stc");
     auto* afterSession=find(*afterClip,"Main.ssn"); auto* afterScene=find(*afterSession,"Intro1.scn"); auto* afterDrum=find(*afterScene,"Drum.pdc");
     assert(find(*afterDrum,"Main.mid")->payload.find(std::string("\x90\x41\x5a",3))!=std::string::npos);
-    assert(find(*afterDrum,"Unknown.xml")->payload=="<PARAMS opaque=\"yes\"/>");
+    assert(find(after.root,"StageDescription.xml")->payload==stageDesc->payload);
     assert(verifyOpaqueLeavesPreserved(input,patched.bytes,{"/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/Intro1.scn/Drum.pdc/Main.mid", "/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/Intro2.scn/Drum.pdc/Main.mid", "/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/CountIn.scn/Drum.pdc/Main.mid", "/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/Var1.scn/Drum.pdc/Main.mid", "/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/Var2.scn/Drum.pdc/Main.mid", "/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/Var3.scn/Drum.pdc/Main.mid", "/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/Var4.scn/Drum.pdc/Main.mid", "/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/Fill1.scn/Drum.pdc/Main.mid", "/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/Fill2.scn/Drum.pdc/Main.mid", "/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/Fill3.scn/Drum.pdc/Main.mid", "/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/Fill4.scn/Drum.pdc/Main.mid", "/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/Break.scn/Drum.pdc/Main.mid", "/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/End1.scn/Drum.pdc/Main.mid", "/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/End2.scn/Drum.pdc/Main.mid", "/Main.ssn/SongStyle1.scn/Synthetic.stc/Main.ssn/End3.scn/Drum.pdc/Main.mid"}).ok());
+    // NF-12A Families 8 & 10: unverified Korg SysEx and unknown container leaves MUST fail closed (even with strict=false).
+    {
+        auto unkTree=roottree::parse(reinterpret_cast<const uint8_t*>(input.data()),input.size());
+        auto* uDrum=find(*find(*find(*find(*find(unkTree.root,"Main.ssn"),"SongStyle1.scn"),"Synthetic.stc"),"Main.ssn"),"Intro1.scn");
+        find(*uDrum,"Drum.pdc")->children.push_back(build::detail::leaf("Unknown.xml","<PARAMS opaque=\"yes\"/>"));
+        std::string unkBytes; assert(roottree::write(unkTree.root,unkBytes,error));
+        assert(patchStgTemplate(unkBytes,s,true).error==StgBuildError::IncompatibleTemplate);
+        assert(patchStgTemplate(unkBytes,s,false).error==StgBuildError::IncompatibleTemplate);
+    }
+    {
+        auto sxTree=roottree::parse(reinterpret_cast<const uint8_t*>(input.data()),input.size());
+        auto* sDrum=find(*find(*find(*find(*find(*find(sxTree.root,"Main.ssn"),"SongStyle1.scn"),"Synthetic.stc"),"Main.ssn"),"Intro1.scn"),"Drum.pdc");
+        auto sxHead=build::detail::head(true,120); build::detail::select(sxHead,{0,0,0});
+        sxHead.push_back({0,6,std::string("\xf0\x04\x42\x7f\x01\xf7",6)});
+        find(*sDrum,"Main.mid")->payload=build::detail::smf(1,{build::detail::track(sxHead,1536),build::detail::notesTrack({},1536)});
+        std::string sxBytes; assert(roottree::write(sxTree.root,sxBytes,error));
+        assert(patchStgTemplate(sxBytes,s,true).error==StgBuildError::IncompatibleTemplate);
+        assert(patchStgTemplate(sxBytes,s,false).error==StgBuildError::IncompatibleTemplate);
+    }
     assert(validateNativeStg("MThd").code==StgValidationCode::DisguisedMidiRejected);
     assert(!validateNativeStg(input.substr(0,input.size()-1)).ok()); assert(!validateNativeStg(input+"x").ok());
     auto rejectStage=[&](const std::string& xml) {
@@ -90,10 +114,10 @@ int main() {
     // P1-2: identical SysEx bytes at a different tick or in a different track are not preserved.
     auto moveSysex=parseInput(); auto* moveMid=find(*introDrum(moveSysex),"Main.mid");
     auto cleanHead=build::detail::head(true,120); build::detail::select(cleanHead,{0,0,0});
-    auto shifted=cleanHead; shifted.push_back({1,6,std::string("\xf0\x04\x42\x7f\x01\xf7",6)});
+    auto shifted=cleanHead; shifted.push_back({1,6,std::string("\xf0\x05\x7e\x7f\x09\x01\xf7",7)});
     moveMid->payload=build::detail::smf(1,{build::detail::track(shifted,1536),build::detail::notesTrack({},1536)});
     assert(!verifyOpaqueLeavesPreserved(input,encode(moveSysex),{midiPath}).ok());
-    std::vector<build::detail::Ev> moved={{0,6,std::string("\xf0\x04\x42\x7f\x01\xf7",6)}};
+    std::vector<build::detail::Ev> moved={{0,6,std::string("\xf0\x05\x7e\x7f\x09\x01\xf7",7)}};
     moveMid->payload=build::detail::smf(1,{build::detail::track(cleanHead,1536),build::detail::track(moved,1536)});
     assert(!verifyOpaqueLeavesPreserved(input,encode(moveSysex),{midiPath}).ok());
     // P1-3: a user bank is rejected even without a program change, including running status.

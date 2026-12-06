@@ -17,6 +17,7 @@ struct Element {
     std::string name;
     std::map<std::string, std::string> attrs;
     std::vector<Element> children;
+    bool hasNonWhitespaceText = false;
     std::string text;
     std::vector<ContentNode> content; // Ordered mixed sequence interleaving text runs and child elements
 };
@@ -290,6 +291,12 @@ class Parser {
                 if (!reference(decoded)) {
                     return false;
                 }
+                for (char ch : decoded) {
+                    if (!space(ch)) {
+                        e.hasNonWhitespaceText = true;
+                        break;
+                    }
+                }
                 e.text += decoded;
                 if (e.content.empty() || e.content.back().isElement) {
                     e.content.push_back({false, 0, decoded});
@@ -305,6 +312,9 @@ class Parser {
                     return false;
                 }
                 const char ch = static_cast<char>(c);
+                if (!space(ch)) {
+                    e.hasNonWhitespaceText = true;
+                }
                 e.text += ch;
                 if (e.content.empty() || e.content.back().isElement) {
                     e.content.push_back({false, 0, std::string(1, ch)});

@@ -206,20 +206,36 @@ if(TARGET test_ccr_reference_translator)
 endif()
 target_sources(test_nf_canonical PRIVATE src/media/panative/canonical_style.cpp)
 target_link_libraries(test_nf_canonical exporter-korg)
-target_sources(test_nf_native_stg PRIVATE src/media/panative/canonical_style.cpp src/media/panative/stg_native_writer.cpp src/media/panative/stg_validator.cpp)
+target_sources(test_nf_native_stg PRIVATE src/media/panative/canonical_style.cpp src/media/panative/stg_template_audit.cpp src/media/panative/stg_native_writer.cpp src/media/panative/stg_validator.cpp)
 target_link_libraries(test_nf_native_stg exporter-korg)
-target_sources(test_nf_resource_resolver PRIVATE src/media/panative/canonical_style.cpp src/media/panative/stg_native_writer.cpp src/media/panative/stg_validator.cpp src/media/panative/stg_resource_resolver.cpp)
+target_sources(test_nf_resource_resolver PRIVATE src/media/panative/canonical_style.cpp src/media/panative/stg_template_audit.cpp src/media/panative/stg_native_writer.cpp src/media/panative/stg_validator.cpp src/media/panative/stg_resource_resolver.cpp)
 target_link_libraries(test_nf_resource_resolver exporter-korg)
 add_library(panative-ccr-stg-bridge STATIC
     src/media/panative/canonical_style.cpp
+    src/media/panative/stg_template_audit.cpp
     src/media/panative/stg_native_writer.cpp
     src/media/panative/stg_validator.cpp
     src/media/panative/stg_resource_resolver.cpp
     src/media/panative/ccr_canonical_stg_bridge.cpp)
 target_include_directories(panative-ccr-stg-bridge PUBLIC src)
 target_link_libraries(panative-ccr-stg-bridge PUBLIC exporter-korg)
-set_source_files_properties(src/media/panative/ccr_canonical_stg_bridge.cpp PROPERTIES
-    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Werror>")
+set_source_files_properties(
+    src/media/panative/stg_template_audit.cpp
+    src/media/panative/stg_native_writer.cpp
+    src/media/panative/stg_validator.cpp
+    src/media/panative/ccr_canonical_stg_bridge.cpp
+    PROPERTIES
+    COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall;-Wextra;-Wpedantic;-Wsign-compare;-Werror>")
+if(TARGET test_nf12a_template_hardening)
+    target_link_libraries(test_nf12a_template_hardening panative-ccr-stg-bridge importer-sff1 arranger-engine Threads::Threads)
+    target_compile_options(test_nf12a_template_hardening PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Wsign-compare -Werror>
+        $<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object>)
+    target_compile_definitions(test_nf12a_template_hardening PRIVATE
+        REPO_DIR="${CMAKE_SOURCE_DIR}"
+        CONVERT_BIN="$<TARGET_FILE:aiarranger-convert>")
+    add_dependencies(test_nf12a_template_hardening aiarranger-convert)
+endif()
 if(TARGET test_ccr_canonical_stg_bridge)
     target_link_libraries(test_ccr_canonical_stg_bridge panative-ccr-stg-bridge importer-sff1)
     target_compile_options(test_ccr_canonical_stg_bridge PRIVATE

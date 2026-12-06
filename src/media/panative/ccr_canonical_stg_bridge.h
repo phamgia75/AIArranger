@@ -5,6 +5,7 @@
 #include "media/panative/canonical_style.h"
 #include "media/panative/stg_native_writer.h"
 #include "media/panative/stg_resource_resolver.h"
+#include "media/panative/stg_template_audit.h"
 #include "media/panative/stg_validator.h"
 
 #include <cstddef>
@@ -38,6 +39,7 @@ enum class BridgeError {
     CanonicalValidationFailed,
     TemplateCoverageMismatch,
     TemplateMeterMismatch,
+    TemplateCompatibilityBlocked,
     StgBuildFailed,
     StgValidationFailed,
     ForbiddenSoundArtifactDetected
@@ -109,8 +111,11 @@ struct NativeStgBridgeResult {
     std::string stgBytes;                    // Always empty when !ok()
     std::vector<uint8_t> diagnosticSmfBytes; // Populated only when emitDiagnosticSmf == true; separate from stgBytes
     ResourceResolutionManifest resourceManifest;
-    std::string resourceManifestJson;        // Deterministic, classic-locale JSON manifest from NF-06
+    std::string resourceManifestJson;        // Deterministic, classic-locale JSON manifest from NF-06 (+ NF-12A templateCompatibility when audited)
     std::string resourceManifestText;        // Deterministic, classic-locale text manifest from NF-06
+    StgTemplateCompatibilityReport templateCompatibility;
+    std::string templateCompatibilityJson;
+    std::string templateCompatibilityText;
     BridgeSummary summary;
     std::vector<std::string> diagnostics;
 
