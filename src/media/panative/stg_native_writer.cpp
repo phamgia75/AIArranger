@@ -406,9 +406,10 @@ StgBuildResult buildStructuralStg(const CanonicalStyle& s) {
                      static_cast<uint8_t>(t.sound.bankLsb),
                      static_cast<uint8_t>(t.sound.program)},
                     {}, 1u, static_cast<uint32_t>(s.tempoBpm));
-                // Emit exact-once complete 24-entry uniform CV1-only CHORD_TABLE inside each
-                // style track PadClip ClipDescription.xml so structurally built .stg files satisfy
-                // NF-12A Family 4 mandatory CHORD_TABLE invariants without modifying kst_builders.h.
+                // Emit exact-once canonical <Loop length="..." number="..."/> and complete 24-entry
+                // uniform CV1-only <CHORD_TABLE> inside each style track PadClip ClipDescription.xml
+                // so structurally built .stg files satisfy NF-12A Family 3 & Family 4 mandatory
+                // invariants without modifying kst_builders.h.
                 if (Node* padDesc = child(pad, "ClipDescription.xml")) {
                     static const char* kUniformCv1ChordNames[] = {
                         "Aug", "Aug7", "Augmaj7",
@@ -426,6 +427,10 @@ StgBuildResult buildStructuralStg(const CanonicalStyle& s) {
                         "PadClip", "4", {{"name", "Main.mid"}},
                         {build::detail::ts1(),
                          {"Start", {{"fineSlide", "0"}}, {}},
+                         {"Loop",
+                          {{"length", std::to_string(el.bars)},
+                           {"number", el.loop ? "0" : "1"}},
+                          {}},
                          {"MidiEffect",
                           {{"attenuation", "5"}, {"deltatime", "5"}, {"interval", "0"},
                            {"repetitions", "1"}, {"type", "0"}, {"wetonly", "no"}},

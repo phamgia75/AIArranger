@@ -279,7 +279,6 @@ void testPositiveCompatibleTemplateAndAll8Categories() {
                 if (auto* bass = findChild(*var1, "Bass.pdc")) {
                     if (auto* cd = findChild(*bass, "ClipDescription.xml")) {
                         (void)insertBefore(cd->payload, "</PARAMS>",
-                                           "    <Loop length=\"1\" number=\"0\" />\n"
                                            "    <ORIGINAL_CHORD>\n"
                                            "      <CV1 root=\"C\" chord=\"Major7\" />\n"
                                            "    </ORIGINAL_CHORD>\n"
@@ -295,14 +294,6 @@ void testPositiveCompatibleTemplateAndAll8Categories() {
                         h.push_back({0u, 6, std::string("\xf0\x05\x7e\x7f\x09\x01\xf7", 7u)});
                         mid->payload = build::detail::smf(1u, {build::detail::track(h, 1536u),
                                                                build::detail::notesTrack({}, 1536u)});
-                    }
-                }
-            }
-            if (auto* intro1 = findChild(*sess, "Intro1.scn")) {
-                if (auto* bass = findChild(*intro1, "Bass.pdc")) {
-                    if (auto* cd = findChild(*bass, "ClipDescription.xml")) {
-                        (void)insertBefore(cd->payload, "</PARAMS>",
-                                           "    <Loop length=\"1\" number=\"1\" />\n  ");
                     }
                 }
             }
@@ -447,7 +438,7 @@ void testAll10UnsafeTemplateAssumptionFamilies() {
         mutateTree(base.bytes, [](roottree::Node& root) {
             auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
                                  "ClipDescription.xml");
-            (void)insertBefore(cd->payload, "</PARAMS>", "    <Loop length=\"4\" number=\"0\" />\n  ");
+            (void)replaceFirst(cd->payload, "<Loop length=\"1\" number=\"0\" />", "<Loop length=\"4\" number=\"0\" />");
         }),
         style, StgAssumptionFamily::ElementLoopStartPattern);
 
@@ -456,7 +447,7 @@ void testAll10UnsafeTemplateAssumptionFamilies() {
         mutateTree(base.bytes, [](roottree::Node& root) {
             auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
                                  "ClipDescription.xml");
-            (void)insertBefore(cd->payload, "</PARAMS>", "    <Loop length=\"1\" number=\"1\" />\n  ");
+            (void)replaceFirst(cd->payload, "<Loop length=\"1\" number=\"0\" />", "<Loop length=\"1\" number=\"1\" />");
         }),
         style, StgAssumptionFamily::ElementLoopStartPattern);
 
@@ -1096,7 +1087,8 @@ void testRound1ReviewP1Regressions() {
         mutateTree(base.bytes, [](roottree::Node& root) {
             auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
                                  "ClipDescription.xml");
-            (void)insertBefore(cd->payload, "</PARAMS>", "    <Loop length=\"1\" number=\"0\">unexpected</Loop>\n  ");
+            (void)replaceFirst(cd->payload, "<Loop length=\"1\" number=\"0\" />",
+                               "<Loop length=\"1\" number=\"0\">unexpected</Loop>");
         }),
         style, StgAssumptionFamily::ElementLoopStartPattern);
 
@@ -1250,7 +1242,7 @@ void testRound2ReviewP1Regressions() {
         mutateTree(base.bytes, [](roottree::Node& root) {
             auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
                                  "ClipDescription.xml");
-            (void)insertBefore(cd->payload, "</PARAMS>", "    <Loop length=\"1\" />\n  ");
+            (void)replaceFirst(cd->payload, "<Loop length=\"1\" number=\"0\" />", "<Loop length=\"1\" />");
         }),
         style, StgAssumptionFamily::ElementLoopStartPattern);
 
@@ -1259,7 +1251,7 @@ void testRound2ReviewP1Regressions() {
         mutateTree(base.bytes, [](roottree::Node& root) {
             auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Intro1.scn"), "Bass.pdc"),
                                  "ClipDescription.xml");
-            (void)insertBefore(cd->payload, "</PARAMS>", "    <Loop length=\"1\" />\n  ");
+            (void)replaceFirst(cd->payload, "<Loop length=\"1\" number=\"1\" />", "<Loop length=\"1\" />");
         }),
         style, StgAssumptionFamily::ElementLoopStartPattern);
 
@@ -1268,7 +1260,8 @@ void testRound2ReviewP1Regressions() {
         mutateTree(base.bytes, [](roottree::Node& root) {
             auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
                                  "ClipDescription.xml");
-            (void)insertBefore(cd->payload, "</PARAMS>", "    <Loop length=\"1\" number=\"abc\" />\n  ");
+            (void)replaceFirst(cd->payload, "<Loop length=\"1\" number=\"0\" />",
+                               "<Loop length=\"1\" number=\"abc\" />");
         }),
         style, StgAssumptionFamily::ElementLoopStartPattern);
 
@@ -1328,6 +1321,51 @@ void testRound2ReviewP1Regressions() {
     }
 }
 
+void testRound3ReviewP1Regressions() {
+    std::printf("\n[Suite 6] Round-3 Cross-Model Review Regressions (Mandatory Exact-Once PadClip Loop)\n");
+
+    const CanonicalStyle style1Bar = makeCleanCanonicalStyle();
+    const auto base1Bar = buildStructuralStg(style1Bar);
+    CHECK("R3: 1-bar structural .stg builds cleanly and audits compatible",
+          base1Bar.ok() && auditStgTemplateCompatibility(base1Bar.bytes, style1Bar).compatible);
+
+    // 1. Removing <Loop> entirely from a patched PadClip PARAMS fails closed
+    {
+        const std::string missingLoopStg = mutateTree(base1Bar.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                 "ClipDescription.xml");
+            (void)replaceFirst(cd->payload, "<Loop length=\"1\" number=\"0\" />", "");
+        });
+        CHECK("R3 P1-1a: template with <Loop> removed remains structurally valid RootTree/STG",
+              validateNativeStg(missingLoopStg).ok());
+        assertBlocked(
+            "R3 P1-1a: missing <Loop> inside patched PadClip PARAMS rejected fail-closed",
+            missingLoopStg,
+            style1Bar, StgAssumptionFamily::ElementLoopStartPattern);
+    }
+
+    // 2. Duplicate <Loop> inside patched PadClip PARAMS fails closed
+    assertBlocked(
+        "R3 P1-1b: duplicate <Loop> inside patched PadClip PARAMS rejected fail-closed",
+        mutateTree(base1Bar.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                 "ClipDescription.xml");
+            (void)insertBefore(cd->payload, "</PARAMS>", "    <Loop length=\"1\" number=\"0\" />\n  ");
+        }),
+        style1Bar, StgAssumptionFamily::ElementLoopStartPattern);
+
+    // 3. Patching a 2-bar source (bars=2, loopEnd=3072) against a 1-bar structural template fails closed
+    {
+        CanonicalStyle style2Bar = style1Bar;
+        style2Bar.elements[3u].bars = 2;
+        style2Bar.elements[3u].loopEnd = 3072;
+        assertBlocked(
+            "R3 P1-1c: 2-bar source (bars=2, loopEnd=3072) rejected fail-closed against 1-bar structural template",
+            base1Bar.bytes,
+            style2Bar, StgAssumptionFamily::ElementLoopStartPattern);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1336,6 +1374,7 @@ int main() {
     testCliAndGuiDiagnosticsSurfacing();
     testRound1ReviewP1Regressions();
     testRound2ReviewP1Regressions();
+    testRound3ReviewP1Regressions();
 
     std::printf("\n=== NF-12A Stream 3 Template Hardening Test Summary ===\n");
     std::printf("Passed: %d, Failed: %d\n", g_passes, g_failures);

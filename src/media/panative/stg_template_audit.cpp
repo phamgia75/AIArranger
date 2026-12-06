@@ -1857,6 +1857,7 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
 
     bool sawResource = false;
     bool sawParams = false;
+    unsigned sawLoop = 0u;
     unsigned sawChordTable = 0u;
 
     for (const auto& ch : root.children) {
@@ -1949,6 +1950,7 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                                 "non-zero Start offset contradicts canonical loopStart=0");
                     }
                 } else if (p.name == "Loop") {
+                    ++sawLoop;
                     if (!seenUniqueParams.insert(p.name).second) {
                         rec.add(pPath, "duplicate", StgFieldCategory::ElementSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction,
@@ -2362,10 +2364,18 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
         rec.add(base + "/PARAMS", "missing", defaultCat, false,
                 StgCompatibilityVerdict::BlockedContradiction, defaultFamily,
                 "PadClip ClipDescription.xml missing required PARAMS block");
-    } else if (!isEmbeddedPad && isPatchedTrack && sawChordTable == 0u) {
-        rec.add(base + "/PARAMS/CHORD_TABLE", "missing", StgFieldCategory::CvSpecific, false,
-                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::ChordTable,
-                "UNSAFE_TEMPLATE_CHORD_TABLE: patched PadClip PARAMS missing required exact-once CHORD_TABLE block");
+    } else if (!isEmbeddedPad && isPatchedTrack) {
+        if (sawLoop == 0u) {
+            rec.add(base + "/PARAMS/Loop", "missing", StgFieldCategory::ElementSpecific, false,
+                    StgCompatibilityVerdict::BlockedContradiction,
+                    StgAssumptionFamily::ElementLoopStartPattern,
+                    "patched PadClip PARAMS missing required exact-once Loop element");
+        }
+        if (sawChordTable == 0u) {
+            rec.add(base + "/PARAMS/CHORD_TABLE", "missing", StgFieldCategory::CvSpecific, false,
+                    StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::ChordTable,
+                    "UNSAFE_TEMPLATE_CHORD_TABLE: patched PadClip PARAMS missing required exact-once CHORD_TABLE block");
+        }
     }
 }
 
