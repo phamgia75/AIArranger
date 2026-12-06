@@ -4,6 +4,7 @@
 #include "exporters/korg/korg_style_smf.h"
 #include "media/panative/canonical_style.h"
 #include "media/panative/stg_native_writer.h"
+#include "media/panative/stg_resource_resolver.h"
 #include "media/panative/stg_validator.h"
 
 #include <cstddef>
@@ -15,6 +16,7 @@ namespace ai_arranger::media::panative {
 
 using KorgStyle = exporters::korg::Style;
 using MapReport = exporters::korg::Report;
+using ResourceResolutionManifest = ResourceDependencyManifest;
 
 inline constexpr const char* kBridgeEpistemicLabel = "STRUCTURALLY VALID - NOT VERIFIED ON A PA5X";
 inline constexpr const char* kBridgeL3Status = "NOT_TESTED";
@@ -67,6 +69,7 @@ struct NativeStgBridgeOptions {
     CanonicalBridgeOptions canonical;
     std::string templateBytes;          // Empty -> buildStructuralStg(); non-empty -> strict coverage-verified patchStgTemplate()
     bool emitDiagnosticSmf = false;     // Optional diagnostic intermediate SMF (untouched by stgBytes)
+    std::vector<ReadOnlySlotObservation> readOnlyInventory; // Optional read-only slot observations for HOLD diagnostics
     // Template patching is strictly fail-closed on missing source targets, unpatched non-empty
     // template tracks/scenes, and SceneDescription.xml meter mismatches (no non-strict bypass).
 };
@@ -105,11 +108,16 @@ struct NativeStgBridgeResult {
     CanonicalStyle canonicalStyle;
     std::string stgBytes;                    // Always empty when !ok()
     std::vector<uint8_t> diagnosticSmfBytes; // Populated only when emitDiagnosticSmf == true; separate from stgBytes
+    ResourceResolutionManifest resourceManifest;
+    std::string resourceManifestJson;        // Deterministic, classic-locale JSON manifest from NF-06
+    std::string resourceManifestText;        // Deterministic, classic-locale text manifest from NF-06
     BridgeSummary summary;
     std::vector<std::string> diagnostics;
 
     bool ok() const noexcept { return error == BridgeError::None && !stgBytes.empty(); }
 };
+
+using NativeStgExportResult = NativeStgBridgeResult;
 
 // Human-readable name for BridgeError values.
 const char* bridgeErrorName(BridgeError error) noexcept;

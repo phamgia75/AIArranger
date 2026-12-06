@@ -1243,6 +1243,9 @@ NativeStgBridgeResult exportCanonicalStyleToNativeStg(
                                : NativeStgEmitMode::TemplatePatcher;
     stampHonestEpistemicSummary(out.summary);
     out.canonicalStyle = canonicalStyle;
+    out.resourceManifest = resolveResourceDependencies(canonicalStyle, options.readOnlyInventory);
+    out.resourceManifestJson = formatManifestJson(out.resourceManifest);
+    out.resourceManifestText = formatManifestText(out.resourceManifest);
 
     auto fail = [&](BridgeError err, std::string msg, StgValidationCode valCode = StgValidationCode::Ok) {
         out.error = err;
@@ -1321,19 +1324,48 @@ NativeStgBridgeResult exportCanonicalStyleToNativeStg(
         return fail(BridgeError::CanonicalValidationFailed, canonErrors.front());
     }
 
+    // NF-09 unified preflight: enforce NF-06 resource dependency resolution and normalize
+    // valid factory/GM2 sounds BEFORE template compatibility checks and native .stg emission.
+    if (!out.resourceManifest.canEmitNativeStg) {
+        if (out.resourceManifest.blockedUserBankCount > 0) {
+            return fail(BridgeError::UserBankRejected,
+                        "NF-06 resource resolution rejected under NATIVE_SOUND_WRITE_HOLD (" +
+                            std::to_string(out.resourceManifest.blockedUserBankCount) + " User-bank track(s))");
+        }
+        return fail(BridgeError::UnresolvedSoundSelection,
+                    "NF-06 resource resolution rejected invalid or unsupported sound selection (" +
+                        std::to_string(out.resourceManifest.invalidCount) + " invalid track(s))");
+    }
+
+    CanonicalStyle resolvedStyle = canonicalStyle;
+    if (!applyResolvedFactorySounds(resolvedStyle, out.resourceManifest)) {
+        if (out.resourceManifest.blockedUserBankCount > 0) {
+            return fail(BridgeError::UserBankRejected,
+                        "NF-06 applyResolvedFactorySounds rejected User-bank track under NATIVE_SOUND_WRITE_HOLD");
+        }
+        return fail(BridgeError::UnresolvedSoundSelection,
+                    "NF-06 applyResolvedFactorySounds failed to normalize factory/GM2 sound selections");
+    }
+
+    const auto resolvedCanonErrors = validateCanonicalStyle(resolvedStyle);
+    if (!resolvedCanonErrors.empty()) {
+        return fail(BridgeError::CanonicalValidationFailed, resolvedCanonErrors.front());
+    }
+    out.canonicalStyle = resolvedStyle;
+
     if (!options.templateBytes.empty()) {
         BridgeError tmplErr = BridgeError::None;
         StgValidationCode tmplValCode = StgValidationCode::Ok;
         std::string tmplMsg;
-        if (!verifyTemplateStrictCompatibility(options.templateBytes, canonicalStyle, tmplErr, tmplValCode, tmplMsg)) {
+        if (!verifyTemplateStrictCompatibility(options.templateBytes, resolvedStyle, tmplErr, tmplValCode, tmplMsg)) {
             return fail(tmplErr, std::move(tmplMsg), tmplValCode);
         }
     }
 
     // Always invoke patchStgTemplate with strict=true (never silently omit authored tracks/elements).
     StgBuildResult buildRes = options.templateBytes.empty()
-                                  ? buildStructuralStg(canonicalStyle)
-                                  : patchStgTemplate(options.templateBytes, canonicalStyle, /*strict=*/true);
+                                  ? buildStructuralStg(resolvedStyle)
+                                  : patchStgTemplate(options.templateBytes, resolvedStyle, /*strict=*/true);
 
     if (!buildRes.ok()) {
         return fail(mapStgBuildError(buildRes.error),
@@ -1356,11 +1388,18 @@ NativeStgBridgeResult exportCanonicalStyleToNativeStg(
     out.message.clear();
     out.validationCode = validation.code;
     out.stgBytes = std::move(buildRes.bytes);
-    populateSummaryStats(canonicalStyle, out.summary);
+    populateSummaryStats(resolvedStyle, out.summary);
     for (const auto& blocker : buildRes.unresolvedBlockers) {
         appendUniqueString(out.summary.unresolvedBlockers, blocker);
     }
-    out.diagnostics = canonicalStyle.diagnostics;
+    out.diagnostics = resolvedStyle.diagnostics;
+    appendUniqueString(
+        out.diagnostics,
+        "NF-06 resource resolution: totalActiveTracks=" + std::to_string(out.resourceManifest.totalActiveTracks) +
+            " factoryCatalog=" + std::to_string(out.resourceManifest.factoryCatalogCount) +
+            " gm2Fallback=" + std::to_string(out.resourceManifest.gm2FallbackCount) +
+            " blockedUserBank=" + std::to_string(out.resourceManifest.blockedUserBankCount) +
+            " invalid=" + std::to_string(out.resourceManifest.invalidCount));
     return out;
 }
 
@@ -1381,6 +1420,8 @@ NativeStgBridgeResult exportKorgStyleToNativeStg(
             appendUniqueUnresolvedParam(failed.summary.unresolvedParams, up);
         }
         failed.diagnostics = canonRes.diagnostics;
+        failed.resourceManifestJson = formatManifestJson(failed.resourceManifest);
+        failed.resourceManifestText = formatManifestText(failed.resourceManifest);
         failed.stgBytes.clear();
         return failed;
     }

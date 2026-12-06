@@ -198,7 +198,7 @@ foreach(test_file ${SHELL_TEST_SRC})
     add_test(NAME ${test_name} COMMAND ${test_name})
 endforeach()
 if(TARGET test_ccr_reference_translator)
-    target_link_libraries(test_ccr_reference_translator style-edit exporter-korg importer-sff1)
+    target_link_libraries(test_ccr_reference_translator style-edit panative-ccr-stg-bridge exporter-korg importer-sff1)
     target_compile_definitions(test_ccr_reference_translator PRIVATE REPO_DIR="${CMAKE_SOURCE_DIR}")
     if(APPLE)
         target_link_libraries(test_ccr_reference_translator ${AUDIOTOOLBOX} ${AUDIOUNIT} ${COREAUDIO})
@@ -214,6 +214,7 @@ add_library(panative-ccr-stg-bridge STATIC
     src/media/panative/canonical_style.cpp
     src/media/panative/stg_native_writer.cpp
     src/media/panative/stg_validator.cpp
+    src/media/panative/stg_resource_resolver.cpp
     src/media/panative/ccr_canonical_stg_bridge.cpp)
 target_include_directories(panative-ccr-stg-bridge PUBLIC src)
 target_link_libraries(panative-ccr-stg-bridge PUBLIC exporter-korg)
@@ -225,6 +226,16 @@ if(TARGET test_ccr_canonical_stg_bridge)
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>
         $<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object>)
     target_compile_definitions(test_ccr_canonical_stg_bridge PRIVATE REPO_DIR="${CMAKE_SOURCE_DIR}")
+endif()
+if(TARGET test_nf09_nf10_native_export)
+    target_link_libraries(test_nf09_nf10_native_export panative-ccr-stg-bridge importer-sff1 arranger-engine Threads::Threads)
+    target_compile_options(test_nf09_nf10_native_export PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>
+        $<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object>)
+    target_compile_definitions(test_nf09_nf10_native_export PRIVATE
+        REPO_DIR="${CMAKE_SOURCE_DIR}"
+        CONVERT_BIN="$<TARGET_FILE:aiarranger-convert>")
+    add_dependencies(test_nf09_nf10_native_export aiarranger-convert)
 endif()
 if(TARGET test_native_kst_resource_graph_integration)
     # GCC 15 libstdc++ emits a known false-positive -Wfree-nonheap-object when inlining
@@ -285,7 +296,7 @@ file(GLOB EXPORTER_TEST_SRC tests/exporters/*.cpp)
 foreach(test_file ${EXPORTER_TEST_SRC})
     get_filename_component(test_name ${test_file} NAME_WE)
     add_executable(${test_name} ${test_file})
-    target_link_libraries(${test_name} exporter-korg importer-sff1 arranger-engine Threads::Threads)
+    target_link_libraries(${test_name} panative-ccr-stg-bridge exporter-korg importer-sff1 arranger-engine Threads::Threads)
     target_compile_definitions(${test_name} PRIVATE
         CORPUS_DIR="${AIARR_GENOS_CORPUS_DIR}"
         REPO_DIR="${CMAKE_SOURCE_DIR}"
@@ -424,7 +435,7 @@ target_link_libraries(sff1-parser importer-sff1 arranger-engine)
 
 # ── Genos -> Pa5X converter CLI ───────────────────────────────────────
 add_executable(aiarranger-convert tools/aiarranger_convert.cpp)
-target_link_libraries(aiarranger-convert exporter-korg importer-sff1 arranger-engine)
+target_link_libraries(aiarranger-convert panative-ccr-stg-bridge exporter-korg importer-sff1 arranger-engine)
 
 # ── Independent Pa5X SMF validator CLI (P7-M8, KSV-001..020) ─────────
 add_executable(aiarranger-smf-validate tools/pa5x_smf_validate.cpp)
