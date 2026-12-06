@@ -7,11 +7,19 @@
 
 namespace ai_arranger::media::panative::stgxml {
 
+struct ContentNode {
+    bool isElement = false;
+    size_t childIndex = 0; // Index into Element::children when isElement == true
+    std::string text;      // Decoded text segment when isElement == false
+};
+
 struct Element {
     std::string name;
     std::map<std::string, std::string> attrs;
     std::vector<Element> children;
     bool hasNonWhitespaceText = false;
+    std::string text;
+    std::vector<ContentNode> content; // Ordered mixed sequence interleaving text runs and child elements
 };
 
 class Parser {
@@ -273,7 +281,9 @@ class Parser {
                 if (!element(child, depth + 1)) {
                     return false;
                 }
+                const size_t childIdx = e.children.size();
                 e.children.push_back(std::move(child));
+                e.content.push_back({true, childIdx, {}});
                 continue;
             }
             if (s[pos] == '&') {
@@ -287,6 +297,12 @@ class Parser {
                         break;
                     }
                 }
+                e.text += decoded;
+                if (e.content.empty() || e.content.back().isElement) {
+                    e.content.push_back({false, 0, decoded});
+                } else {
+                    e.content.back().text += decoded;
+                }
             } else {
                 if (starts("]]>")) {
                     return false;
@@ -295,8 +311,15 @@ class Parser {
                 if (c < 32 && !space(char(c))) {
                     return false;
                 }
-                if (!space(char(c))) {
+                const char ch = static_cast<char>(c);
+                if (!space(ch)) {
                     e.hasNonWhitespaceText = true;
+                }
+                e.text += ch;
+                if (e.content.empty() || e.content.back().isElement) {
+                    e.content.push_back({false, 0, std::string(1, ch)});
+                } else {
+                    e.content.back().text += ch;
                 }
             }
         }
