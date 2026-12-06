@@ -2,6 +2,7 @@
 #include "media/panative/canonical_style.h"
 #include "media/panative/kst_closure.h"
 #include "media/panative/root_tree.h"
+#include "media/panative/stg_pipeline_internal.h"
 #include "media/panative/stg_template_audit.h"
 #include "media/panative/stg_xml.h"
 #include <algorithm>
@@ -127,10 +128,10 @@ bool preserved(const Node& a,const Node& b,const std::string& path,const std::se
     return true;
 }
 }
-StgValidationResult validateNativeStg(const std::string& bytes, bool hold) {
+namespace detail {
+StgValidationResult validateNativeStgWithTree(const std::string& bytes, roottree::Node* parsedRootOut) {
     // NF-12A P1-6: NATIVE_SOUND_WRITE_HOLD (User-bank rejection AND forbidden native sound
-    // artifact scanning) is strictly unconditional and CANNOT be disabled via hold=false.
-    (void)hold;
+    // artifact scanning) is strictly unconditional and CANNOT be disabled.
     if (bytes.size() >= 4u && (bytes.compare(0u, 4u, "MThd") == 0 || bytes.compare(0u, 4u, "RIFF") == 0 ||
                                bytes.compare(0u, 2u, "PK") == 0)) {
         return fail(StgValidationCode::DisguisedMidiRejected, "disguised non-RootTree input");
@@ -279,7 +280,17 @@ StgValidationResult validateNativeStg(const std::string& bytes, bool hold) {
             return fail(StgValidationCode::InvalidStructure,"invalid track role mapping");
     }
     for(unsigned i=1;i<=8;++i) if(!roleTracks.count(i))return fail(StgValidationCode::InvalidStructure,"missing track role mapping");
+    if (parsedRootOut != nullptr) {
+        *parsedRootOut = std::move(tree.root);
+    }
     return {};
+}
+} // namespace detail
+StgValidationResult validateNativeStg(const std::string& bytes, bool hold) {
+    // NF-12A P1-6: NATIVE_SOUND_WRITE_HOLD (User-bank rejection AND forbidden native sound
+    // artifact scanning) is strictly unconditional and CANNOT be disabled via hold=false.
+    (void)hold;
+    return detail::validateNativeStgWithTree(bytes, nullptr);
 }
 StgValidationResult verifyOpaqueLeavesPreserved(const std::string& before,const std::string& after,const std::set<std::string>& patched) {
     auto a=roottree::parse(reinterpret_cast<const uint8_t*>(before.data()),before.size());

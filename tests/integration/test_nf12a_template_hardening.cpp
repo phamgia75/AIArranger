@@ -1482,6 +1482,207 @@ void testRound5ReviewP2Regressions() {
               repSummary.find("sourceValidationFailed=true") != std::string::npos);
 }
 
+void testScanDeduplicationFailClosedAndEntityFastPath() {
+    std::printf("\n[Suite 9] Scan-Deduplication Fail-Closed Parity & XML Entity Fast-Path Regressions\n");
+
+    const CanonicalStyle style = makeCleanCanonicalStyle();
+    const auto base = buildStructuralStg(style);
+    CHECK("S9: baseline structural .stg builds cleanly", base.ok() && validateNativeStg(base.bytes, false).ok());
+
+    auto assertHoldRejectedEverywhere = [&](const std::string& label,
+                                            const std::string& mutatedStg,
+                                            BridgeError expectedBridgeError) {
+        const auto vFalse = validateNativeStg(mutatedStg, /*enforceNativeSoundWriteHold=*/false);
+        const auto vTrue = validateNativeStg(mutatedStg, /*enforceNativeSoundWriteHold=*/true);
+        const auto vBridge = validateStgBytes(mutatedStg);
+        const auto auditRep = auditStgTemplateCompatibility(mutatedStg, style);
+        const auto patchStrict = patchStgTemplate(mutatedStg, style, /*strict=*/true);
+        const auto patchNonStrict = patchStgTemplate(mutatedStg, style, /*strict=*/false);
+
+        NativeStgBridgeOptions opts;
+        opts.templateBytes = mutatedStg;
+        const auto bridgeRes = exportCanonicalStyleToNativeStg(style, opts);
+
+        const bool hasHoldFamily =
+            std::find(auditRep.blockedFamilies.begin(), auditRep.blockedFamilies.end(),
+                      StgAssumptionFamily::EmbeddedResourcesAndHold) != auditRep.blockedFamilies.end();
+
+        const bool ok =
+            !vFalse.ok() && vFalse.code == StgValidationCode::UserBankRejected &&
+            !vTrue.ok() && vTrue.code == StgValidationCode::UserBankRejected &&
+            !vBridge.ok() && vBridge.code == StgValidationCode::UserBankRejected &&
+            auditRep.audited && !auditRep.compatible && hasHoldFamily &&
+            auditRep.resourceSpecificCount >= 1u &&
+            !patchStrict.ok() && patchStrict.error == StgBuildError::UserBankRejected &&
+            patchStrict.bytes.empty() && patchStrict.templateCompatibility.audited &&
+            !patchStrict.templateCompatibility.compatible &&
+            !patchNonStrict.ok() && patchNonStrict.error == StgBuildError::UserBankRejected &&
+            patchNonStrict.bytes.empty() &&
+            !bridgeRes.ok() && bridgeRes.error == expectedBridgeError &&
+            bridgeRes.validationCode == StgValidationCode::UserBankRejected &&
+            bridgeRes.stgBytes.empty() &&
+            bridgeRes.templateCompatibility.audited && !bridgeRes.templateCompatibility.compatible;
+        CHECK(label.c_str(), ok);
+    };
+
+    // 1. Forbidden sound artifacts across ALL public entry points (including unmatched '&' fast-path edge cases).
+    assertHoldRejectedEverywhere(
+        "S9-1a: .PCG leaf unconditionally rejected by validateNativeStg(false), validateStgBytes, audit, patch, and bridge",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            root.children.push_back(build::detail::leaf("SOUND01.PCG", "dummy"));
+        }),
+        BridgeError::ForbiddenSoundArtifactDetected);
+
+    assertHoldRejectedEverywhere(
+        "S9-1b: unmatched '&&&' prefixing entity-encoded PCM/SAMPLE.KSF caught across all entry points",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* bass = findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc");
+            bass->children.push_back(build::detail::leaf("AmpObf.bin", "&&&;&1P&#67;M/SAMPLE&#46;KSF"));
+        }),
+        BridgeError::ForbiddenSoundArtifactDetected);
+
+    assertHoldRejectedEverywhere(
+        "S9-1c: unmatched '&' immediately before valid named entity &amp; + forbidden token caught across all entry points",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* bass = findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc");
+            bass->children.push_back(build::detail::leaf("AmpNamed.bin", "&&amp;PCM/BANK.KMP"));
+        }),
+        BridgeError::ForbiddenSoundArtifactDetected);
+
+    assertHoldRejectedEverywhere(
+        "S9-1d: valid XML named entities (&quot;/&apos;/&lt;/&gt;/&amp;) around forbidden token decoded & rejected",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* bass = findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc");
+            bass->children.push_back(
+                build::detail::leaf("NamedEnt.xml", "<PARAMS note=\"&quot;USERDK&apos;&lt;&gt;&amp;\"/>"));
+        }),
+        BridgeError::ForbiddenSoundArtifactDetected);
+
+    assertHoldRejectedEverywhere(
+        "S9-1e: User-bank MIDI select (MSB 121 LSB 64) rejected across validateNativeStg(false), audit, patch, and bridge",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* mid = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"), "Main.mid");
+            auto h = build::detail::head(true, 120u);
+            build::detail::select(h, {121, 64, 0});
+            mid->payload = build::detail::smf(1u, {build::detail::track(h, 1536u),
+                                                   build::detail::notesTrack({}, 1536u)});
+        }),
+        BridgeError::UserBankRejected);
+
+    // 2. Non-XML opaque leaf with unmatched '&', '&;', '&1', '&unknown' has zero HOLD false positive
+    // in validateNativeStg(false)/validateStgBytes, while Family 10 still blocks it in audit/patch/bridge.
+    {
+        const std::string benignAmpOpaque = mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* bass = findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc");
+            bass->children.push_back(build::detail::leaf("BenignAmp.bin", "&&&;&1&amp;&lt;&gt;&quot;&apos;&bogus;&"));
+        });
+        CHECK("S9-2a: benign unmatched '&' opaque leaf passes validateNativeStg(false) and validateStgBytes",
+              validateNativeStg(benignAmpOpaque, false).ok() && validateStgBytes(benignAmpOpaque).ok());
+        assertBlocked(
+            "S9-2b: benign unmatched '&' opaque leaf still blocked as Family 10 across audit, patch, and bridge",
+            benignAmpOpaque, style, StgAssumptionFamily::UnknownExtensionsAndScenes);
+    }
+
+    // 3. Report parity & byte-identical compatible patching between direct patchStgTemplate and bridge.
+    {
+        const auto directAudit = auditStgTemplateCompatibility(base.bytes, style);
+        const auto directPatch = patchStgTemplate(base.bytes, style, /*strict=*/true);
+        NativeStgBridgeOptions opts;
+        opts.templateBytes = base.bytes;
+        const auto bridgeRes = exportCanonicalStyleToNativeStg(style, opts);
+
+        CHECK("S9-3: compatible template produces byte-identical valid .stg and identical audit reports across audit/patch/bridge",
+              directAudit.compatible && directPatch.ok() && bridgeRes.ok() &&
+                  directPatch.bytes == bridgeRes.stgBytes &&
+                  validateNativeStg(bridgeRes.stgBytes, false).ok() &&
+                  formatTemplateCompatibilityJson(directAudit) == formatTemplateCompatibilityJson(directPatch.templateCompatibility) &&
+                  formatTemplateCompatibilityJson(directAudit) == bridgeRes.templateCompatibilityJson);
+    }
+
+    // 4. Explicit audit/patch/bridge parity check across all 10 unsafe assumption families after deduplication.
+    struct FamilyCase {
+        const char* label;
+        StgAssumptionFamily family;
+        std::string bytes;
+    };
+    const std::vector<FamilyCase> all10 = {
+        {"S9-4 F1 StageTempoSignature", StgAssumptionFamily::StageTempoSignature,
+         mutateTree(base.bytes, [](roottree::Node& root) {
+             (void)replaceFirst(findChild(root, "StageDescription.xml")->payload,
+                                "<Tempo value=\"120\" />", "<Tempo value=\"95\" />");
+         })},
+        {"S9-4 F2 SyncInitialization", StgAssumptionFamily::SyncInitialization,
+         mutateTree(base.bytes, [](roottree::Node& root) {
+             (void)insertBefore(findChild(root, "StageDescription.xml")->payload, "</PARAMS>",
+                                "    <Setupclip scene=\"1\" track=\"9\" />\n  ");
+         })},
+        {"S9-4 F3 ElementLoopStartPattern", StgAssumptionFamily::ElementLoopStartPattern,
+         mutateTree(base.bytes, [](roottree::Node& root) {
+             auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                  "ClipDescription.xml");
+             (void)replaceFirst(cd->payload, "<Loop length=\"1\" number=\"0\" />", "<Loop length=\"2\" number=\"0\" />");
+         })},
+        {"S9-4 F4 ChordTable", StgAssumptionFamily::ChordTable,
+         mutateTree(base.bytes, [](roottree::Node& root) {
+             auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                  "ClipDescription.xml");
+             (void)replaceChordTableBlock(cd->payload, "<CHORD_TABLE><Maj cv=\"1\" /><Min cv=\"2\" /></CHORD_TABLE>");
+         })},
+        {"S9-4 F5 ExtraCvTopology", StgAssumptionFamily::ExtraCvTopology,
+         mutateTree(base.bytes, [](roottree::Node& root) {
+             auto* var1 = findChild(*findStyleSession(root), "Var1.scn");
+             var1->children.push_back(build::detail::branch("Bass_CV2.pdc", {}));
+         })},
+        {"S9-4 F6 HarmonicKeyRange", StgAssumptionFamily::HarmonicKeyRange,
+         mutateTree(base.bytes, [](roottree::Node& root) {
+             auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                  "ClipDescription.xml");
+             (void)insertBefore(cd->payload, "</PARAMS>", "    <Pitch transposition=\"2\" />\n  ");
+         })},
+        {"S9-4 F7 TrackRoutingAndSettings", StgAssumptionFamily::TrackRoutingAndSettings,
+         mutateTree(base.bytes, [](roottree::Node& root) {
+             (void)replaceFirst(findChild(root, "StageDescription.xml")->payload,
+                                "<Track1Params fxGroup=\"0\" mute=\"0\" />",
+                                "<Track1Params fxGroup=\"0\" mute=\"1\" />");
+         })},
+        {"S9-4 F8 RetainedKorgSysex", StgAssumptionFamily::RetainedKorgSysex,
+         mutateTree(base.bytes, [](roottree::Node& root) {
+             auto* mid = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"), "Main.mid");
+             auto h = build::detail::head(true, 120u);
+             build::detail::select(h, {121, 0, 33});
+             h.push_back({0u, 6, std::string("\xf0\x04\x42\x7f\x01\xf7", 6u)});
+             mid->payload = build::detail::smf(1u, {build::detail::track(h, 1536u),
+                                                    build::detail::notesTrack({}, 1536u)});
+         })},
+        {"S9-4 F9 EmbeddedResourcesAndHold", StgAssumptionFamily::EmbeddedResourcesAndHold,
+         mutateTree(base.bytes, [](roottree::Node& root) {
+             root.children.push_back(build::detail::leaf("KIT.KMP", "dummy"));
+         })},
+        {"S9-4 F10 UnknownExtensionsAndScenes", StgAssumptionFamily::UnknownExtensionsAndScenes,
+         mutateTree(base.bytes, [](roottree::Node& root) {
+             auto* bass = findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc");
+             bass->children.push_back(build::detail::leaf("OpaqueExt.bin", "opaque"));
+         })},
+    };
+    for (const auto& tc : all10) {
+        const auto directAudit = auditStgTemplateCompatibility(tc.bytes, style);
+        const auto directPatch = patchStgTemplate(tc.bytes, style, /*strict=*/false);
+        NativeStgBridgeOptions opts;
+        opts.templateBytes = tc.bytes;
+        const auto bridgeRes = exportCanonicalStyleToNativeStg(style, opts);
+        const bool hasFam =
+            std::find(directAudit.blockedFamilies.begin(), directAudit.blockedFamilies.end(), tc.family) !=
+            directAudit.blockedFamilies.end();
+        CHECK(tc.label,
+              directAudit.audited && !directAudit.compatible && hasFam &&
+                  !directPatch.ok() && directPatch.bytes.empty() &&
+                  !bridgeRes.ok() && bridgeRes.stgBytes.empty() &&
+                  formatTemplateCompatibilityJson(directAudit) ==
+                      formatTemplateCompatibilityJson(directPatch.templateCompatibility) &&
+                  formatTemplateCompatibilityJson(directAudit) == bridgeRes.templateCompatibilityJson);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1493,6 +1694,7 @@ int main() {
     testRound3ReviewP1Regressions();
     testRound4ReviewP1Regressions();
     testRound5ReviewP2Regressions();
+    testScanDeduplicationFailClosedAndEntityFastPath();
 
     std::printf("\n=== NF-12A Stream 3 Template Hardening Test Summary ===\n");
     std::printf("Passed: %d, Failed: %d\n", g_passes, g_failures);
