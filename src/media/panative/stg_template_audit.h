@@ -2,7 +2,6 @@
 
 #include "media/panative/canonical_style.h"
 #include "media/panative/root_tree.h"
-#include "media/panative/stg_validator.h"
 
 #include <cstddef>
 #include <map>
@@ -139,24 +138,5 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
 std::string formatTemplateCompatibilityJson(const StgTemplateCompatibilityReport& report);
 std::string formatTemplateCompatibilityText(const StgTemplateCompatibilityReport& report);
 std::string formatTemplateCompatibilityOneLineSummary(const StgTemplateCompatibilityReport& report);
-
-namespace detail {
-
-struct ValidatedTemplateAudit {
-    StgValidationResult baseValidation;
-    StgTemplateCompatibilityReport compatibility;
-    roottree::Node parsedRoot;
-    bool hasParsedRoot = false;
-};
-
-// Single-pass template validation + NF-12A compatibility audit: parses RootTree ONCE,
-// enforces unconditional validateNativeStg() (including NATIVE_SOUND_WRITE_HOLD and
-// forbidden sound artifact scanning) ONCE, and audits the parsed tree ONCE.
-ValidatedTemplateAudit validateAndAuditStgTemplate(
-    const std::string& templateBytes,
-    const CanonicalStyle& style,
-    const StgTemplateAuditOptions& options = {});
-
-} // namespace detail
 
 } // namespace ai_arranger::media::panative

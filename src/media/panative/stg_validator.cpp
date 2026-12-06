@@ -2,6 +2,7 @@
 #include "media/panative/canonical_style.h"
 #include "media/panative/kst_closure.h"
 #include "media/panative/root_tree.h"
+#include "media/panative/stg_pipeline_internal.h"
 #include "media/panative/stg_template_audit.h"
 #include "media/panative/stg_xml.h"
 #include <algorithm>

@@ -1,6 +1,7 @@
 #include "media/panative/stg_native_writer.h"
 #include "media/panative/kst_builders.h"
 #include "media/panative/kst_closure.h"
+#include "media/panative/stg_pipeline_internal.h"
 #include "media/panative/stg_validator.h"
 #include "media/panative/stg_xml.h"
 
@@ -495,18 +496,20 @@ StgBuildResult patchAuditedStgTemplate(
         return check;
     }
 
-    if (!audited.baseValidation.ok()) {
+    if (!audited.baseValidation_.ok()) {
         StgBuildResult r = fail(
-            audited.baseValidation.code == StgValidationCode::UserBankRejected
+            audited.baseValidation_.code == StgValidationCode::UserBankRejected
                 ? StgBuildError::UserBankRejected
                 : StgBuildError::InvalidTemplate,
-            audited.baseValidation.error);
-        r.templateCompatibility = std::move(audited.compatibility);
+            audited.baseValidation_.error);
+        r.templateCompatibility = std::move(audited.compatibility_);
         return r;
     }
 
-    StgTemplateCompatibilityReport compat = std::move(audited.compatibility);
-    if (!compat.compatible || !audited.hasParsedRoot) {
+    const bool hasRoot = audited.hasParsedRoot_;
+    audited.hasParsedRoot_ = false;
+    StgTemplateCompatibilityReport compat = std::move(audited.compatibility_);
+    if (!compat.compatible || !hasRoot) {
         StgBuildResult r;
         r.error = classifyCompatibilityFailure(compat);
         r.message = "template compatibility audit blocked patching: " +
@@ -520,7 +523,7 @@ StgBuildResult patchAuditedStgTemplate(
         return r;
     }
 
-    Node treeRoot = std::move(audited.parsedRoot);
+    Node treeRoot = std::move(audited.parsedRoot_);
     std::string base;
     Node* session = styleSession(treeRoot, base);
     if (!session) {

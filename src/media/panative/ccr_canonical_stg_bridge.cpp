@@ -1,5 +1,6 @@
 #include "media/panative/ccr_canonical_stg_bridge.h"
 #include "media/panative/root_tree.h"
+#include "media/panative/stg_pipeline_internal.h"
 
 #include <algorithm>
 #include <cctype>
@@ -9,10 +10,19 @@
 #include <map>
 #include <set>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace ai_arranger::media::panative {
+
+static_assert(!std::is_default_constructible_v<detail::ValidatedTemplateAudit>,
+              "ValidatedTemplateAudit must not be constructible outside validateAndAuditStgTemplate");
+static_assert(!std::is_copy_constructible_v<detail::ValidatedTemplateAudit>,
+              "ValidatedTemplateAudit must not be copyable");
+static_assert(!std::is_copy_assignable_v<detail::ValidatedTemplateAudit>,
+              "ValidatedTemplateAudit must not be copy-assignable");
+
 namespace {
 
 constexpr int kCanonicalPpqn = 384;
@@ -870,15 +880,15 @@ NativeStgBridgeResult exportCanonicalStyleToNativeStg(
 
     if (!options.templateBytes.empty()) {
         auto audited = detail::validateAndAuditStgTemplate(options.templateBytes, resolvedStyle);
-        out.templateCompatibility = audited.compatibility;
+        out.templateCompatibility = audited.compatibility();
         out.templateCompatibilityJson = formatTemplateCompatibilityJson(out.templateCompatibility);
         out.templateCompatibilityText = formatTemplateCompatibilityText(out.templateCompatibility);
         out.resourceManifestJson =
             embedTemplateCompatibilityInManifestJson(out.resourceManifestJson, out.templateCompatibilityJson);
         out.resourceManifestText = out.resourceManifestJson + "\n";
 
-        if (!audited.baseValidation.ok()) {
-            const StgValidationResult& preVal = audited.baseValidation;
+        if (!audited.baseValidation().ok()) {
+            const StgValidationResult& preVal = audited.baseValidation();
             BridgeError tmplErr = BridgeError::StgBuildFailed;
             if (preVal.code == StgValidationCode::UserBankRejected) {
                 tmplErr = (preVal.error.find("forbidden native sound artifact") != std::string::npos)

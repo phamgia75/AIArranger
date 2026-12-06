@@ -1,5 +1,6 @@
 #include "media/panative/stg_template_audit.h"
 #include "media/panative/kst_closure.h"
+#include "media/panative/stg_pipeline_internal.h"
 #include "media/panative/stg_validator.h"
 #include "media/panative/stg_xml.h"
 
@@ -3254,7 +3255,7 @@ ValidatedTemplateAudit validateAndAuditStgTemplate(
     (void)options;
 
     ValidatedTemplateAudit out;
-    StgTemplateCompatibilityReport& rep = out.compatibility;
+    StgTemplateCompatibilityReport& rep = out.compatibility_;
     rep.audited = true;
     rep.compatible = false;
     rep.templateInspectionCompleted = false;
@@ -3284,22 +3285,22 @@ ValidatedTemplateAudit validateAndAuditStgTemplate(
 
     // Single-pass unconditional structural + NATIVE_SOUND_WRITE_HOLD + forbidden sound artifact
     // validation; reuses the parsed RootTree on success without re-parsing or re-scanning.
-    out.baseValidation = detail::validateNativeStgWithTree(templateBytes, &out.parsedRoot);
-    if (!out.baseValidation.ok()) {
-        const bool isHold = (out.baseValidation.code == StgValidationCode::UserBankRejected);
+    out.baseValidation_ = detail::validateNativeStgWithTree(templateBytes, &out.parsedRoot_);
+    if (!out.baseValidation_.ok()) {
+        const bool isHold = (out.baseValidation_.code == StgValidationCode::UserBankRejected);
         rec.add("stg", "validateNativeStg_failed",
                 isHold ? StgFieldCategory::ResourceSpecific : StgFieldCategory::Unknown,
                 false,
                 StgCompatibilityVerdict::BlockedContradiction,
                 isHold ? StgAssumptionFamily::EmbeddedResourcesAndHold
                        : StgAssumptionFamily::UnknownExtensionsAndScenes,
-                "template failed structural/HOLD validation: " + out.baseValidation.error);
+                "template failed structural/HOLD validation: " + out.baseValidation_.error);
         rep.compatible = false;
         return out;
     }
-    out.hasParsedRoot = true;
+    out.hasParsedRoot_ = true;
 
-    for (const auto& rch : out.parsedRoot.children) {
+    for (const auto& rch : out.parsedRoot_.children) {
         const std::string rPath = "stg::" + rch.name;
         if (rch.kind == Node::Leaf && rch.name == "StageDescription.xml") {
             stgxml::Element stageXml;
@@ -3709,7 +3710,8 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
     const std::string& templateBytes,
     const CanonicalStyle& style,
     const StgTemplateAuditOptions& options) {
-    return detail::validateAndAuditStgTemplate(templateBytes, style, options).compatibility;
+    auto audited = detail::validateAndAuditStgTemplate(templateBytes, style, options);
+    return std::move(audited.compatibility_);
 }
 
 std::string formatTemplateCompatibilityJson(const StgTemplateCompatibilityReport& r) {
