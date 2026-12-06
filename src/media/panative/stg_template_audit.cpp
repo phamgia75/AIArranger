@@ -3241,6 +3241,8 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
     StgTemplateCompatibilityReport rep;
     rep.audited = true;
     rep.compatible = false;
+    rep.templateInspectionCompleted = false;
+    rep.sourceValidationFailed = false;
     rep.epistemicLabel = "STRUCTURALLY VALID - NOT VERIFIED ON A PA5X";
     rep.hardwareVerified = false;
     rep.l3Status = "NOT_TESTED";
@@ -3250,13 +3252,15 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
 
     const auto canonicalErrors = validateCanonicalStyle(style);
     if (!canonicalErrors.empty()) {
+        rep.sourceValidationFailed = true;
+        rep.templateInspectionCompleted = false;
         const size_t limit = std::min<size_t>(canonicalErrors.size(), 8u);
         for (size_t i = 0u; i < limit; ++i) {
             rec.add("canonical_style", "invalid_canonical_style",
-                    StgFieldCategory::ElementSpecific, false,
+                    StgFieldCategory::Unknown, false,
                     StgCompatibilityVerdict::BlockedContradiction,
-                    StgAssumptionFamily::ElementLoopStartPattern,
-                    "source CanonicalStyle failed validation: " + canonicalErrors[i]);
+                    StgAssumptionFamily::None,
+                    "source CanonicalStyle failed pre-inspection validation: " + canonicalErrors[i]);
         }
         rep.compatible = false;
         return rep;
@@ -3691,6 +3695,7 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
         }
     }
 
+    rep.templateInspectionCompleted = true;
     rep.compatible = (rep.blockedContradictionCount == 0u && rep.blockedUnverifiedOpaqueCount == 0u);
     return rep;
 }
@@ -3701,6 +3706,8 @@ std::string formatTemplateCompatibilityJson(const StgTemplateCompatibilityReport
     o << "{"
       << "\"audited\":" << (r.audited ? "true" : "false")
       << ",\"compatible\":" << (r.compatible ? "true" : "false")
+      << ",\"templateInspectionCompleted\":" << (r.templateInspectionCompleted ? "true" : "false")
+      << ",\"sourceValidationFailed\":" << (r.sourceValidationFailed ? "true" : "false")
       << ",\"epistemicLabel\":" << jsonQuote(sanitizeDiagnosticText(r.epistemicLabel))
       << ",\"hardwareVerified\":" << (r.hardwareVerified ? "true" : "false")
       << ",\"l3Status\":" << jsonQuote(sanitizeDiagnosticText(r.l3Status))
@@ -3769,6 +3776,12 @@ std::string formatTemplateCompatibilityOneLineSummary(const StgTemplateCompatibi
       << " OsSpecific=" << r.osSpecificCount
       << " Unknown=" << r.unknownCount
       << "; sysex=" << r.sysexTotalCount << ")";
+    if (!r.templateInspectionCompleted) {
+        o << " templateInspectionCompleted=false";
+    }
+    if (r.sourceValidationFailed) {
+        o << " sourceValidationFailed=true";
+    }
     if (!r.blockedFamilyNames.empty()) {
         o << " blockedFamilies=[";
         for (size_t i = 0u; i < r.blockedFamilyNames.size(); ++i) {

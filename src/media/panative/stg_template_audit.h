@@ -56,6 +56,8 @@ struct StgTemplateFieldFinding {
 struct StgTemplateCompatibilityReport {
     bool audited = false;
     bool compatible = false;
+    bool templateInspectionCompleted = false;
+    bool sourceValidationFailed = false;
     std::string epistemicLabel = "STRUCTURALLY VALID - NOT VERIFIED ON A PA5X";
     bool hardwareVerified = false;
     std::string l3Status = "NOT_TESTED";

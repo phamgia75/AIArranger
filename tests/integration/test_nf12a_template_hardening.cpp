@@ -303,8 +303,9 @@ void testPositiveCompatibleTemplateAndAll8Categories() {
 
     const auto rep = auditStgTemplateCompatibility(richCompatible, style);
     CHECK("Rich compatible minimal template audits COMPATIBLE with 0 blocks",
-          rep.audited && rep.compatible && rep.totalBlocked() == 0u &&
-              !rep.hardwareVerified && rep.l3Status == "NOT_TESTED" && rep.nativeSoundWriteHoldActive);
+          rep.audited && rep.compatible && rep.templateInspectionCompleted && !rep.sourceValidationFailed &&
+              rep.totalBlocked() == 0u && !rep.hardwareVerified && rep.l3Status == "NOT_TESTED" &&
+              rep.nativeSoundWriteHoldActive);
     CHECK("All non-Unknown NF-12A categories populated accurately on clean template",
           rep.verifiedInvariantCount > 0u &&
               rep.styleSpecificCount > 0u &&
@@ -896,7 +897,7 @@ void testCliAndGuiDiagnosticsSurfacing() {
     CHECK("CLI clean template succeeds, prints TemplateCompatibility: COMPATIBLE, embeds audit into resource_manifest.json",
           rGood.exitCode == 0 &&
               rGood.stdoutText.find("TemplateCompatibility: COMPATIBLE") != std::string::npos &&
-              manJson.find("\"templateCompatibility\":{\"audited\":true,\"compatible\":true") != std::string::npos &&
+              manJson.find("\"templateCompatibility\":{\"audited\":true,\"compatible\":true,\"templateInspectionCompleted\":true,\"sourceValidationFailed\":false") != std::string::npos &&
               manJson.find("\"VerifiedInvariant\":") != std::string::npos &&
               manJson.find("\"OsSpecific\":") != std::string::npos &&
               !containsLocalHostPathLeak(manJson));
@@ -1389,7 +1390,9 @@ void testRound4ReviewP1Regressions() {
 
         const bool ok =
             !errs.empty() &&
-            auditRep.audited && !auditRep.compatible && auditRep.totalBlocked() > 0u &&
+            auditRep.audited && !auditRep.compatible && !auditRep.templateInspectionCompleted &&
+            auditRep.sourceValidationFailed && auditRep.blockedFamilies.empty() &&
+            auditRep.elementSpecificCount == 0u && auditRep.totalBlocked() > 0u &&
             !buildRes.ok() && buildRes.error == StgBuildError::InvalidCanonicalStyle && buildRes.bytes.empty() &&
             !patchStrict.ok() && patchStrict.error == StgBuildError::InvalidCanonicalStyle && patchStrict.bytes.empty() &&
             !patchNonStrict.ok() && patchNonStrict.error == StgBuildError::InvalidCanonicalStyle && patchNonStrict.bytes.empty() &&
@@ -1448,6 +1451,37 @@ void testRound4ReviewP1Regressions() {
     }
 }
 
+void testRound5ReviewP2Regressions() {
+    std::printf("\n[Suite 8] Round-5 Cross-Model Review Regressions (Pre-Inspection Canonical Error Classification)\n");
+
+    const CanonicalStyle cleanStyle = makeCleanCanonicalStyle();
+    const auto base = buildStructuralStg(cleanStyle);
+    const auto cleanRep = auditStgTemplateCompatibility(base.bytes, cleanStyle);
+    const std::string cleanJson = formatTemplateCompatibilityJson(cleanRep);
+    CHECK("R5 P2-1a: clean template audit sets templateInspectionCompleted=true and sourceValidationFailed=false in report and JSON",
+          base.ok() && cleanRep.compatible && cleanRep.templateInspectionCompleted && !cleanRep.sourceValidationFailed &&
+              cleanJson.find("\"templateInspectionCompleted\":true") != std::string::npos &&
+              cleanJson.find("\"sourceValidationFailed\":false") != std::string::npos);
+
+    CanonicalStyle zeroTempoStyle = cleanStyle;
+    zeroTempoStyle.tempoBpm = 0.0;
+    const auto rep = auditStgTemplateCompatibility(base.bytes, zeroTempoStyle);
+    const std::string repJson = formatTemplateCompatibilityJson(rep);
+    const std::string repSummary = formatTemplateCompatibilityOneLineSummary(rep);
+    const bool hasFamily3 =
+        std::find(rep.blockedFamilies.begin(), rep.blockedFamilies.end(),
+                  StgAssumptionFamily::ElementLoopStartPattern) != rep.blockedFamilies.end();
+    CHECK("R5 P2-1b: tempoBpm=0 fails pre-inspection without misclassifying as ElementSpecific or Family3_ElementLoopStartPattern",
+          rep.audited && !rep.compatible && !rep.templateInspectionCompleted && rep.sourceValidationFailed &&
+              rep.elementSpecificCount == 0u && rep.blockedFamilies.empty() && !hasFamily3 &&
+              rep.unknownCount >= 1u &&
+              repJson.find("\"templateInspectionCompleted\":false") != std::string::npos &&
+              repJson.find("\"sourceValidationFailed\":true") != std::string::npos &&
+              repJson.find("Family3_ElementLoopStartPattern") == std::string::npos &&
+              repSummary.find("templateInspectionCompleted=false") != std::string::npos &&
+              repSummary.find("sourceValidationFailed=true") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -1458,6 +1492,7 @@ int main() {
     testRound2ReviewP1Regressions();
     testRound3ReviewP1Regressions();
     testRound4ReviewP1Regressions();
+    testRound5ReviewP2Regressions();
 
     std::printf("\n=== NF-12A Stream 3 Template Hardening Test Summary ===\n");
     std::printf("Passed: %d, Failed: %d\n", g_passes, g_failures);
