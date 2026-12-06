@@ -110,10 +110,15 @@ const char* stgAssumptionFamilyName(StgAssumptionFamily family) noexcept;
 // and comment-split obfuscations). Used unconditionally by validator, patcher, and bridge.
 bool findForbiddenSoundArtifactInTree(const roottree::Node& root, std::string& offenderOut);
 
-// Centralized diagnostic sanitizer: neutralizes host-path-like tokens (Unix home/temp/var
-// paths and Windows drive paths) and non-printable bytes across all audit findings,
-// validator errors, bridge diagnostics, and JSON manifests.
-std::string sanitizeDiagnosticText(const std::string& raw, size_t maxLen = 512u);
+// Centralized diagnostic sanitizer: unconditionally neutralizes host-path-like tokens
+// (Unix home/temp/var/srv and arbitrary non-numeric multi-segment POSIX paths, ~/, file://,
+// Windows drive paths, and UNC paths) while preserving valid UTF-8 and numeric ratios like 4/4.
+// When preserveBytesForJsonEscape is true, control/invalid-UTF-8 bytes are passed through so
+// a downstream JSON string escaper can emit exact \u00XX escapes.
+std::string sanitizeDiagnosticText(
+    const std::string& raw,
+    size_t maxLen = 512u,
+    bool preserveBytesForJsonEscape = false);
 
 // Formats a logical RootTree path using the unambiguous non-filesystem delimiter `stg::`
 // and passes it through sanitizeDiagnosticText() so raw node names can never look like host paths.

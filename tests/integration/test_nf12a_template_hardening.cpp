@@ -213,6 +213,17 @@ bool insertBefore(std::string& xml, const std::string& marker, const std::string
     return true;
 }
 
+bool replaceChordTableBlock(std::string& xml, const std::string& replacement) {
+    const auto start = xml.find("<CHORD_TABLE>");
+    const auto end = xml.find("</CHORD_TABLE>");
+    if (start == std::string::npos || end == std::string::npos || end < start) {
+        return false;
+    }
+    const std::string closeTag = "</CHORD_TABLE>";
+    xml.replace(start, (end + closeTag.size()) - start, replacement);
+    return true;
+}
+
 bool hasBlockedFamily(const StgTemplateCompatibilityReport& rep, StgAssumptionFamily fam) {
     return std::find(rep.blockedFamilies.begin(), rep.blockedFamilies.end(), fam) != rep.blockedFamilies.end();
 }
@@ -268,8 +279,7 @@ void testPositiveCompatibleTemplateAndAll8Categories() {
                 if (auto* bass = findChild(*var1, "Bass.pdc")) {
                     if (auto* cd = findChild(*bass, "ClipDescription.xml")) {
                         (void)insertBefore(cd->payload, "</PARAMS>",
-                                           "    <Loop length=\"1\" number=\"0\" />\n" +
-                                           completeUniformCv1ChordTableXml() +
+                                           "    <Loop length=\"1\" number=\"0\" />\n"
                                            "    <ORIGINAL_CHORD>\n"
                                            "      <CV1 root=\"C\" chord=\"Major7\" />\n"
                                            "    </ORIGINAL_CHORD>\n"
@@ -485,11 +495,11 @@ void testAll10UnsafeTemplateAssumptionFamilies() {
         mutateTree(base.bytes, [](roottree::Node& root) {
             auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
                                  "ClipDescription.xml");
-            (void)insertBefore(cd->payload, "</PARAMS>",
-                               "    <CHORD_TABLE>\n"
-                               "      <Maj cv=\"1\" />\n"
-                               "      <Min cv=\"2\" />\n"
-                               "    </CHORD_TABLE>\n  ");
+            (void)replaceChordTableBlock(cd->payload,
+                                         "<CHORD_TABLE>\n"
+                                         "      <Maj cv=\"1\" />\n"
+                                         "      <Min cv=\"2\" />\n"
+                                         "    </CHORD_TABLE>");
         }),
         style, StgAssumptionFamily::ChordTable);
 
@@ -498,7 +508,7 @@ void testAll10UnsafeTemplateAssumptionFamilies() {
         mutateTree(base.bytes, [](roottree::Node& root) {
             auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
                                  "ClipDescription.xml");
-            (void)insertBefore(cd->payload, "</PARAMS>", "    <CHORD_TABLE />\n  ");
+            (void)replaceChordTableBlock(cd->payload, "<CHORD_TABLE />");
         }),
         style, StgAssumptionFamily::ChordTable);
 
@@ -903,8 +913,7 @@ void testCliAndGuiDiagnosticsSurfacing() {
     const std::string badChordBytes = mutateTree(baseStg, [](roottree::Node& root) {
         auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
                              "ClipDescription.xml");
-        (void)insertBefore(cd->payload, "</PARAMS>",
-                           "    <CHORD_TABLE><Maj cv=\"1\" /><Min cv=\"2\" /></CHORD_TABLE>\n  ");
+        (void)replaceChordTableBlock(cd->payload, "<CHORD_TABLE><Maj cv=\"1\" /><Min cv=\"2\" /></CHORD_TABLE>");
     });
     const fs::path badTpl = work / "bad_chord_tpl.stg";
     CHECK("Write unsafe CHORD_TABLE template", writeStringFile(badTpl, badChordBytes));
@@ -957,7 +966,7 @@ void testRound1ReviewP1Regressions() {
         mutateTree(base.bytes, [](roottree::Node& root) {
             auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
                                  "ClipDescription.xml");
-            (void)insertBefore(cd->payload, "</PARAMS>", "    <CHORD_TABLE><Maj cv=\"1\" /></CHORD_TABLE>\n  ");
+            (void)replaceChordTableBlock(cd->payload, "<CHORD_TABLE><Maj cv=\"1\" /></CHORD_TABLE>");
         }),
         style, StgAssumptionFamily::ChordTable);
 
@@ -968,7 +977,7 @@ void testRound1ReviewP1Regressions() {
                                  "ClipDescription.xml");
             std::string tbl = completeUniformCv1ChordTableXml();
             (void)replaceFirst(tbl, "<Sus4 cv=\"1\" />", "<Maj cv=\"1\" /><Sus4 cv=\"1\" />");
-            (void)insertBefore(cd->payload, "</PARAMS>", tbl);
+            (void)replaceChordTableBlock(cd->payload, tbl);
         }),
         style, StgAssumptionFamily::ChordTable);
 
@@ -977,8 +986,7 @@ void testRound1ReviewP1Regressions() {
         mutateTree(base.bytes, [](roottree::Node& root) {
             auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
                                  "ClipDescription.xml");
-            (void)insertBefore(cd->payload, "</PARAMS>",
-                               completeUniformCv1ChordTableXml() + completeUniformCv1ChordTableXml());
+            (void)insertBefore(cd->payload, "</PARAMS>", completeUniformCv1ChordTableXml());
         }),
         style, StgAssumptionFamily::ChordTable);
 
@@ -1099,7 +1107,7 @@ void testRound1ReviewP1Regressions() {
                                  "ClipDescription.xml");
             std::string tbl = completeUniformCv1ChordTableXml();
             (void)replaceFirst(tbl, "<Maj cv=\"1\" />", "<Maj cv=\"1\"><X /></Maj>");
-            (void)insertBefore(cd->payload, "</PARAMS>", tbl);
+            (void)replaceChordTableBlock(cd->payload, tbl);
         }),
         style, StgAssumptionFamily::ChordTable);
 
@@ -1213,6 +1221,113 @@ void testRound1ReviewP1Regressions() {
     }
 }
 
+void testRound2ReviewP1Regressions() {
+    std::printf("\n[Suite 5] Round-2 Cross-Model Review Regressions (P1-1 through P1-3)\n");
+
+    const CanonicalStyle style = makeCleanCanonicalStyle();
+    const auto base = buildStructuralStg(style);
+    CHECK("R2: baseline structural .stg built and compatible",
+          base.ok() && auditStgTemplateCompatibility(base.bytes, style).compatible);
+
+    // ── R2 P1-1: Mandatory exact-once CHORD_TABLE inside patched PadClip PARAMS ──
+    {
+        const std::string missingChordTableStg = mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                 "ClipDescription.xml");
+            (void)replaceChordTableBlock(cd->payload, "");
+        });
+        CHECK("R2 P1-1a: template with <CHORD_TABLE> removed remains structurally valid RootTree/STG",
+              validateNativeStg(missingChordTableStg).ok());
+        assertBlocked(
+            "R2 P1-1a: missing <CHORD_TABLE> inside patched PadClip PARAMS rejected fail-closed",
+            missingChordTableStg,
+            style, StgAssumptionFamily::ChordTable);
+    }
+
+    // ── R2 P1-2: Explicit parsed Loop@number matching canonical playback mode ──
+    assertBlocked(
+        "R2 P1-2a: <Loop length=1/> missing number attribute on looping Var1 rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                 "ClipDescription.xml");
+            (void)insertBefore(cd->payload, "</PARAMS>", "    <Loop length=\"1\" />\n  ");
+        }),
+        style, StgAssumptionFamily::ElementLoopStartPattern);
+
+    assertBlocked(
+        "R2 P1-2b: <Loop length=1/> missing number attribute on one-shot Intro1 rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Intro1.scn"), "Bass.pdc"),
+                                 "ClipDescription.xml");
+            (void)insertBefore(cd->payload, "</PARAMS>", "    <Loop length=\"1\" />\n  ");
+        }),
+        style, StgAssumptionFamily::ElementLoopStartPattern);
+
+    assertBlocked(
+        "R2 P1-2c: <Loop length=1 number=abc/> malformed number attribute rejected fail-closed",
+        mutateTree(base.bytes, [](roottree::Node& root) {
+            auto* cd = findChild(*findChild(*findChild(*findStyleSession(root), "Var1.scn"), "Bass.pdc"),
+                                 "ClipDescription.xml");
+            (void)insertBefore(cd->payload, "</PARAMS>", "    <Loop length=\"1\" number=\"abc\" />\n  ");
+        }),
+        style, StgAssumptionFamily::ElementLoopStartPattern);
+
+    // ── R2 P1-3: Unconditional unified path redaction across ALL resource_manifest.json strings ──
+    {
+        CanonicalStyle userBankStyle = style;
+        userBankStyle.elements[3u].cvs[0u].tracks[0u].sound.bankMsb = 121;
+        userBankStyle.elements[3u].cvs[0u].tracks[0u].sound.bankLsb = 64;
+        userBankStyle.elements[3u].cvs[0u].tracks[0u].sound.program = 1;
+
+        const auto mLinux = resolveResourceDependencies(
+            userBankStyle, {{{121, 64, 1}, "/home/alice/private"}});
+        const std::string jLinux = formatManifestJson(mLinux);
+        CHECK("R2 P1-3a: formatManifestJson unconditionally redacts Linux /home/alice/private in observedSlot",
+              jLinux.find("/home/alice/private") == std::string::npos &&
+                  jLinux.find("alice") == std::string::npos &&
+                  jLinux.find("<redacted-path>") != std::string::npos);
+
+        const auto mWin = resolveResourceDependencies(
+            userBankStyle, {{{121, 64, 1}, "C:\\secret\\style.stg"}});
+        const std::string jWin = formatManifestJson(mWin);
+        CHECK("R2 P1-3b: formatManifestJson unconditionally redacts Windows C:\\secret\\style.stg in observedSlot",
+              jWin.find("C:") == std::string::npos &&
+                  jWin.find("secret") == std::string::npos &&
+                  jWin.find("<redacted-path>") != std::string::npos);
+
+        const std::vector<std::string> adversarialPaths = {
+            "/srv/private/bank.pcg",
+            "/opt/studio/secrets/style.stg",
+            "~/Documents/private.stg",
+            "file:///etc/passwd",
+            "\\\\corp-nas\\share\\style.stg",
+            "D:/private/demo.stg"
+        };
+        bool allAdversarialRedacted = true;
+        for (const auto& p : adversarialPaths) {
+            const auto mAdv = resolveResourceDependencies(userBankStyle, {{{121, 64, 1}, p}});
+            const std::string jAdv = formatManifestJson(mAdv);
+            if (jAdv.find("<redacted-path>") == std::string::npos ||
+                jAdv.find("private") != std::string::npos ||
+                jAdv.find("passwd") != std::string::npos ||
+                jAdv.find("corp-nas") != std::string::npos ||
+                jAdv.find("secrets") != std::string::npos ||
+                jAdv.find("Documents") != std::string::npos) {
+                allAdversarialRedacted = false;
+            }
+        }
+        CHECK("R2 P1-3c: formatManifestJson redacts /srv, arbitrary POSIX, ~/, file://, UNC, and Windows drive paths",
+              allAdversarialRedacted);
+
+        const auto mPreserve = resolveResourceDependencies(
+            userBankStyle, {{{121, 64, 1}, "caf\xc3\xa9 meter 4/4"}});
+        const std::string jPreserve = formatManifestJson(mPreserve);
+        CHECK("R2 P1-3d: formatManifestJson preserves valid UTF-8 and numeric ratios like 4/4",
+              jPreserve.find("caf\xc3\xa9 meter 4/4") != std::string::npos &&
+                  jPreserve.find("<redacted-path>") == std::string::npos);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1220,6 +1335,7 @@ int main() {
     testAll10UnsafeTemplateAssumptionFamilies();
     testCliAndGuiDiagnosticsSurfacing();
     testRound1ReviewP1Regressions();
+    testRound2ReviewP1Regressions();
 
     std::printf("\n=== NF-12A Stream 3 Template Hardening Test Summary ===\n");
     std::printf("Passed: %d, Failed: %d\n", g_passes, g_failures);

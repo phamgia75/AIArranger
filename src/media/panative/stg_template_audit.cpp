@@ -336,6 +336,14 @@ bool containsForbiddenSoundArtifactNode(const Node& node, const std::string& pat
     return false;
 }
 
+bool isPathLeftBoundary(const std::string& s, size_t pos) noexcept {
+    if (pos == 0u) {
+        return true;
+    }
+    const char prev = s[pos - 1u];
+    return isPathTokenTerminator(prev) || prev == '=' || prev == ':' || prev == '(' || prev == '[' || prev == '{';
+}
+
 bool matchHostPathPrefixAt(const std::string& lower, size_t pos, size_t& matchedLenOut) {
     // Construct host-path patterns dynamically without embedding literal host-path substrings.
     static const std::vector<std::pair<std::string, bool>> kPatterns = {
@@ -344,15 +352,18 @@ bool matchHostPathPrefixAt(const std::string& lower, size_t pos, size_t& matched
         {std::string("/") + "private" + "/" + "tmp" + "/", false},
         {std::string("/") + "var" + "/" + "folders" + "/", false},
         {std::string("/") + "home" + "/", false},
+        {std::string("/") + "srv" + "/", false},
         {std::string("users") + "/", true},
         {std::string("users") + "\\", true},
         {std::string("tmp") + "/", true},
-        {std::string("tmp") + "\\", true}
+        {std::string("tmp") + "\\", true},
+        {std::string("file") + "://", true}
     };
 
-    const bool leftBoundary = (pos == 0u || !isAsciiWordChar(lower[pos - 1u]));
+    const bool leftWordBoundary = (pos == 0u || !isAsciiWordChar(lower[pos - 1u]));
+    const bool leftPathBoundary = isPathLeftBoundary(lower, pos);
     for (const auto& [pat, needBoundary] : kPatterns) {
-        if (needBoundary && !leftBoundary) {
+        if (needBoundary && !leftWordBoundary) {
             continue;
         }
         if (pos + pat.size() <= lower.size() && lower.compare(pos, pat.size(), pat) == 0) {
@@ -360,13 +371,59 @@ bool matchHostPathPrefixAt(const std::string& lower, size_t pos, size_t& matched
             return true;
         }
     }
+    // Tilde home path (~/ or ~\) on a left path boundary.
+    if (leftPathBoundary && pos + 2u <= lower.size() &&
+        lower[pos] == '~' && (lower[pos + 1u] == '/' || lower[pos + 1u] == '\\')) {
+        matchedLenOut = 2u;
+        return true;
+    }
     // Windows drive path (e.g. C:\ or D:/) on a left word boundary.
-    if (leftBoundary && pos + 3u <= lower.size() &&
+    if (leftWordBoundary && pos + 3u <= lower.size() &&
         std::isalpha(static_cast<unsigned char>(lower[pos])) != 0 &&
         lower[pos + 1u] == ':' &&
         (lower[pos + 2u] == '\\' || lower[pos + 2u] == '/')) {
         matchedLenOut = 3u;
         return true;
+    }
+    // UNC path (\\server\...) on a left path boundary, requiring a hostname/share character after '\\'.
+    if (leftPathBoundary && pos + 3u <= lower.size() &&
+        lower[pos] == '\\' && lower[pos + 1u] == '\\' &&
+        (isAsciiWordChar(lower[pos + 2u]) || lower[pos + 2u] == '-' || lower[pos + 2u] == '.')) {
+        matchedLenOut = 3u;
+        return true;
+    }
+    // Arbitrary non-numeric-ratio multi-segment absolute POSIX path (/seg1/seg2...) on a left path boundary.
+    if (leftPathBoundary && pos < lower.size() && lower[pos] == '/') {
+        size_t end = pos;
+        while (end < lower.size() && !isPathTokenTerminator(lower[end])) {
+            ++end;
+        }
+        size_t segCount = 0u;
+        bool anyNonDigit = false;
+        size_t cur = pos;
+        while (cur < end) {
+            while (cur < end && lower[cur] == '/') {
+                ++cur;
+            }
+            const size_t segStart = cur;
+            while (cur < end && lower[cur] != '/' && lower[cur] != '\\') {
+                const auto u = static_cast<unsigned char>(lower[cur]);
+                if (std::isdigit(u) == 0) {
+                    anyNonDigit = true;
+                }
+                ++cur;
+            }
+            if (cur > segStart) {
+                ++segCount;
+            }
+            if (cur < end && lower[cur] == '\\') {
+                break;
+            }
+        }
+        if (segCount >= 2u && anyNonDigit) {
+            matchedLenOut = end - pos;
+            return true;
+        }
     }
     return false;
 }
@@ -1769,7 +1826,8 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                                   const std::string& path,
                                   const stgxml::Element& root,
                                   const CanonicalElement* sourceElement,
-                                  bool isEmbeddedPad) {
+                                  bool isEmbeddedPad,
+                                  bool isPatchedTrack) {
     const std::string base = path + " CLIP";
     const StgAssumptionFamily defaultFamily =
         isEmbeddedPad ? StgAssumptionFamily::EmbeddedResourcesAndHold
@@ -1799,6 +1857,7 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
 
     bool sawResource = false;
     bool sawParams = false;
+    unsigned sawChordTable = 0u;
 
     for (const auto& ch : root.children) {
         if (ch.name == "RESOURCE") {
@@ -1917,24 +1976,23 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                         const bool lenMatches =
                             hasLen && sourceElement->bars > 0 &&
                             loopLen == static_cast<unsigned>(sourceElement->bars);
-                        const bool numMatches = !stgxml::attr(p, "number") || (hasNum && loopNum == expectedNum);
+                        const bool numMatches = hasNum && loopNum == expectedNum;
                         if (lenMatches && numMatches && clean) {
                             rec.add(pPath,
-                                    "length=" + std::to_string(loopLen) +
-                                        (hasNum ? (",number=" + std::to_string(loopNum)) : ""),
+                                    "length=" + std::to_string(loopLen) + ",number=" + std::to_string(loopNum),
                                     StgFieldCategory::ElementSpecific, false,
                                     StgCompatibilityVerdict::Compatible, StgAssumptionFamily::None,
                                     "PadClip Loop length/mode matches canonical element bar count and loop flag");
                         } else if (!lenMatches || !numMatches) {
                             rec.add(pPath,
-                                    "length=" + (stgxml::attr(p, "length") ? *stgxml::attr(p, "length") : "?") +
-                                        ",number=" + (stgxml::attr(p, "number") ? *stgxml::attr(p, "number") : "?"),
+                                    "length=" + (stgxml::attr(p, "length") ? *stgxml::attr(p, "length") : "<missing>") +
+                                        ",number=" + (stgxml::attr(p, "number") ? *stgxml::attr(p, "number") : "<missing>"),
                                     StgFieldCategory::ElementSpecific, false,
                                     StgCompatibilityVerdict::BlockedContradiction,
                                     StgAssumptionFamily::ElementLoopStartPattern,
-                                    "PadClip Loop@length/@number contradicts canonical element bars=" +
+                                    "PadClip Loop@length/@number missing, malformed, or contradicts canonical element bars=" +
                                         std::to_string(sourceElement->bars) +
-                                        (sourceElement->loop ? " (loop)" : " (oneShot)"));
+                                        (sourceElement->loop ? " (loop: expected number=0)" : " (oneShot: expected number=1)"));
                         }
                     }
                 } else if (p.name == "Pattern") {
@@ -1960,6 +2018,7 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                                 "embedded PadSet CHORD_TABLE is unverified");
                         continue;
                     }
+                    ++sawChordTable;
                     if (!seenUniqueParams.insert(p.name).second) {
                         rec.add(pPath, "duplicate", StgFieldCategory::CvSpecific, false,
                                 StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::ChordTable,
@@ -2303,6 +2362,10 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
         rec.add(base + "/PARAMS", "missing", defaultCat, false,
                 StgCompatibilityVerdict::BlockedContradiction, defaultFamily,
                 "PadClip ClipDescription.xml missing required PARAMS block");
+    } else if (!isEmbeddedPad && isPatchedTrack && sawChordTable == 0u) {
+        rec.add(base + "/PARAMS/CHORD_TABLE", "missing", StgFieldCategory::CvSpecific, false,
+                StgCompatibilityVerdict::BlockedContradiction, StgAssumptionFamily::ChordTable,
+                "UNSAFE_TEMPLATE_CHORD_TABLE: patched PadClip PARAMS missing required exact-once CHORD_TABLE block");
     }
 }
 
@@ -2507,7 +2570,7 @@ void auditEmbeddedPadSet(AuditRecorder& rec, const Node& padSetNode, const std::
                                 StgAssumptionFamily::EmbeddedResourcesAndHold,
                                 "malformed embedded Pad ClipDescription.xml");
                     } else {
-                        auditTrackPadClipDescription(rec, lPath, clipXml, nullptr, true);
+                        auditTrackPadClipDescription(rec, lPath, clipXml, nullptr, true, false);
                     }
                 } else if (leaf.kind == Node::Leaf && leaf.name == "Main.mid") {
                     auditMidiLeafFindings(rec, lPath, leaf.payload, StgFieldCategory::ResourceSpecific,
@@ -3057,7 +3120,10 @@ const char* stgAssumptionFamilyName(StgAssumptionFamily family) noexcept {
     return "Family10_UnknownExtensionsAndScenes";
 }
 
-std::string sanitizeDiagnosticText(const std::string& raw, size_t maxLen) {
+std::string sanitizeDiagnosticText(
+    const std::string& raw,
+    size_t maxLen,
+    bool preserveBytesForJsonEscape) {
     const std::string lower = toLowerAscii(raw);
     std::string redacted;
     redacted.reserve(raw.size());
@@ -3074,16 +3140,33 @@ std::string sanitizeDiagnosticText(const std::string& raw, size_t maxLen) {
             continue;
         }
         const auto c = static_cast<unsigned char>(raw[i]);
-        if (c >= 0x20u && c <= 0x7Eu) {
+        const size_t n = utf8Length(raw, i);
+        if (n > 1u) {
+            redacted.append(raw, i, n);
+            i += n;
+        } else if (n == 1u && c >= 0x20u && c <= 0x7Eu) {
             redacted.push_back(static_cast<char>(c));
+            ++i;
+        } else if (preserveBytesForJsonEscape) {
+            redacted.push_back(raw[i]);
+            ++i;
         } else {
             redacted.push_back('?');
+            ++i;
         }
-        ++i;
     }
 
     if (redacted.size() > maxLen) {
-        redacted.resize(maxLen);
+        size_t cut = 0u;
+        while (cut < redacted.size()) {
+            const size_t n = utf8Length(redacted, cut);
+            const size_t step = (n > 0u) ? n : 1u;
+            if (cut + step > maxLen) {
+                break;
+            }
+            cut += step;
+        }
+        redacted.resize(cut);
         redacted += "...";
     }
     return redacted;
@@ -3502,7 +3585,8 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
                                                     "malformed track ClipDescription.xml");
                                         } else {
                                             auditTrackPadClipDescription(
-                                                rec, lPath, pdcXml, srcEl.present ? &srcEl : nullptr, false);
+                                                rec, lPath, pdcXml, srcEl.present ? &srcEl : nullptr, false,
+                                                isPatchedTrack);
                                         }
                                     } else if (leaf.kind == Node::Leaf && leaf.name == "Main.mid") {
                                         auditMidiLeafFindings(rec, lPath, leaf.payload,

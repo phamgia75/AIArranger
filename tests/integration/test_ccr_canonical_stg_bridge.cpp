@@ -951,18 +951,11 @@ void testEndToEndSyntheticSff1ToNativeStg() {
     auto* var1BassClipXml = findChild(*var1Bass, "ClipDescription.xml");
     CHECK("Var1/Bass ClipDescription.xml located", var1BassClipXml != nullptr);
     {
+        CHECK("Var1/Bass ClipDescription.xml already carries uniform CV1 CHORD_TABLE",
+              var1BassClipXml->payload.find("<CHORD_TABLE>") != std::string::npos);
         const auto pos = var1BassClipXml->payload.find("</PARAMS>");
         CHECK("Var1/Bass ClipDescription.xml has </PARAMS>", pos != std::string::npos);
-        var1BassClipXml->payload.insert(pos,
-            "    <CHORD_TABLE>\n"
-            "      <Aug cv=\"1\" /><Aug7 cv=\"1\" /><Augmaj7 cv=\"1\" />\n"
-            "      <Dim cv=\"1\" /><Dim7 cv=\"1\" /><Dimmaj7 cv=\"1\" />\n"
-            "      <Dom7 cv=\"1\" /><Dom7b5 cv=\"1\" /><Dom7sus4 cv=\"1\" />\n"
-            "      <Maj cv=\"1\" /><Maj6 cv=\"1\" /><Maj7 cv=\"1\" /><Maj7b5 cv=\"1\" /><Maj7sus4 cv=\"1\" />\n"
-            "      <MajNo3 cv=\"1\" /><MajNo3No5 cv=\"1\" /><Majb5 cv=\"1\" />\n"
-            "      <Min cv=\"1\" /><Min6 cv=\"1\" /><Min7 cv=\"1\" /><Min7b5 cv=\"1\" /><Minmaj7 cv=\"1\" />\n"
-            "      <Sus2 cv=\"1\" /><Sus4 cv=\"1\" />\n"
-            "    </CHORD_TABLE>\n  ");
+        var1BassClipXml->payload.insert(pos, "    <Pitch transposition=\"0\" />\n  ");
     }
     const std::string expectedBassClipXml = var1BassClipXml->payload;
 

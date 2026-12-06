@@ -406,6 +406,35 @@ StgBuildResult buildStructuralStg(const CanonicalStyle& s) {
                      static_cast<uint8_t>(t.sound.bankLsb),
                      static_cast<uint8_t>(t.sound.program)},
                     {}, 1u, static_cast<uint32_t>(s.tempoBpm));
+                // Emit exact-once complete 24-entry uniform CV1-only CHORD_TABLE inside each
+                // style track PadClip ClipDescription.xml so structurally built .stg files satisfy
+                // NF-12A Family 4 mandatory CHORD_TABLE invariants without modifying kst_builders.h.
+                if (Node* padDesc = child(pad, "ClipDescription.xml")) {
+                    static const char* kUniformCv1ChordNames[] = {
+                        "Aug", "Aug7", "Augmaj7",
+                        "Dim", "Dim7", "Dimmaj7",
+                        "Dom7", "Dom7b5", "Dom7sus4",
+                        "Maj", "Maj6", "Maj7", "Maj7b5", "Maj7sus4", "MajNo3", "MajNo3No5", "Majb5",
+                        "Min", "Min6", "Min7", "Min7b5", "Minmaj7",
+                        "Sus2", "Sus4"
+                    };
+                    build::detail::X chordTable{"CHORD_TABLE", {}, {}};
+                    for (const char* chordName : kUniformCv1ChordNames) {
+                        chordTable.kids.push_back({chordName, {{"cv", "1"}}, {}});
+                    }
+                    const build::detail::X padXml = build::detail::clip(
+                        "PadClip", "4", {{"name", "Main.mid"}},
+                        {build::detail::ts1(),
+                         {"Start", {{"fineSlide", "0"}}, {}},
+                         {"MidiEffect",
+                          {{"attenuation", "5"}, {"deltatime", "5"}, {"interval", "0"},
+                           {"repetitions", "1"}, {"type", "0"}, {"wetonly", "no"}},
+                          {}},
+                         build::detail::eq(),
+                         build::detail::tuning0(),
+                         chordTable});
+                    padDesc->payload = build::detail::xml(padXml);
+                }
                 child(pad, "Main.mid")->payload = std::move(bytes);
                 scene->children.push_back(build::detail::branch(name, std::move(pad.children)));
                 xml.kids.push_back(
