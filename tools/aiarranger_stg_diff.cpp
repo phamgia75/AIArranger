@@ -24,6 +24,7 @@
 #include <fcntl.h>
 #include <string_view>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <stdio.h> // renameatx_np, RENAME_EXCL
@@ -477,6 +478,34 @@ bool createBackupInPlaceAt(
         }
     }
 
+    // P2 #1: Preserve exact permissions and timestamps on the fallback copy backup BEFORE
+    // publishing any file, failing closed if metadata cannot be faithfully reproduced.
+    const mode_t origMode = srcSt.st_mode & static_cast<mode_t>(07777);
+    if (::fchmod(rawBakFd, origMode) != 0) {
+        const int cherr = errno;
+        (void)::close(rawBakFd);
+        return failBackupCopy("Failed preserving backup permissions (fchmod): " + std::string(std::strerror(cherr)));
+    }
+    struct stat bakSt {};
+    if (::fstat(rawBakFd, &bakSt) != 0 || (bakSt.st_mode & static_cast<mode_t>(07777)) != origMode) {
+        (void)::close(rawBakFd);
+        return failBackupCopy("Refused: backup copy permissions could not be verified before publication (" +
+                              destFileName + ")");
+    }
+    struct timespec origTimes[2] {};
+#ifdef __APPLE__
+    origTimes[0] = srcSt.st_atimespec;
+    origTimes[1] = srcSt.st_mtimespec;
+#else
+    origTimes[0] = srcSt.st_atim;
+    origTimes[1] = srcSt.st_mtim;
+#endif
+    if (::futimens(rawBakFd, origTimes) != 0) {
+        const int uterr = errno;
+        (void)::close(rawBakFd);
+        return failBackupCopy("Failed preserving backup timestamps (futimens): " + std::string(std::strerror(uterr)));
+    }
+
     std::string syncErr;
     if (!fsyncFdChecked(rawBakFd, syncErr, "backup copy file")) {
         (void)::close(rawBakFd);
@@ -488,11 +517,12 @@ bool createBackupInPlaceAt(
     }
     srcFd.reset();
 
-    // Verify live destination was not swapped during backup copy.
+    // Verify live destination was not swapped (nor had mode changed) during backup copy.
     struct stat afterSt {};
     if (::fstatat(dirFd, destFileName.c_str(), &afterSt, AT_SYMLINK_NOFOLLOW) != 0 ||
         !S_ISREG(afterSt.st_mode) ||
-        !FileIdentity{true, afterSt.st_dev, afterSt.st_ino}.matches(expectedDestId)) {
+        !FileIdentity{true, afterSt.st_dev, afterSt.st_ino}.matches(expectedDestId) ||
+        (afterSt.st_mode & static_cast<mode_t>(07777)) != origMode) {
         return failBackupCopy("Refused: destination target changed during backup copy (" + destFileName + ")");
     }
     if (!fsyncFdChecked(dirFd, syncErr, "destination directory after backup copy")) {

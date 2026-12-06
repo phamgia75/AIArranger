@@ -564,7 +564,7 @@ void testSuite2XmlAndParamsDiff(const std::string& baseBytes) {
     bool foundXmlTextChange = false;
     for (const auto& c : r.xmlDiff.changes) {
         if (c.changeKind == "text_changed" &&
-            c.elementPath == "/SCENE/PARAMS/CHORD_TABLE/#text" &&
+            c.elementPath == "SCENE::PARAMS::CHORD_TABLE::#text" &&
             c.baselineValue == "0,4,7,11" && c.variantValue == "0,3,7,10") {
             foundXmlTextChange = true;
         }
@@ -670,16 +670,16 @@ void testSuite3CvElementAndRootTreeDiff(const std::string& baseBytes) {
     bool sawDup0 = false;
     bool sawDup1 = false;
     for (const auto& d : r.rootTreeDiff.deltas) {
-        if (d.path.find("/Var1.scn/CV2.pdc") != std::string::npos && d.changeKind == "added") {
+        if (d.path.find("::Var1.scn::CV2.pdc") != std::string::npos && d.changeKind == "added") {
             sawCv2AddedInRoot = true;
         }
         if (d.changeKind == "reordered" || d.changeKind == "bytes_and_order_changed") {
             sawReorderedInRoot = true;
         }
-        if (d.path.find("/Var1.scn/Dup.bin[0]") != std::string::npos) {
+        if (d.path.find("::Var1.scn::Dup.bin[0]") != std::string::npos) {
             sawDup0 = true;
         }
-        if (d.path.find("/Var1.scn/Dup.bin[1]") != std::string::npos) {
+        if (d.path.find("::Var1.scn::Dup.bin[1]") != std::string::npos) {
             sawDup1 = true;
         }
     }
@@ -802,7 +802,7 @@ void testSuite4MidiSysexAndTimingDiff(const std::string& baseBytes) {
     bool foundLongVlqDiff = false;
     bool foundChannelDeltas = false;
     for (const auto& ld : r.midiSysexDiff.leafDiffs) {
-        if (ld.leafPath.find("Intro1.scn/Drum.pdc/Main.mid") != std::string::npos) {
+        if (ld.leafPath.find("Intro1.scn::Drum.pdc::Main.mid") != std::string::npos) {
             for (const auto& sd : ld.sysexDeltas) {
                 if (sd.changeKind == "modified" && sd.trackIdx == 0 && sd.absTick == 0 &&
                     sd.korgClass == "KORG_SYSEX_F0_42_7F" &&
@@ -843,7 +843,7 @@ void testSuite4MidiSysexAndTimingDiff(const std::string& baseBytes) {
 
     bool foundTimingDiff = false;
     for (const auto& td : r.timingDiff.leafDiffs) {
-        if (td.leafPath.find("Intro1.scn/Drum.pdc/Main.mid") != std::string::npos) {
+        if (td.leafPath.find("Intro1.scn::Drum.pdc::Main.mid") != std::string::npos) {
             const bool hasTempo = std::find(td.changedFields.begin(), td.changedFields.end(), "tempos") != td.changedFields.end();
             const bool hasSpan = std::find(td.changedFields.begin(), td.changedFields.end(), "trackSpans") != td.changedFields.end();
             foundTimingDiff = hasTempo && hasSpan && td.baseline.ppqn == 384 && td.variant.ppqn == 384;
@@ -882,7 +882,7 @@ void testSuite5FactoryResourceRefDiff(const std::string& baseBytes) {
     bool foundTick0 = false;
     bool foundInClip = false;
     for (const auto& d : r.resourceRefDiff.deltas) {
-        if (d.leafPath.find("Var2.scn/Drum.pdc/Main.mid") != std::string::npos) {
+        if (d.leafPath.find("Var2.scn::Drum.pdc::Main.mid") != std::string::npos) {
             if (d.scope == "tick0" && d.changeKind == "changed" &&
                 d.baselineMsb == 120 && d.baselineLsb == 0 && d.baselineProgram == 0 &&
                 d.variantMsb == 120 && d.variantLsb == 0 && d.variantProgram == 8) {
@@ -1379,16 +1379,16 @@ void testSuite8ReviewP1Regressions(const std::string& baseBytes) {
         bool sawLitBracket = false;
         bool sawLitPercent = false;
         for (const auto& d : r.rootTreeDiff.deltas) {
-            if (d.path.find("/Var1.scn/x[0]") != std::string::npos && d.changeKind == "added") {
+            if (d.path.find("::Var1.scn::x[0]") != std::string::npos && d.changeKind == "added") {
                 sawX0 = true;
             }
-            if (d.path.find("/Var1.scn/x[1]") != std::string::npos && d.changeKind == "added") {
+            if (d.path.find("::Var1.scn::x[1]") != std::string::npos && d.changeKind == "added") {
                 sawX1 = true;
             }
-            if (d.path.find("/Var1.scn/x%5B0%5D") != std::string::npos && d.changeKind == "added") {
+            if (d.path.find("::Var1.scn::x%5B0%5D") != std::string::npos && d.changeKind == "added") {
                 sawLitBracket = true;
             }
-            if (d.path.find("/Var1.scn/a%25b") != std::string::npos && d.changeKind == "added") {
+            if (d.path.find("::Var1.scn::a%25b") != std::string::npos && d.changeKind == "added") {
                 sawLitPercent = true;
             }
         }
@@ -1414,17 +1414,17 @@ void testSuite8ReviewP1Regressions(const std::string& baseBytes) {
         bool sawMixedReorder = false;
         for (const auto& c : r.xmlDiff.changes) {
             if (c.leafPath.find("Mixed1.xml") != std::string::npos &&
-                c.elementPath == "/a/#text[0]" && c.changeKind == "text_changed" &&
+                c.elementPath == "a::#text[0]" && c.changeKind == "text_changed" &&
                 c.baselineValue == "before" && c.variantValue == "after") {
                 sawText0Swap = true;
             }
             if (c.leafPath.find("Mixed1.xml") != std::string::npos &&
-                c.elementPath == "/a/#text[1]" && c.changeKind == "text_changed" &&
+                c.elementPath == "a::#text[1]" && c.changeKind == "text_changed" &&
                 c.baselineValue == "after" && c.variantValue == "before") {
                 sawText1Swap = true;
             }
             if (c.leafPath.find("Mixed2.xml") != std::string::npos &&
-                c.elementPath == "/a" && c.changeKind == "mixed_content_reordered" &&
+                c.elementPath == "a" && c.changeKind == "mixed_content_reordered" &&
                 c.baselineValue == "#text,<b>" && c.variantValue == "<b>,#text") {
                 sawMixedReorder = true;
             }
@@ -1528,7 +1528,7 @@ void testSuite8ReviewP1Regressions(const std::string& baseBytes) {
         const StgDiffReport r = diffStgBytes(encodeTree(bTree.root), encodeTree(vTree.root));
         bool sawExactNoteOffs = false;
         for (const auto& ld : r.midiSysexDiff.leafDiffs) {
-            if (ld.leafPath.find("Var3.scn/Drum.pdc/Main.mid") != std::string::npos) {
+            if (ld.leafPath.find("Var3.scn::Drum.pdc::Main.mid") != std::string::npos) {
                 sawExactNoteOffs =
                     ld.channelEventDeltasTruncated &&
                     ld.channelEventDeltas.size() == 2048u &&
@@ -1731,12 +1731,12 @@ void testSuite9Round2ReviewRegressions(const std::string& baseBytes) {
         bool sawRun1 = false;
         for (const auto& c : r.xmlDiff.changes) {
             if (c.leafPath.find("MixedWs.xml") != std::string::npos &&
-                c.elementPath == "/a/#text[0]" && c.changeKind == "text_changed" &&
+                c.elementPath == "a::#text[0]" && c.changeKind == "text_changed" &&
                 c.baselineValue == "x " && c.variantValue == "x") {
                 sawRun0 = true;
             }
             if (c.leafPath.find("MixedWs.xml") != std::string::npos &&
-                c.elementPath == "/a/#text[1]" && c.changeKind == "text_changed" &&
+                c.elementPath == "a::#text[1]" && c.changeKind == "text_changed" &&
                 c.baselineValue == " y" && c.variantValue == "y") {
                 sawRun1 = true;
             }
@@ -1833,24 +1833,24 @@ void testSuite10Round3ReviewRegressions(const std::string& baseBytes) {
         const std::string json = formatStgDiffJson(r);
         const std::string md = formatStgDiffMarkdown(r);
 
-        CHECK("R3 P1 #1: JSON preserves /Root/Variation, /Root/Intro, /Root/StyleClip and XML paths unredacted",
+        CHECK("R3 P1 #1: JSON preserves Root::Variation, Root::Intro, Root::StyleClip and XML paths unredacted",
               isValidJson(json) &&
-              json.find("\"/Root/Variation\"") != std::string::npos &&
-              json.find("\"/Root/Intro\"") != std::string::npos &&
-              json.find("\"/Root/Variation/Desc.xml\"") != std::string::npos &&
-              json.find("\"/Root/Intro/Desc.xml\"") != std::string::npos &&
-              json.find("\"/Root/StyleClip/Desc.xml\"") != std::string::npos &&
-              json.find("\"/Root/Variation/@meter\"") != std::string::npos &&
-              json.find("\"/Root/Intro/@meter\"") != std::string::npos &&
+              json.find("\"Root::Variation\"") != std::string::npos &&
+              json.find("\"Root::Intro\"") != std::string::npos &&
+              json.find("\"Root::Variation::Desc.xml\"") != std::string::npos &&
+              json.find("\"Root::Intro::Desc.xml\"") != std::string::npos &&
+              json.find("\"Root::StyleClip::Desc.xml\"") != std::string::npos &&
+              json.find("\"Root::Variation::@meter\"") != std::string::npos &&
+              json.find("\"Root::Intro::@meter\"") != std::string::npos &&
               json.find("[REDACTED_PATH]") == std::string::npos);
 
-        CHECK("R3 P1 #1: Markdown preserves /Root/Variation, /Root/Intro, /Root/StyleClip unredacted",
+        CHECK("R3 P1 #1: Markdown preserves Root::Variation, Root::Intro, Root::StyleClip unredacted",
               isValidUtf8(md) &&
-              md.find("`/Root/Variation`") != std::string::npos &&
-              md.find("`/Root/Intro`") != std::string::npos &&
-              md.find("`/Root/Variation/Desc.xml`") != std::string::npos &&
-              md.find("`/Root/Intro/Desc.xml`") != std::string::npos &&
-              md.find("`/Root/StyleClip/Desc.xml`") != std::string::npos &&
+              md.find("`Root::Variation`") != std::string::npos &&
+              md.find("`Root::Intro`") != std::string::npos &&
+              md.find("`Root::Variation::Desc.xml`") != std::string::npos &&
+              md.find("`Root::Intro::Desc.xml`") != std::string::npos &&
+              md.find("`Root::StyleClip::Desc.xml`") != std::string::npos &&
               md.find("[REDACTED_PATH]") == std::string::npos);
     }
 
@@ -1928,26 +1928,26 @@ void testSuite10Round3ReviewRegressions(const std::string& baseBytes) {
         bool sawWsMixed1 = false;
         for (const auto& c : r.xmlDiff.changes) {
             if (c.leafPath.find("WsOnly.xml") != std::string::npos) {
-                if (c.elementPath == "/a/#text" && c.changeKind == "text_removed" &&
+                if (c.elementPath == "a::#text" && c.changeKind == "text_removed" &&
                     c.baselineValue == " " && c.variantValue.empty()) {
                     sawWsOnlyTextRemoved = true;
                 }
-                if (c.elementPath == "/a" && c.changeKind == "mixed_content_reordered" &&
+                if (c.elementPath == "a" && c.changeKind == "mixed_content_reordered" &&
                     c.baselineValue == "<b>,#text,<c>" && c.variantValue == "<b>,<c>") {
                     sawWsOnlySeqChange = true;
                 }
             }
             if (c.leafPath.find("WsDiff.xml") != std::string::npos &&
-                c.elementPath == "/a/#text" && c.changeKind == "text_changed" &&
+                c.elementPath == "a::#text" && c.changeKind == "text_changed" &&
                 c.baselineValue == "\n  " && c.variantValue == " ") {
                 sawWsDiffChanged = true;
             }
             if (c.leafPath.find("WsMixed.xml") != std::string::npos) {
-                if (c.elementPath == "/a/#text[0]" && c.changeKind == "text_changed" &&
+                if (c.elementPath == "a::#text[0]" && c.changeKind == "text_changed" &&
                     c.baselineValue == "x " && c.variantValue == "x") {
                     sawWsMixed0 = true;
                 }
-                if (c.elementPath == "/a/#text[1]" && c.changeKind == "text_changed" &&
+                if (c.elementPath == "a::#text[1]" && c.changeKind == "text_changed" &&
                     c.baselineValue == " y" && c.variantValue == "y") {
                     sawWsMixed1 = true;
                 }
@@ -2051,6 +2051,203 @@ void testSuite10Round3ReviewRegressions(const std::string& baseBytes) {
     fs::remove_all(workDir, ec);
 }
 
+void testSuite11Round4ReviewRegressions(const std::string& baseBytes) {
+    std::printf("\n[Suite 11] Cross-model Round-4 review P1 #1..#3 + P2 #1 regressions\n");
+    const fs::path workDir = makeTempWorkDir("r4_reg");
+    const fs::path basePath = workDir / "base.stg";
+    CHECK("R4 setup: write baseline", writeFileBytes(basePath, baseBytes));
+
+    const std::string usersPrefix = std::string("/") + "Users" + "/";
+    const std::string tmpPrefix = std::string("/") + "tmp" + "/";
+
+    // R4 P1 #1: Adversarial RootTree & XML paths with Users->alice, tmp->secret, literal slash-Users-alice
+    // leaf, and slash-Users-evil.scn extra scene NEVER emit sensitive host-root substrings in JSON or Markdown
+    // while keeping every structured path distinct and lossless via "::" + "%2F".
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+
+        roottree::Node usersBranch;
+        usersBranch.kind = roottree::Node::Branch;
+        usersBranch.name = "Users";
+        usersBranch.children.push_back(build::detail::leaf("alice", "u1"));
+        usersBranch.children.push_back(build::detail::leaf("bob", "u2"));
+        usersBranch.children.push_back(build::detail::leaf("Desc.xml", "<Users><alice tag=\"ok\"/></Users>"));
+
+        roottree::Node tmpBranch;
+        tmpBranch.kind = roottree::Node::Branch;
+        tmpBranch.name = "tmp";
+        tmpBranch.children.push_back(build::detail::leaf("secret", "t1"));
+        tmpBranch.children.push_back(build::detail::leaf("Desc.xml", "<tmp><secret tag=\"ok\"/></tmp>"));
+
+        vTree.root.children.push_back(std::move(usersBranch));
+        vTree.root.children.push_back(std::move(tmpBranch));
+
+        auto* sess = getStyleSession(vTree.root);
+        auto* var1 = findChild(*sess, "Var1.scn");
+        var1->children.push_back(build::detail::leaf(usersPrefix + "alice", "lit_u"));
+        var1->children.push_back(build::detail::leaf(tmpPrefix + "secret", "lit_t"));
+
+        roottree::Node evilScn;
+        evilScn.kind = roottree::Node::Branch;
+        evilScn.name = usersPrefix + "evil.scn";
+        evilScn.children.push_back(build::detail::leaf("Marker.bin", "m1"));
+        sess->children.push_back(std::move(evilScn));
+
+        const StgDiffReport r = diffStgBytes(baseBytes, encodeTree(vTree.root));
+        const std::string json = formatStgDiffJson(r);
+        const std::string md = formatStgDiffMarkdown(r);
+
+        CHECK("R4 P1 #1: JSON keeps Users::alice, Users::bob, tmp::secret, %2F-escaped leaves distinct with 0 host-root substrings",
+              isValidJson(json) &&
+              json.find(usersPrefix) == std::string::npos &&
+              json.find(tmpPrefix) == std::string::npos &&
+              json.find("\"Users::alice\"") != std::string::npos &&
+              json.find("\"Users::bob\"") != std::string::npos &&
+              json.find("\"tmp::secret\"") != std::string::npos &&
+              json.find("Var1.scn::%2FUsers%2Falice") != std::string::npos &&
+              json.find("Var1.scn::%2Ftmp%2Fsecret") != std::string::npos &&
+              json.find("\"%2FUsers%2Fevil.scn\"") != std::string::npos &&
+              json.find("\"Users::alice::@tag\"") != std::string::npos &&
+              json.find("\"tmp::secret::@tag\"") != std::string::npos);
+
+        CHECK("R4 P1 #1: Markdown keeps structured paths distinct with 0 host-root substrings",
+              isValidUtf8(md) &&
+              md.find(usersPrefix) == std::string::npos &&
+              md.find(tmpPrefix) == std::string::npos &&
+              md.find("`Users::alice`") != std::string::npos &&
+              md.find("`tmp::secret`") != std::string::npos &&
+              md.find("%2FUsers%2Falice") != std::string::npos &&
+              md.find("%2Ftmp%2Fsecret") != std::string::npos);
+    }
+
+    // R4 P1 #2: Bare sensitive host roots (users, tmp, home, private-tmp, var-folders, ~/, file://, C:\)
+    // with NOTHING following the trailing slash are redacted in BOTH hypotheses and XML values.
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* var1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
+        const std::string bareHome = "/home/";
+        const std::string barePrivTmp = std::string("/private") + tmpPrefix;
+        const std::string bareVarFld = "/var/folders/";
+        const std::string bareTilde = "~/";
+        const std::string bareFile = "file://";
+        const std::string bareDrive = "C:\\";
+
+        var1->children.push_back(build::detail::leaf(
+            "BareRoots.xml",
+            "<PARAMS u=\"" + usersPrefix + "\" t=\"" + tmpPrefix + "\" h=\"" + bareHome +
+                "\" pt=\"" + barePrivTmp + "\" vf=\"" + bareVarFld + "\">" +
+                "bare " + usersPrefix + " and " + tmpPrefix + " and " + bareTilde +
+                " and " + bareFile + " and " + bareDrive + "</PARAMS>"));
+
+        StgDiffOptions opts;
+        opts.pairLabel = "r4_bare_roots";
+        opts.engineeringHypotheses = {
+            "Bare " + usersPrefix + " and " + tmpPrefix + " and " + barePrivTmp + " and " + bareVarFld
+        };
+        const StgDiffReport r = diffStgBytes(baseBytes, encodeTree(vTree.root), opts);
+        const std::string json = formatStgDiffJson(r);
+        const std::string md = formatStgDiffMarkdown(r);
+
+        auto noBareLeaks = [&](const std::string& text) {
+            return text.find(usersPrefix) == std::string::npos &&
+                   text.find(tmpPrefix) == std::string::npos &&
+                   text.find(bareHome) == std::string::npos &&
+                   text.find(barePrivTmp) == std::string::npos &&
+                   text.find(bareVarFld) == std::string::npos &&
+                   text.find(bareTilde) == std::string::npos &&
+                   text.find(bareFile) == std::string::npos &&
+                   text.find("C:\\") == std::string::npos &&
+                   text.find("[REDACTED_PATH]") != std::string::npos;
+        };
+
+        CHECK("R4 P1 #2: JSON redacts bare sensitive roots (users, tmp, home, private-tmp, var-folders, ~/, file://, C:\\)",
+              isValidJson(json) && noBareLeaks(json));
+        CHECK("R4 P1 #2: Markdown redacts bare sensitive roots (users, tmp, home, private-tmp, var-folders, ~/, file://, C:\\)",
+              isValidUtf8(md) && noBareLeaks(md));
+    }
+
+    // R4 P1 #3: Ordinary slash-separated values (1/2/3, 4/4, 12/8, 1/16, /2/3) are preserved verbatim
+    // while /srv/private/style.stg, /data/private/style.stg, embedded opt+users paths,
+    // abcC:\secret, and bare sensitive roots are ALL redacted.
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* var1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
+        const std::string srvPath = "/srv/private/style.stg";
+        const std::string dataPath = "/data/private/style.stg";
+        const std::string embOptUsers = std::string("source=/opt/project") + usersPrefix + "alice/file";
+        const std::string gluedWin = "abcC:\\secret";
+
+        var1->children.push_back(build::detail::leaf(
+            "ValuesAndPaths.xml",
+            "<PARAMS ratio=\"1/2/3\" meter=\"4/4\" sub=\"12/8\" div=\"1/16\" num=\"/2/3\" "
+                "srv=\"" + srvPath + "\" data=\"" + dataPath + "\" emb=\"" + embOptUsers +
+                "\" win=\"" + gluedWin + "\" bu=\"" + usersPrefix + "\" bt=\"" + tmpPrefix + "\">" +
+                "ratio=1/2/3 meter=4/4 leak=" + srvPath + " " + dataPath + " " + gluedWin + "</PARAMS>"));
+
+        const StgDiffReport r = diffStgBytes(baseBytes, encodeTree(vTree.root));
+        const std::string json = formatStgDiffJson(r);
+        const std::string md = formatStgDiffMarkdown(r);
+
+        auto noHostLeaks = [&](const std::string& text) {
+            return text.find("/srv/") == std::string::npos &&
+                   text.find("/data/") == std::string::npos &&
+                   text.find("/opt/project") == std::string::npos &&
+                   text.find("alice") == std::string::npos &&
+                   text.find("private") == std::string::npos &&
+                   text.find("secret") == std::string::npos &&
+                   text.find(usersPrefix) == std::string::npos &&
+                   text.find(tmpPrefix) == std::string::npos &&
+                   text.find("[REDACTED_PATH]") != std::string::npos;
+        };
+
+        CHECK("R4 P1 #3: JSON preserves 1/2/3, 4/4, 12/8, 1/16, /2/3 while redacting all host paths",
+              isValidJson(json) && noHostLeaks(json) &&
+              json.find("\"1/2/3\"") != std::string::npos &&
+              json.find("\"4/4\"") != std::string::npos &&
+              json.find("\"12/8\"") != std::string::npos &&
+              json.find("\"1/16\"") != std::string::npos &&
+              json.find("\"/2/3\"") != std::string::npos &&
+              json.find("ratio=1/2/3 meter=4/4") != std::string::npos);
+
+        CHECK("R4 P1 #3: Markdown preserves 1/2/3, 4/4, 12/8, 1/16, /2/3 while redacting all host paths",
+              isValidUtf8(md) && noHostLeaks(md) &&
+              md.find("`1/2/3`") != std::string::npos &&
+              md.find("`4/4`") != std::string::npos &&
+              md.find("`12/8`") != std::string::npos &&
+              md.find("`1/16`") != std::string::npos &&
+              md.find("`/2/3`") != std::string::npos);
+    }
+
+    // R4 P2 #1: Multi-output atomic --overwrite failure preserves existing first target's exact
+    // content and permissions with zero leftover backup/staging files.
+    {
+        const fs::path firstTarget = workDir / "first_existing.json";
+        const fs::path blockedDirTarget = workDir / "second_is_dir.md";
+        CHECK("R4 P2 #1: create first target & blocking directory",
+              writeFileBytes(firstTarget, "{\"sentinel\": 42}\n"));
+        fs::create_directory(blockedDirTarget);
+        CHECK("R4 P2 #1: chmod first target to 0640",
+              ::chmod(firstTarget.c_str(), static_cast<mode_t>(0640)) == 0);
+
+        std::string out;
+        const int rc = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+            "--json-out", firstTarget.string(), "--md-out", blockedDirTarget.string(),
+            "--overwrite"
+        }, out);
+        struct stat st {};
+        const bool statOk = (::stat(firstTarget.c_str(), &st) == 0);
+        CHECK("R4 P2 #1: failed multi-output --overwrite leaves first target content & mode 0640 intact with 0 leftovers",
+              rc != 0 && statOk &&
+              (st.st_mode & static_cast<mode_t>(07777)) == static_cast<mode_t>(0640) &&
+              readFileBytes(firstTarget) == "{\"sentinel\": 42}\n" &&
+              countTempOrBackupFiles(workDir) == 0);
+    }
+
+    std::error_code ec;
+    fs::remove_all(workDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -2071,6 +2268,7 @@ int main() {
     testSuite8ReviewP1Regressions(baseBytes);
     testSuite9Round2ReviewRegressions(baseBytes);
     testSuite10Round3ReviewRegressions(baseBytes);
+    testSuite11Round4ReviewRegressions(baseBytes);
 
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_passes, g_failures);
     return g_failures == 0 ? 0 : 1;

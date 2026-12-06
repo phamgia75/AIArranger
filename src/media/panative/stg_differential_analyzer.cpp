@@ -111,6 +111,12 @@ bool isPathStopDelimiter(char c) noexcept {
            c == ')' || c == ']' || c == '}' || c == '>' || c == '`';
 }
 
+bool isPathStartDelimiter(char c) noexcept {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
+           c == '=' || c == ':' || c == '(' || c == '[' || c == '{' ||
+           c == '"' || c == '\'' || c == ',' || c == ';' || c == '<' || c == '>';
+}
+
 bool startsWithCaseInsensitive(const std::string& s, size_t pos, const char* lowerPrefix) noexcept {
     const size_t len = std::strlen(lowerPrefix);
     if (pos + len > s.size()) {
@@ -364,14 +370,14 @@ std::string nodeKindName(roottree::Node::Kind k) {
     return "Unknown";
 }
 
-// ── Dimension 1 helpers: unambiguous percent-escaped RootTree paths (P1 #6) ──
+// ── Dimension 1 helpers: unambiguous non-slash "::" structured paths with %2F/%3A escaping ──
 
 std::string encodeRootTreePathSegment(const std::string& rawName) {
     static const char* kHex = "0123456789ABCDEF";
     std::string out;
     out.reserve(rawName.size());
     for (unsigned char c : rawName) {
-        if (c == '%' || c == '/' || c == '[' || c == ']' || c < 0x20u || c == 0x7Fu) {
+        if (c == '%' || c == '/' || c == ':' || c == '[' || c == ']' || c < 0x20u || c == 0x7Fu) {
             out += '%';
             out += kHex[(c >> 4) & 0x0Fu];
             out += kHex[c & 0x0Fu];
@@ -459,7 +465,7 @@ SubtreeDigest indexRootTreeRecursive(
             const size_t occ = seenCounts[child.name]++;
             seg += "[" + std::to_string(occ) + "]";
         }
-        const std::string childPath = isRoot ? ("/" + seg) : (parentPath + "/" + seg);
+        const std::string childPath = isRoot ? seg : (parentPath + "::" + seg);
         const SubtreeDigest childDigest =
             indexRootTreeRecursive(child, childPath, static_cast<int>(i), false, outMap);
 
@@ -570,7 +576,7 @@ void emitWholeXmlSubtree(
     for (const auto& [k, v] : elem.attrs) {
         XmlChange ac;
         ac.leafPath = leafPath;
-        ac.elementPath = elemPath + "/@" + k;
+        ac.elementPath = elemPath + "::@" + encodeRootTreePathSegment(k);
         ac.changeKind = added ? "attr_added" : "attr_removed";
         if (added) {
             ac.variantValue = v;
@@ -585,8 +591,8 @@ void emitWholeXmlSubtree(
         XmlChange tc;
         tc.leafPath = leafPath;
         tc.elementPath = (mixed.textRuns.size() == 1u)
-                             ? (elemPath + "/#text")
-                             : (elemPath + "/#text[" + std::to_string(i) + "]");
+                             ? (elemPath + "::#text")
+                             : (elemPath + "::#text[" + std::to_string(i) + "]");
         tc.changeKind = added ? "text_added" : "text_removed";
         if (added) {
             tc.variantValue = mixed.textRuns[i];
@@ -602,11 +608,11 @@ void emitWholeXmlSubtree(
     }
     std::map<std::string, size_t> tagIdx;
     for (const auto& c : elem.children) {
-        std::string seg = c.name;
+        std::string seg = encodeRootTreePathSegment(c.name);
         if (tagCounts[c.name] > 1) {
             seg += "[" + std::to_string(tagIdx[c.name]++) + "]";
         }
-        emitWholeXmlSubtree(leafPath, elemPath + "/" + seg, c, added, out);
+        emitWholeXmlSubtree(leafPath, elemPath + "::" + seg, c, added, out);
     }
 }
 
@@ -621,14 +627,14 @@ void diffXmlElements(
     auto vi = var.attrs.begin();
     while (bi != base.attrs.end() || vi != var.attrs.end()) {
         if (vi == var.attrs.end() || (bi != base.attrs.end() && bi->first < vi->first)) {
-            out.push_back({leafPath, elemPath + "/@" + bi->first, "attr_removed", bi->second, ""});
+            out.push_back({leafPath, elemPath + "::@" + encodeRootTreePathSegment(bi->first), "attr_removed", bi->second, ""});
             ++bi;
         } else if (bi == base.attrs.end() || vi->first < bi->first) {
-            out.push_back({leafPath, elemPath + "/@" + vi->first, "attr_added", "", vi->second});
+            out.push_back({leafPath, elemPath + "::@" + encodeRootTreePathSegment(vi->first), "attr_added", "", vi->second});
             ++vi;
         } else {
             if (bi->second != vi->second) {
-                out.push_back({leafPath, elemPath + "/@" + bi->first, "attr_changed", bi->second, vi->second});
+                out.push_back({leafPath, elemPath + "::@" + encodeRootTreePathSegment(bi->first), "attr_changed", bi->second, vi->second});
             }
             ++bi;
             ++vi;
@@ -641,8 +647,8 @@ void diffXmlElements(
     const size_t maxTextRuns = std::max(bMixed.textRuns.size(), vMixed.textRuns.size());
     for (size_t i = 0; i < maxTextRuns; ++i) {
         const std::string textPath = (maxTextRuns == 1u)
-                                         ? (elemPath + "/#text")
-                                         : (elemPath + "/#text[" + std::to_string(i) + "]");
+                                         ? (elemPath + "::#text")
+                                         : (elemPath + "::#text[" + std::to_string(i) + "]");
         if (i >= bMixed.textRuns.size()) {
             out.push_back({leafPath, textPath, "text_added", "", vMixed.textRuns[i]});
         } else if (i >= vMixed.textRuns.size()) {
@@ -708,8 +714,9 @@ void diffXmlElements(
         const auto& vList = vGroups[tag];
         const size_t maxCount = std::max(bList.size(), vList.size());
         for (size_t i = 0; i < maxCount; ++i) {
-            const std::string seg = (maxCount == 1) ? tag : (tag + "[" + std::to_string(i) + "]");
-            const std::string childPath = elemPath + "/" + seg;
+            const std::string encTag = encodeRootTreePathSegment(tag);
+            const std::string seg = (maxCount == 1) ? encTag : (encTag + "[" + std::to_string(i) + "]");
+            const std::string childPath = elemPath + "::" + seg;
             if (i >= bList.size()) {
                 emitWholeXmlSubtree(leafPath, childPath, *vList[i], true, out);
             } else if (i >= vList.size()) {
@@ -755,7 +762,8 @@ void collectParamsDescendants(
     std::map<std::string, ParamEntry>& out) {
     bool emittedForElem = false;
     for (const auto& [k, v] : elem.attrs) {
-        const std::string fullPath = currentPath + "/@" + k;
+        const std::string encK = encodeRootTreePathSegment(k);
+        const std::string fullPath = currentPath + "::@" + encK;
         const std::string key = leafPath + "\n" + fullPath;
         out[key] = {leafPath, fullPath, elem.name, "@" + k, v};
         emittedForElem = true;
@@ -765,7 +773,7 @@ void collectParamsDescendants(
         const std::string attrTag = (mixed.textRuns.size() == 1u)
                                         ? std::string("#text")
                                         : ("#text[" + std::to_string(i) + "]");
-        const std::string fullPath = currentPath + "/" + attrTag;
+        const std::string fullPath = currentPath + "::" + attrTag;
         const std::string key = leafPath + "\n" + fullPath;
         out[key] = {leafPath, fullPath, elem.name, attrTag, mixed.textRuns[i]};
         emittedForElem = true;
@@ -781,11 +789,11 @@ void collectParamsDescendants(
     }
     std::map<std::string, size_t> tagIdx;
     for (const auto& c : elem.children) {
-        std::string seg = c.name;
+        std::string seg = encodeRootTreePathSegment(c.name);
         if (tagCounts[c.name] > 1) {
             seg += "[" + std::to_string(tagIdx[c.name]++) + "]";
         }
-        collectParamsDescendants(leafPath, currentPath + "/" + seg, c, out);
+        collectParamsDescendants(leafPath, currentPath + "::" + seg, c, out);
     }
 }
 
@@ -796,7 +804,8 @@ void scanXmlForParams(
     std::map<std::string, ParamEntry>& out) {
     if (toLowerAscii(elem.name) == "params") {
         for (const auto& [k, v] : elem.attrs) {
-            const std::string fullPath = currentPath + "/@" + k;
+            const std::string encK = encodeRootTreePathSegment(k);
+            const std::string fullPath = currentPath + "::@" + encK;
             const std::string key = leafPath + "\n" + fullPath;
             out[key] = {leafPath, fullPath, k, "@" + k, v};
         }
@@ -805,7 +814,7 @@ void scanXmlForParams(
             const std::string attrTag = (mixed.textRuns.size() == 1u)
                                             ? std::string("#text")
                                             : ("#text[" + std::to_string(i) + "]");
-            const std::string fullPath = currentPath + "/" + attrTag;
+            const std::string fullPath = currentPath + "::" + attrTag;
             const std::string key = leafPath + "\n" + fullPath;
             out[key] = {leafPath, fullPath, "PARAMS", attrTag, mixed.textRuns[i]};
         }
@@ -815,11 +824,11 @@ void scanXmlForParams(
         }
         std::map<std::string, size_t> tagIdx;
         for (const auto& c : elem.children) {
-            std::string seg = c.name;
+            std::string seg = encodeRootTreePathSegment(c.name);
             if (tagCounts[c.name] > 1) {
                 seg += "[" + std::to_string(tagIdx[c.name]++) + "]";
             }
-            collectParamsDescendants(leafPath, currentPath + "/" + seg, c, out);
+            collectParamsDescendants(leafPath, currentPath + "::" + seg, c, out);
         }
         return;
     }
@@ -829,11 +838,11 @@ void scanXmlForParams(
     }
     std::map<std::string, size_t> tagIdx;
     for (const auto& c : elem.children) {
-        std::string seg = c.name;
+        std::string seg = encodeRootTreePathSegment(c.name);
         if (tagCounts[c.name] > 1) {
             seg += "[" + std::to_string(tagIdx[c.name]++) + "]";
         }
-        scanXmlForParams(leafPath, currentPath + "/" + seg, c, out);
+        scanXmlForParams(leafPath, currentPath + "::" + seg, c, out);
     }
 }
 
@@ -855,7 +864,7 @@ const roottree::Node* locateStyleSession(const roottree::Node& root, std::string
             for (const auto& c : songScn->children) {
                 if (c.kind == roottree::Node::Branch && endsWithInsensitive(c.name, ".stc")) {
                     if (const auto* stcMain = findChildByName(c, "Main.ssn")) {
-                        outPath = "/Main.ssn/SongStyle1.scn/" + encodeRootTreePathSegment(c.name) + "/Main.ssn";
+                        outPath = "Main.ssn::SongStyle1.scn::" + encodeRootTreePathSegment(c.name) + "::Main.ssn";
                         return stcMain;
                     }
                 }
@@ -892,8 +901,8 @@ std::string inferElementNameFromPath(const std::string& path) {
     std::string fallbackScn;
     size_t pos = 0;
     while (pos < path.size()) {
-        const size_t slash = path.find('/', pos);
-        const size_t next = (slash == std::string::npos) ? path.size() : slash;
+        const size_t sep = path.find("::", pos);
+        const size_t next = (sep == std::string::npos) ? path.size() : sep;
         const std::string seg = path.substr(pos, next - pos);
         if (seg.size() > 4 && endsWithInsensitive(seg, ".scn")) {
             const std::string stem = seg.substr(0, seg.size() - 4);
@@ -904,10 +913,10 @@ std::string inferElementNameFromPath(const std::string& path) {
                 fallbackScn = stem;
             }
         }
-        if (slash == std::string::npos) {
+        if (sep == std::string::npos) {
             break;
         }
-        pos = slash + 1;
+        pos = sep + 2;
     }
     return fallbackScn.empty() ? std::string("<root>") : fallbackScn;
 }
@@ -944,7 +953,7 @@ void scanXmlForCvObservations(
                 out.push_back({
                     elemName,
                     static_cast<int>(num),
-                    leafPath + "#" + currentPath + "/@" + k,
+                    leafPath + "#" + currentPath + "::@" + encodeRootTreePathSegment(k),
                     "XmlAttr",
                     "xml_attr",
                     sig.size(),
@@ -959,11 +968,11 @@ void scanXmlForCvObservations(
     }
     std::map<std::string, size_t> tagIdx;
     for (const auto& c : elem.children) {
-        std::string seg = c.name;
+        std::string seg = encodeRootTreePathSegment(c.name);
         if (tagCounts[c.name] > 1) {
             seg += "[" + std::to_string(tagIdx[c.name]++) + "]";
         }
-        scanXmlForCvObservations(leafPath, elemName, currentPath + "/" + seg, c, out);
+        scanXmlForCvObservations(leafPath, elemName, currentPath + "::" + seg, c, out);
     }
 }
 
@@ -994,7 +1003,7 @@ std::vector<CvNodeObservation> discoverCvTopology(
     for (const auto& [leafPath, rootElem] : parsedXmls) {
         const std::string elemName = inferElementNameFromPath(leafPath);
         const size_t before = obs.size();
-        scanXmlForCvObservations(leafPath, elemName, "/" + rootElem.name, rootElem, obs);
+        scanXmlForCvObservations(leafPath, elemName, encodeRootTreePathSegment(rootElem.name), rootElem, obs);
         for (size_t i = before; i < obs.size(); ++i) {
             explicitPerElem[obs[i].elementName].insert(obs[i].cvIndex);
         }
@@ -1009,7 +1018,7 @@ std::vector<CvNodeObservation> discoverCvTopology(
             obs.push_back({
                 elemName,
                 1,
-                elemName + ".scn/<implicit-CV1>",
+                elemName + ".scn::<implicit-CV1>",
                 "ImplicitCV1",
                 "implicit_cv1",
                 snap.trackCount,
@@ -1593,7 +1602,10 @@ void scanTreeForForbiddenArtifacts(
         const std::string lowerName = toLowerAscii(node.name);
         const std::string lowerPath = toLowerAscii(path);
         if (lowerName == "pcm" ||
-            endsWithAscii(lowerPath, "/pcm") ||
+            lowerPath == "pcm" ||
+            endsWithAscii(lowerPath, "::pcm") ||
+            lowerPath.compare(0, 5, "pcm::") == 0 ||
+            lowerPath.find("::pcm::") != std::string::npos ||
             containsForbiddenSoundToken(lowerName) ||
             containsForbiddenSoundToken(lowerPath)) {
             addUniqueViolation(violations, {
@@ -1689,7 +1701,7 @@ void scanTreeForForbiddenArtifacts(
         if (nameCounts[child.name] > 1) {
             seg += "[" + std::to_string(seen[child.name]++) + "]";
         }
-        const std::string childPath = path + "/" + seg;
+        const std::string childPath = path.empty() ? seg : (path + "::" + seg);
         scanTreeForForbiddenArtifacts(child, childPath, side, violations);
     }
 }
@@ -1767,7 +1779,7 @@ SideAnalysis analyzeOneSide(
         } else if (isXmlCandidateLeaf(path, payload)) {
             stgxml::Element elem;
             if (stgxml::Parser(payload).parse(elem)) {
-                scanXmlForParams(path, "/" + elem.name, elem, s.params);
+                scanXmlForParams(path, encodeRootTreePathSegment(elem.name), elem, s.params);
                 s.parsedXmls.emplace(path, std::move(elem));
             } else {
                 s.unparseableXmlReasons.emplace(path, "malformed XML payload (reported as opaque binary)");
@@ -1779,7 +1791,7 @@ SideAnalysis analyzeOneSide(
     const roottree::Node* styleSession = locateStyleSession(s.tree.root, s.styleSessionPath);
     std::map<std::string, std::pair<int, int>> sessionLinks;
     if (styleSession != nullptr) {
-        const auto sessXmlIt = s.parsedXmls.find(s.styleSessionPath + "/SessionDescription.xml");
+        const auto sessXmlIt = s.parsedXmls.find(s.styleSessionPath + "::SessionDescription.xml");
         if (sessXmlIt != s.parsedXmls.end()) {
             for (const auto& child : sessXmlIt->second.children) {
                 if (child.name == "RESOURCE") {
@@ -1799,10 +1811,11 @@ SideAnalysis analyzeOneSide(
             if (child.kind == roottree::Node::Branch && child.name.size() > 4 && endsWithInsensitive(child.name, ".scn")) {
                 const std::string stem = child.name.substr(0, child.name.size() - 4);
                 if (!isKnownStyleElementName(stem)) {
-                    const std::string extraPath = s.styleSessionPath + "/" + encodeRootTreePathSegment(child.name);
+                    const std::string encodedName = encodeRootTreePathSegment(child.name);
+                    const std::string extraPath = s.styleSessionPath + "::" + encodedName;
                     const auto it = s.nodes.find(extraPath);
                     const std::string hash = (it != s.nodes.end()) ? it->second.sha256 : std::string();
-                    s.extraScenes[child.name] = {extraPath, hash};
+                    s.extraScenes[encodedName] = {extraPath, hash};
                 }
             }
         }
@@ -1821,8 +1834,8 @@ SideAnalysis analyzeOneSide(
         const roottree::Node* sceneNode = (styleSession != nullptr) ? findChildByName(*styleSession, sceneFileName) : nullptr;
         if (sceneNode != nullptr && sceneNode->kind == roottree::Node::Branch) {
             snap.present = true;
-            const std::string scenePath = s.styleSessionPath + "/" + sceneFileName;
-            const auto descIt = s.parsedXmls.find(scenePath + "/SceneDescription.xml");
+            const std::string scenePath = s.styleSessionPath + "::" + sceneFileName;
+            const auto descIt = s.parsedXmls.find(scenePath + "::SceneDescription.xml");
             if (descIt != s.parsedXmls.end()) {
                 for (const auto& child : descIt->second.children) {
                     if (child.name == "RESOURCE") {
@@ -2191,14 +2204,57 @@ void writeJsonTimingSnap(std::ostringstream& os, const MidiTimingSnapshot& t, co
 
 } // namespace
 
-// General fail-closed host-path redactor for UNTRUSTED text fields only.
-// Never relies on a fixed OS root allowlist or preceding-character allowlist:
-//   1. file://... URIs (case-insensitive)
-//   2. Windows drive paths [A-Za-z]:\... or [A-Za-z]:/... regardless of preceding character
-//   3. Windows UNC paths \\<server>\<share>...
-//   4. Home-relative tilde paths ~/...
-//   5. Any POSIX multi-segment absolute path /<seg1>/<seg2>... (>= 2 non-empty segments)
+// Two-layer fail-closed host-path redactor for UNTRUSTED text fields only:
+//   Layer A (unconditional regardless of preceding character, even with nothing after trailing slash):
+//     1. file:// URIs (case-insensitive)
+//     2. Windows drive prefixes [A-Za-z]:\ or [A-Za-z]:/ (catching abcC:\secret)
+//     3. Windows UNC paths \\<server>\<share>...
+//     4. Home-relative tilde prefix ~/
+//     5. Sensitive POSIX roots (users, tmp, home, private/tmp, private/var, var/folders, var/tmp)
+//   Layer B (arbitrary POSIX host paths /<alpha_seg>/<seg2>... preceded by start-of-string or a
+//     non-alphanumeric delimiter): catches /srv/private/style.stg, /data/private/style.stg,
+//     source=/opt/app/file while preserving ordinary slash-separated values like 1/2/3 and 4/4.
 std::string redactLocalPaths(const std::string& input) {
+    static const char* kSensitiveSingleSegRoots[] = {
+        "users", "tmp", "home"
+    };
+    struct SensitiveTwoSegRoot {
+        const char* first;
+        const char* second;
+    };
+    static const SensitiveTwoSegRoot kSensitiveTwoSegRoots[] = {
+        {"private", "tmp"},
+        {"private", "var"},
+        {"var", "folders"},
+        {"var", "tmp"}
+    };
+
+    auto matchSensitiveRoot = [&](size_t slashPos, size_t& outAfterTrailingSlash) -> bool {
+        const size_t p1 = slashPos + 1;
+        for (const auto& pair : kSensitiveTwoSegRoots) {
+            const size_t l1 = std::strlen(pair.first);
+            const size_t l2 = std::strlen(pair.second);
+            if (p1 + l1 + 1 + l2 < input.size() &&
+                startsWithCaseInsensitive(input, p1, pair.first) &&
+                input[p1 + l1] == '/' &&
+                startsWithCaseInsensitive(input, p1 + l1 + 1, pair.second) &&
+                input[p1 + l1 + 1 + l2] == '/') {
+                outAfterTrailingSlash = p1 + l1 + 1 + l2 + 1;
+                return true;
+            }
+        }
+        for (const char* seg : kSensitiveSingleSegRoots) {
+            const size_t len = std::strlen(seg);
+            if (p1 + len < input.size() &&
+                startsWithCaseInsensitive(input, p1, seg) &&
+                input[p1 + len] == '/') {
+                outAfterTrailingSlash = p1 + len + 1;
+                return true;
+            }
+        }
+        return false;
+    };
+
     std::string out;
     out.reserve(input.size());
     const size_t n = input.size();
@@ -2206,7 +2262,7 @@ std::string redactLocalPaths(const std::string& input) {
         bool matchedPath = false;
         size_t end = i;
 
-        // 1. file:// URI (unconditional)
+        // Layer A.1: file:// URI (unconditional, even bare "file://")
         if (startsWithCaseInsensitive(input, i, "file://")) {
             matchedPath = true;
             end = i + 7;
@@ -2214,8 +2270,7 @@ std::string redactLocalPaths(const std::string& input) {
                 ++end;
             }
         }
-        // 2. Windows drive path ([A-Za-z]:\ or [A-Za-z]:/) regardless of preceding character
-        //    (e.g. catches "abcC:\secret" and "abcC:/secret", while avoiding matching "s://" inside "https://").
+        // Layer A.2: Windows drive prefix ([A-Za-z]:\ or [A-Za-z]:/) regardless of preceding char
         else if (i + 2 < n &&
                  std::isalpha(static_cast<unsigned char>(input[i])) != 0 &&
                  input[i + 1] == ':' &&
@@ -2229,7 +2284,7 @@ std::string redactLocalPaths(const std::string& input) {
                 ++end;
             }
         }
-        // 3. Windows UNC path (\\<server>\<share>...)
+        // Layer A.3: Windows UNC path (\\<server>\<share>...)
         else if (i + 2 < n && input[i] == '\\' && input[i + 1] == '\\') {
             size_t p = i + 2;
             while (p < n && input[p] != '\\' && !isPathStopDelimiter(input[p])) {
@@ -2249,7 +2304,7 @@ std::string redactLocalPaths(const std::string& input) {
                 }
             }
         }
-        // 4. Tilde home path (~/...)
+        // Layer A.4: Home-relative tilde prefix (~/, even bare "~/")
         else if (i + 1 < n && input[i] == '~' && input[i + 1] == '/') {
             matchedPath = true;
             end = i + 2;
@@ -2257,22 +2312,36 @@ std::string redactLocalPaths(const std::string& input) {
                 ++end;
             }
         }
-        // 5. General POSIX multi-segment absolute path (/<seg1>/<seg2>...) regardless of preceding character
         else if (input[i] == '/') {
-            size_t p = i + 1;
-            while (p < n && input[p] != '/' && !isPathStopDelimiter(input[p])) {
-                ++p;
-            }
-            if (p > i + 1 && p < n && input[p] == '/') {
-                size_t q = p + 1;
-                while (q < n && input[q] != '/' && !isPathStopDelimiter(input[q])) {
-                    ++q;
+            // Layer A.5: Sensitive POSIX roots unconditionally (even bare "/<root>/" with no 2nd segment)
+            size_t afterSlash = i;
+            if (matchSensitiveRoot(i, afterSlash)) {
+                matchedPath = true;
+                end = afterSlash;
+                while (end < n && !isPathStopDelimiter(input[end])) {
+                    ++end;
                 }
-                if (q > p + 1) {
-                    matchedPath = true;
-                    end = q;
-                    while (end < n && !isPathStopDelimiter(input[end])) {
-                        ++end;
+            }
+            // Layer B: General arbitrary POSIX host paths /<alpha_seg>/<seg2>... preceded by start or delimiter
+            // (never triggered on alnum-preceded values like 1/2/3 or digit-leading segments like /2/3).
+            else if ((i == 0 || isPathStartDelimiter(input[i - 1])) &&
+                     i + 1 < n &&
+                     (std::isalpha(static_cast<unsigned char>(input[i + 1])) != 0 || input[i + 1] == '_')) {
+                size_t p = i + 1;
+                while (p < n && input[p] != '/' && !isPathStopDelimiter(input[p])) {
+                    ++p;
+                }
+                if (p > i + 1 && p < n && input[p] == '/') {
+                    size_t q = p + 1;
+                    while (q < n && input[q] != '/' && !isPathStopDelimiter(input[q])) {
+                        ++q;
+                    }
+                    if (q > p + 1) {
+                        matchedPath = true;
+                        end = q;
+                        while (end < n && !isPathStopDelimiter(input[end])) {
+                            ++end;
+                        }
                     }
                 }
             }
@@ -2477,15 +2546,15 @@ StgDiffReport diffStgBytes(
 
             if (hasBXml && hasVXml) {
                 if (bXmlIt->second.name != vXmlIt->second.name) {
-                    emitWholeXmlSubtree(p, "/" + bXmlIt->second.name, bXmlIt->second, false, report.xmlDiff.changes);
-                    emitWholeXmlSubtree(p, "/" + vXmlIt->second.name, vXmlIt->second, true, report.xmlDiff.changes);
+                    emitWholeXmlSubtree(p, encodeRootTreePathSegment(bXmlIt->second.name), bXmlIt->second, false, report.xmlDiff.changes);
+                    emitWholeXmlSubtree(p, encodeRootTreePathSegment(vXmlIt->second.name), vXmlIt->second, true, report.xmlDiff.changes);
                 } else {
-                    diffXmlElements(p, "/" + bXmlIt->second.name, bXmlIt->second, vXmlIt->second, report.xmlDiff.changes);
+                    diffXmlElements(p, encodeRootTreePathSegment(bXmlIt->second.name), bXmlIt->second, vXmlIt->second, report.xmlDiff.changes);
                 }
             } else if (hasBXml && !hasVLeaf) {
-                emitWholeXmlSubtree(p, "/" + bXmlIt->second.name, bXmlIt->second, false, report.xmlDiff.changes);
+                emitWholeXmlSubtree(p, encodeRootTreePathSegment(bXmlIt->second.name), bXmlIt->second, false, report.xmlDiff.changes);
             } else if (hasVXml && !hasBLeaf) {
-                emitWholeXmlSubtree(p, "/" + vXmlIt->second.name, vXmlIt->second, true, report.xmlDiff.changes);
+                emitWholeXmlSubtree(p, encodeRootTreePathSegment(vXmlIt->second.name), vXmlIt->second, true, report.xmlDiff.changes);
             } else {
                 const bool unparseable =
                     base.unparseableXmlReasons.count(p) > 0 || var.unparseableXmlReasons.count(p) > 0;

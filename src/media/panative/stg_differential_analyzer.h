@@ -394,9 +394,15 @@ struct StgDiffReport {
 // Sanitizes a file path or label for safe inclusion in evidence reports (basename only, zero local path leaks).
 std::string sanitizeReportLabel(const std::string& raw, const std::string& fallback);
 
-// Redacts host filesystem paths (any POSIX multi-segment absolute path, ~/..., file://...,
-// Windows drive paths X:\ or X:/, and UNC paths \\...) from untrusted text fields.
-// Trusted structured container/XML paths are never passed through host-path redaction.
+// Two-layer fail-closed host-path redactor for untrusted text fields:
+//   Layer A (unconditional, even with nothing after the trailing slash and regardless of preceding char):
+//     sensitive host roots (users, home, tmp, private-tmp, var-folders), ~/, file://, Windows drive
+//     prefixes [A-Za-z]:\ or [A-Za-z]:/, and UNC \\host\share.
+//   Layer B (arbitrary POSIX host paths /<alpha_seg>/<seg2>... preceded by start-of-string or a
+//     non-alphanumeric delimiter): redacts paths like /srv/private/style.stg while preserving
+//     ordinary slash-separated ratios/values like 1/2/3 and 4/4.
+// Structured RootTree/XML paths use non-slash "::" delimiters with "%2F"/"%3A" segment escaping
+// and are never passed through host-path redaction.
 std::string redactLocalPaths(const std::string& input);
 
 // Human-readable name for StgValidationCode.
