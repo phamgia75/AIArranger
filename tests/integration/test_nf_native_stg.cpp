@@ -9,8 +9,9 @@
 using namespace ai_arranger::media::panative;
 int main() {
     CanonicalStyle s; s.identity="synthetic"; s.provenance="generated";
-    for (auto& e:s.elements) {
-        e.present=true; e.bars=1; e.loopEnd=1536; CanonicalCv cv; CanonicalTrack t; t.role=2; t.sound.selectionKnown=true;
+    for (size_t idx = 0; idx < s.elements.size(); ++idx) {
+        auto& e = s.elements[idx];
+        e.present=true; e.loop=(idx>=3&&idx<=6); e.oneShot=!e.loop; e.bars=1; e.loopEnd=1536; CanonicalCv cv; CanonicalTrack t; t.role=2; t.sound.selectionKnown=true;
         CanonicalEvent n; n.tick=0; n.duration=384; n.pitch=60; n.velocity=90; t.events.push_back(n);
         cv.tracks.push_back(t); e.cvs.push_back(cv);
     }

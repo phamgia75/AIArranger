@@ -1974,11 +1974,31 @@ void auditTrackPadClipDescription(AuditRecorder& rec,
                         unsigned loopNum = 0u;
                         const bool hasLen = stgxml::number(p, "length", loopLen);
                         const bool hasNum = stgxml::number(p, "number", loopNum);
+                        const bool playbackModeValid = (sourceElement->loop != sourceElement->oneShot);
+                        const bool meterConsistent =
+                            sourceElement->meter.numerator > 0 &&
+                            sourceElement->meter.denominator > 0 &&
+                            (1536 % sourceElement->meter.denominator) == 0 &&
+                            sourceElement->bars > 0 &&
+                            sourceElement->loopStart >= 0 &&
+                            sourceElement->loopEnd > sourceElement->loopStart &&
+                            sourceElement->loopEnd <= 0x0FFFFFFF;
+                        bool durationConsistent = false;
+                        if (meterConsistent) {
+                            const int64_t barTicks =
+                                static_cast<int64_t>(sourceElement->meter.numerator) *
+                                (1536 / static_cast<int64_t>(sourceElement->meter.denominator));
+                            if (barTicks > 0 && static_cast<int64_t>(sourceElement->bars) <= 0x0FFFFFFF / barTicks) {
+                                durationConsistent =
+                                    (sourceElement->loopEnd - sourceElement->loopStart) ==
+                                    static_cast<int64_t>(sourceElement->bars) * barTicks;
+                            }
+                        }
                         const unsigned expectedNum = sourceElement->loop ? 0u : 1u;
                         const bool lenMatches =
-                            hasLen && sourceElement->bars > 0 &&
+                            hasLen && durationConsistent &&
                             loopLen == static_cast<unsigned>(sourceElement->bars);
-                        const bool numMatches = hasNum && loopNum == expectedNum;
+                        const bool numMatches = hasNum && playbackModeValid && loopNum == expectedNum;
                         if (lenMatches && numMatches && clean) {
                             rec.add(pPath,
                                     "length=" + std::to_string(loopLen) + ",number=" + std::to_string(loopNum),
@@ -3227,6 +3247,20 @@ StgTemplateCompatibilityReport auditStgTemplateCompatibility(
     rep.nativeSoundWriteHoldActive = true;
 
     AuditRecorder rec(rep);
+
+    const auto canonicalErrors = validateCanonicalStyle(style);
+    if (!canonicalErrors.empty()) {
+        const size_t limit = std::min<size_t>(canonicalErrors.size(), 8u);
+        for (size_t i = 0u; i < limit; ++i) {
+            rec.add("canonical_style", "invalid_canonical_style",
+                    StgFieldCategory::ElementSpecific, false,
+                    StgCompatibilityVerdict::BlockedContradiction,
+                    StgAssumptionFamily::ElementLoopStartPattern,
+                    "source CanonicalStyle failed validation: " + canonicalErrors[i]);
+        }
+        rep.compatible = false;
+        return rep;
+    }
 
     const StgValidationResult baseVal = validateNativeStg(templateBytes, /*enforceNativeSoundWriteHold=*/true);
     if (!baseVal.ok()) {

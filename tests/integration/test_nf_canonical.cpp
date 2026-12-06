@@ -8,7 +8,7 @@
 using namespace ai_arranger::media::panative;
 int main() {
     CanonicalStyle s; s.identity = "synthetic"; s.provenance = "generated";
-    auto& e = s.elements[0]; e.present = true; e.bars = 1; e.loopEnd = 1536;
+    auto& e = s.elements[0]; e.present = true; e.oneShot = true; e.bars = 1; e.loopEnd = 1536;
     CanonicalCv a; CanonicalTrack t; t.sound.mappingConfidence = "unknown";
     CanonicalEvent n; n.tick = 2; n.duration = 100; n.pitch = 60; n.velocity = 90;
     t.events.push_back(n); a.tracks.push_back(t); e.cvs.push_back(a);

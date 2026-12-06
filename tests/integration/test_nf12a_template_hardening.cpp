@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -1366,6 +1367,87 @@ void testRound3ReviewP1Regressions() {
     }
 }
 
+void testRound4ReviewP1Regressions() {
+    std::printf("\n[Suite 7] Round-4 Cross-Model Review Regressions (Canonical Duration & XOR Playback Mode)\n");
+
+    const CanonicalStyle cleanStyle = makeCleanCanonicalStyle();
+    const auto base = buildStructuralStg(cleanStyle);
+    CHECK("R4: baseline structural .stg builds cleanly and validates",
+          base.ok() && validateCanonicalStyle(cleanStyle).empty() &&
+              auditStgTemplateCompatibility(base.bytes, cleanStyle).compatible);
+
+    auto assertCanonicalInvalidEverywhere = [&](const std::string& label, const CanonicalStyle& badStyle) {
+        const auto errs = validateCanonicalStyle(badStyle);
+        const auto auditRep = auditStgTemplateCompatibility(base.bytes, badStyle);
+        const auto buildRes = buildStructuralStg(badStyle);
+        const auto patchStrict = patchStgTemplate(base.bytes, badStyle, /*strict=*/true);
+        const auto patchNonStrict = patchStgTemplate(base.bytes, badStyle, /*strict=*/false);
+
+        NativeStgBridgeOptions opts;
+        opts.templateBytes = base.bytes;
+        const auto bridgeRes = exportCanonicalStyleToNativeStg(badStyle, opts);
+
+        const bool ok =
+            !errs.empty() &&
+            auditRep.audited && !auditRep.compatible && auditRep.totalBlocked() > 0u &&
+            !buildRes.ok() && buildRes.error == StgBuildError::InvalidCanonicalStyle && buildRes.bytes.empty() &&
+            !patchStrict.ok() && patchStrict.error == StgBuildError::InvalidCanonicalStyle && patchStrict.bytes.empty() &&
+            !patchNonStrict.ok() && patchNonStrict.error == StgBuildError::InvalidCanonicalStyle && patchNonStrict.bytes.empty() &&
+            !bridgeRes.ok() && bridgeRes.stgBytes.empty();
+        CHECK(label.c_str(), ok);
+    };
+
+    // 1. 4/4, bars=1, loopStart=0, loopEnd=3072 with second-bar note -> fails everywhere
+    {
+        CanonicalStyle badDuration = cleanStyle;
+        auto& var1 = badDuration.elements[3u];
+        var1.meter = {4, 4};
+        var1.bars = 1;
+        var1.loopStart = 0;
+        var1.loopEnd = 3072;
+        CanonicalEvent bar2Note;
+        bar2Note.kind = EventKind::Note;
+        bar2Note.tick = 1536;
+        bar2Note.duration = 384;
+        bar2Note.channel = 9;
+        bar2Note.pitch = 43;
+        bar2Note.velocity = 100;
+        var1.cvs[0u].tracks[0u].events.push_back(bar2Note);
+        assertCanonicalInvalidEverywhere(
+            "R4 P1-1a: 4/4 bars=1 loopEnd=3072 with bar-2 note rejected across validate, audit, build, patch, and bridge",
+            badDuration);
+    }
+
+    // 2. loop == false && oneShot == false -> fails everywhere
+    {
+        CanonicalStyle neitherMode = cleanStyle;
+        neitherMode.elements[3u].loop = false;
+        neitherMode.elements[3u].oneShot = false;
+        assertCanonicalInvalidEverywhere(
+            "R4 P1-1b: loop==false && oneShot==false rejected across validate, audit, build, patch, and bridge",
+            neitherMode);
+    }
+
+    // 3. loop == true && oneShot == true -> fails everywhere
+    {
+        CanonicalStyle bothModes = cleanStyle;
+        bothModes.elements[3u].loop = true;
+        bothModes.elements[3u].oneShot = true;
+        assertCanonicalInvalidEverywhere(
+            "R4 P1-1c: loop==true && oneShot==true rejected across validate, audit, build, patch, and bridge",
+            bothModes);
+    }
+
+    // 4. Overflow guard: bars = INT_MAX -> fails cleanly with zero signed overflow
+    {
+        CanonicalStyle overflowBars = cleanStyle;
+        overflowBars.elements[3u].bars = std::numeric_limits<int>::max();
+        assertCanonicalInvalidEverywhere(
+            "R4 P1-1d: bars=INT_MAX overflow rejected cleanly across validate, audit, build, patch, and bridge",
+            overflowBars);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1375,6 +1457,7 @@ int main() {
     testRound1ReviewP1Regressions();
     testRound2ReviewP1Regressions();
     testRound3ReviewP1Regressions();
+    testRound4ReviewP1Regressions();
 
     std::printf("\n=== NF-12A Stream 3 Template Hardening Test Summary ===\n");
     std::printf("Passed: %d, Failed: %d\n", g_passes, g_failures);

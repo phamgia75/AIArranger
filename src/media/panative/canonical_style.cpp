@@ -37,9 +37,26 @@ std::vector<std::string> validateCanonicalStyle(const CanonicalStyle& s) {
         if (!meterValid(e.meter)) errors.emplace_back("invalid element meter");
         if(e.cvs.size()>6) errors.emplace_back("too many CVs");
         if (!e.present) { if (!e.cvs.empty()) errors.emplace_back("absent element contains CVs"); continue; }
-        if (!meterValid(e.meter) || e.bars <= 0 || e.loopStart < 0 || e.loopEnd <= e.loopStart ||
-            e.loopEnd > 0x0fffffff || e.cvs.empty() || (e.loop && e.oneShot))
+        if (!meterValid(e.meter) || (1536 % e.meter.denominator) != 0 || e.bars <= 0 ||
+            e.loopStart < 0 || e.loopEnd <= e.loopStart || e.loopEnd > 0x0fffffff || e.cvs.empty()) {
             errors.emplace_back("invalid element meter, length, or CVs");
+        } else {
+            const int64_t beatTicks = 1536 / static_cast<int64_t>(e.meter.denominator);
+            const int64_t barTicks = static_cast<int64_t>(e.meter.numerator) * beatTicks;
+            const int64_t maxBars = 0x0fffffff / barTicks;
+            if (static_cast<int64_t>(e.bars) > maxBars) {
+                errors.emplace_back("element bars * meterTicks overflows canonical tick range");
+            } else {
+                const int64_t expectedDurationTicks = static_cast<int64_t>(e.bars) * barTicks;
+                if ((e.loopEnd - e.loopStart) != expectedDurationTicks) {
+                    errors.emplace_back("element duration (loopEnd - loopStart) does not match bars * meterTicks");
+                }
+            }
+        }
+        if (e.loop == e.oneShot) {
+            errors.emplace_back(e.loop ? "element playback mode cannot set both loop and oneShot"
+                                       : "element playback mode must set exactly one of loop or oneShot");
+        }
         std::set<int> cvs;
         for (const auto& cv : e.cvs) {
             boundedString(cv.referenceChord);
