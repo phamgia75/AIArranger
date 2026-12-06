@@ -11,6 +11,7 @@ struct Element {
     std::string name;
     std::map<std::string, std::string> attrs;
     std::vector<Element> children;
+    std::string text;
 };
 
 class Parser {
@@ -280,6 +281,7 @@ class Parser {
                 if (!reference(decoded)) {
                     return false;
                 }
+                e.text += decoded;
             } else {
                 if (starts("]]>")) {
                     return false;
@@ -288,6 +290,7 @@ class Parser {
                 if (c < 32 && !space(char(c))) {
                     return false;
                 }
+                e.text += static_cast<char>(c);
             }
         }
         return false;

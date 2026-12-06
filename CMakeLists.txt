@@ -227,6 +227,22 @@ if(TARGET test_ccr_canonical_stg_bridge)
         $<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object>)
     target_compile_definitions(test_ccr_canonical_stg_bridge PRIVATE REPO_DIR="${CMAKE_SOURCE_DIR}")
 endif()
+add_library(panative-stg-diff STATIC
+    src/media/panative/stg_differential_analyzer.cpp)
+target_include_directories(panative-stg-diff PUBLIC src)
+target_link_libraries(panative-stg-diff PUBLIC panative-ccr-stg-bridge)
+target_compile_options(panative-stg-diff PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Wsign-compare -Werror>
+    $<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object>)
+if(TARGET test_nf12a_stg_diff)
+    target_link_libraries(test_nf12a_stg_diff panative-stg-diff Threads::Threads)
+    target_compile_options(test_nf12a_stg_diff PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Wsign-compare -Werror>
+        $<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object>)
+    target_compile_definitions(test_nf12a_stg_diff PRIVATE
+        STG_DIFF_BIN="$<TARGET_FILE:aiarranger-stg-diff>")
+    add_dependencies(test_nf12a_stg_diff aiarranger-stg-diff)
+endif()
 if(TARGET test_nf09_nf10_native_export)
     target_link_libraries(test_nf09_nf10_native_export panative-ccr-stg-bridge importer-sff1 arranger-engine Threads::Threads)
     target_compile_options(test_nf09_nf10_native_export PRIVATE
@@ -436,6 +452,13 @@ target_link_libraries(sff1-parser importer-sff1 arranger-engine)
 # ── Genos -> Pa5X converter CLI ───────────────────────────────────────
 add_executable(aiarranger-convert tools/aiarranger_convert.cpp)
 target_link_libraries(aiarranger-convert panative-ccr-stg-bridge exporter-korg importer-sff1 arranger-engine)
+
+# ── NF-12A controlled Pa5X .stg differential analyzer CLI ─────────────
+add_executable(aiarranger-stg-diff tools/aiarranger_stg_diff.cpp)
+target_link_libraries(aiarranger-stg-diff PRIVATE panative-stg-diff)
+target_compile_options(aiarranger-stg-diff PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Wsign-compare -Werror>
+    $<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object>)
 
 # ── Independent Pa5X SMF validator CLI (P7-M8, KSV-001..020) ─────────
 add_executable(aiarranger-smf-validate tools/pa5x_smf_validate.cpp)

@@ -1,0 +1,1110 @@
+// Mission NF-12A Stream 2: Controlled .stg Differential Analyzer & CLI Integration Tests.
+//
+// Strictly clean-room: synthetic in-repo .stg fixtures only, zero private corpus names/bytes,
+// zero hardware communication, zero hardcoded local paths.
+
+#include "media/panative/canonical_style.h"
+#include "media/panative/ccr_canonical_stg_bridge.h"
+#include "media/panative/kst_builders.h"
+#include "media/panative/root_tree.h"
+#include "media/panative/stg_differential_analyzer.h"
+#include "media/panative/stg_native_writer.h"
+#include "media/panative/stg_validator.h"
+
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <locale>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace ai_arranger::media::panative;
+namespace fs = std::filesystem;
+
+namespace {
+
+int g_passes = 0;
+int g_failures = 0;
+
+#define CHECK(name, expr) do { \
+    if (!(expr)) { \
+        std::fprintf(stderr, "  FAIL: %s (line %d)\n", (name), __LINE__); \
+        ++g_failures; \
+    } else { \
+        std::printf("  PASS: %s\n", (name)); \
+        ++g_passes; \
+    } \
+} while (0)
+
+struct HostileGroupingPunct : std::numpunct<char> {
+    char do_thousands_sep() const override { return ','; }
+    std::string do_grouping() const override { return "\1"; }
+};
+
+bool isValidJson(const std::string& s) {
+    size_t pos = 0;
+    auto skipWs = [&]() {
+        while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n')) {
+            ++pos;
+        }
+    };
+    auto parseString = [&]() -> bool {
+        if (pos >= s.size() || s[pos] != '"') {
+            return false;
+        }
+        ++pos;
+        while (pos < s.size()) {
+            const unsigned char c = static_cast<unsigned char>(s[pos++]);
+            if (c == '"') {
+                return true;
+            }
+            if (c < 0x20u) {
+                return false;
+            }
+            if (c == '\\') {
+                if (pos >= s.size()) {
+                    return false;
+                }
+                const char esc = s[pos++];
+                if (esc == '"' || esc == '\\' || esc == '/' || esc == 'b' ||
+                    esc == 'f' || esc == 'n' || esc == 'r' || esc == 't') {
+                    continue;
+                }
+                if (esc == 'u') {
+                    if (pos + 4 > s.size()) {
+                        return false;
+                    }
+                    for (int i = 0; i < 4; ++i) {
+                        const char h = s[pos++];
+                        const bool isHex = (h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F');
+                        if (!isHex) {
+                            return false;
+                        }
+                    }
+                    continue;
+                }
+                return false;
+            }
+        }
+        return false;
+    };
+    auto parseNumber = [&]() -> bool {
+        if (pos < s.size() && s[pos] == '-') {
+            ++pos;
+        }
+        if (pos >= s.size() || s[pos] < '0' || s[pos] > '9') {
+            return false;
+        }
+        if (s[pos] == '0') {
+            ++pos;
+        } else {
+            while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+                ++pos;
+            }
+        }
+        if (pos < s.size() && s[pos] == '.') {
+            ++pos;
+            if (pos >= s.size() || s[pos] < '0' || s[pos] > '9') {
+                return false;
+            }
+            while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+                ++pos;
+            }
+        }
+        if (pos < s.size() && (s[pos] == 'e' || s[pos] == 'E')) {
+            ++pos;
+            if (pos < s.size() && (s[pos] == '+' || s[pos] == '-')) {
+                ++pos;
+            }
+            if (pos >= s.size() || s[pos] < '0' || s[pos] > '9') {
+                return false;
+            }
+            while (pos < s.size() && s[pos] >= '0' && s[pos] <= '9') {
+                ++pos;
+            }
+        }
+        return true;
+    };
+    auto parseValue = [&](auto&& self) -> bool {
+        skipWs();
+        if (pos >= s.size()) {
+            return false;
+        }
+        const char c = s[pos];
+        if (c == '"') {
+            return parseString();
+        }
+        if (c == '{') {
+            ++pos;
+            skipWs();
+            if (pos < s.size() && s[pos] == '}') {
+                ++pos;
+                return true;
+            }
+            while (true) {
+                skipWs();
+                if (!parseString()) {
+                    return false;
+                }
+                skipWs();
+                if (pos >= s.size() || s[pos] != ':') {
+                    return false;
+                }
+                ++pos;
+                if (!self(self)) {
+                    return false;
+                }
+                skipWs();
+                if (pos < s.size() && s[pos] == ',') {
+                    ++pos;
+                    continue;
+                }
+                if (pos < s.size() && s[pos] == '}') {
+                    ++pos;
+                    return true;
+                }
+                return false;
+            }
+        }
+        if (c == '[') {
+            ++pos;
+            skipWs();
+            if (pos < s.size() && s[pos] == ']') {
+                ++pos;
+                return true;
+            }
+            while (true) {
+                if (!self(self)) {
+                    return false;
+                }
+                skipWs();
+                if (pos < s.size() && s[pos] == ',') {
+                    ++pos;
+                    continue;
+                }
+                if (pos < s.size() && s[pos] == ']') {
+                    ++pos;
+                    return true;
+                }
+                return false;
+            }
+        }
+        if (s.compare(pos, 4, "true") == 0) {
+            pos += 4;
+            return true;
+        }
+        if (s.compare(pos, 5, "false") == 0) {
+            pos += 5;
+            return true;
+        }
+        if (s.compare(pos, 4, "null") == 0) {
+            pos += 4;
+            return true;
+        }
+        return parseNumber();
+    };
+    if (!parseValue(parseValue)) {
+        return false;
+    }
+    skipWs();
+    return pos == s.size();
+}
+
+fs::path makeTempWorkDir(const char* tag) {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path d = fs::temp_directory_path() /
+                       (std::string("aiarr_nf12a_diff_") + tag + "_" +
+                        std::to_string(static_cast<long>(::getpid())) + "_" + std::to_string(stamp));
+    std::error_code ec;
+    fs::remove_all(d, ec);
+    fs::create_directories(d, ec);
+    return d;
+}
+
+bool writeFileBytes(const fs::path& p, const std::string& data) {
+    std::ofstream f(p, std::ios::binary);
+    if (!f) {
+        return false;
+    }
+    f.write(data.data(), static_cast<std::streamsize>(data.size()));
+    f.close();
+    return static_cast<bool>(f);
+}
+
+std::string readFileBytes(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) {
+        return {};
+    }
+    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
+size_t countTempOrBackupFiles(const fs::path& dir) {
+    size_t count = 0;
+    std::error_code ec;
+    if (!fs::exists(dir, ec) || !fs::is_directory(dir, ec)) {
+        return 0;
+    }
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.find(".tmp.") != std::string::npos || name.find(".bak.") != std::string::npos) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+int runSubprocess(const std::vector<std::string>& args, std::string& combinedOut) {
+    combinedOut.clear();
+    int pipeFd[2];
+    if (::pipe(pipeFd) != 0) {
+        return -1;
+    }
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(pipeFd[0]);
+        ::close(pipeFd[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        ::close(pipeFd[0]);
+        ::dup2(pipeFd[1], STDOUT_FILENO);
+        ::dup2(pipeFd[1], STDERR_FILENO);
+        ::close(pipeFd[1]);
+        std::vector<char*> argv;
+        argv.reserve(args.size() + 1);
+        for (const auto& a : args) {
+            argv.push_back(const_cast<char*>(a.c_str()));
+        }
+        argv.push_back(nullptr);
+        ::execv(argv[0], argv.data());
+        ::_exit(127);
+    }
+    ::close(pipeFd[1]);
+    char buf[1024];
+    ssize_t n = 0;
+    while ((n = ::read(pipeFd[0], buf, sizeof(buf))) > 0) {
+        combinedOut.append(buf, static_cast<size_t>(n));
+    }
+    ::close(pipeFd[0]);
+    int status = 0;
+    ::waitpid(pid, &status, 0);
+    if (WIFEXITED(status)) {
+        return WEXITSTATUS(status);
+    }
+    return -1;
+}
+
+roottree::Node* findChild(roottree::Node& n, const std::string& name) {
+    for (auto& c : n.children) {
+        if (c.name == name) {
+            return &c;
+        }
+    }
+    return nullptr;
+}
+
+roottree::Node* getStyleSession(roottree::Node& root) {
+    auto* m = findChild(root, "Main.ssn");
+    auto* s = m ? findChild(*m, "SongStyle1.scn") : nullptr;
+    auto* c = s ? findChild(*s, "Synthetic.stc") : nullptr;
+    return c ? findChild(*c, "Main.ssn") : nullptr;
+}
+
+std::string buildValidSyntheticStgBytes() {
+    CanonicalStyle s;
+    s.identity = "nf12a_synthetic";
+    s.provenance = "TEST_SYNTHETIC";
+    s.tempoBpm = 120.0;
+    for (auto& el : s.elements) {
+        el.present = true;
+        el.bars = 1;
+        el.loopStart = 0;
+        el.loopEnd = 1536;
+        CanonicalCv cv;
+        cv.cvIndex = 1;
+        CanonicalTrack drum;
+        drum.role = 2;
+        drum.sound.selectionKnown = true;
+        drum.sound.bankMsb = 120;
+        drum.sound.bankLsb = 0;
+        drum.sound.program = 0;
+        CanonicalEvent note;
+        note.kind = EventKind::Note;
+        note.tick = 0;
+        note.duration = 384;
+        note.pitch = 36;
+        note.velocity = 100;
+        drum.events.push_back(note);
+        cv.tracks.push_back(drum);
+        el.cvs.push_back(cv);
+    }
+    const auto built = buildStructuralStg(s);
+    if (!built.ok()) {
+        return {};
+    }
+    return built.bytes;
+}
+
+std::string encodeTree(const roottree::Node& root) {
+    std::string out;
+    std::string err;
+    if (!roottree::write(root, out, err)) {
+        return {};
+    }
+    return out;
+}
+
+std::string makeSmfSysexEvent(const std::vector<uint8_t>& bodyWithoutF0) {
+    std::string out;
+    out += static_cast<char>(0xF0u);
+    build::detail::vlq(out, static_cast<uint32_t>(bodyWithoutF0.size()));
+    for (uint8_t b : bodyWithoutF0) {
+        out += static_cast<char>(b);
+    }
+    return out;
+}
+
+void testSuite1IdenticalPair(const std::string& baseBytes) {
+    std::printf("\n[Suite 1] Identical .stg pair\n");
+    StgDiffOptions opts;
+    opts.pairLabel = "identical_baseline_check";
+    opts.baselineLabel = "base.stg";
+    opts.variantLabel = "base.stg";
+
+    const StgDiffReport r = diffStgBytes(baseBytes, baseBytes, opts);
+    CHECK("identicalBytes is true", r.summary.identicalBytes);
+    CHECK("totalDiffCount is 0", r.summary.totalDiffCount == 0);
+    CHECK("rootTreeDiff deltas empty", r.rootTreeDiff.deltas.empty());
+    CHECK("xmlDiff changes empty", r.xmlDiff.changes.empty());
+    CHECK("xmlDiff opaqueBinaryDiffs empty", r.xmlDiff.opaqueBinaryDiffs.empty());
+    CHECK("parameterDiff deltas empty", r.parameterDiff.deltas.empty());
+    CHECK("elementDiff changedElementCount is 0", r.elementDiff.changedElementCount == 0);
+    CHECK("elementDiff covers all 15 observed elements", r.elementDiff.elements.size() == 15u);
+    CHECK("cvDiff deltas empty", r.cvDiff.deltas.empty());
+    CHECK("timingDiff leafDiffs empty", r.timingDiff.leafDiffs.empty());
+    CHECK("resourceRefDiff deltas empty", r.resourceRefDiff.deltas.empty());
+    CHECK("midiSysexDiff leafDiffs empty", r.midiSysexDiff.leafDiffs.empty());
+    CHECK("hygiene is clean", r.hygiene.clean && r.hygiene.violations.empty());
+    CHECK("baseline validation PASS & round-trip exact",
+          r.validation.baseline.validateStgOk && r.validation.baseline.roundTripByteExact);
+    CHECK("variant validation PASS & round-trip exact",
+          r.validation.variant.validateStgOk && r.validation.variant.roundTripByteExact);
+    CHECK("honest epistemic markers stamped",
+          !r.hardwareVerified && r.l3Status == "NOT_TESTED" &&
+          r.epistemicLabel == "NF-12A DIFFERENTIAL EVIDENCE ONLY" &&
+          r.nativeSoundWriteHoldActive);
+    CHECK("engineeringHypotheses empty by default", r.engineeringHypotheses.empty());
+    CHECK("Suite 1 JSON is strict valid RFC-8259 JSON", isValidJson(formatStgDiffJson(r)));
+}
+
+void testSuite2XmlAndParamsDiff(const std::string& baseBytes) {
+    std::printf("\n[Suite 2] Single-variable XML/PARAMS diff + epistemic separation\n");
+    auto bTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+    auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+    CHECK("parsed trees", bTree.ok && vTree.ok);
+
+    auto* bVar1 = findChild(*getStyleSession(bTree.root), "Var1.scn");
+    auto* vVar1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
+    auto* bDesc = findChild(*bVar1, "SceneDescription.xml");
+    auto* vDesc = findChild(*vVar1, "SceneDescription.xml");
+
+    const std::string baseXml =
+        "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+        "<SCENE>\n"
+        "  <RESOURCE name=\"Drum.pdc\" track=\"2\" type=\"PadClip\" />\n"
+        "  <PARAMS>\n"
+        "    <TimeSignature beatsubdivisions=\"1\" denominator=\"2\" numerator=\"4\" />\n"
+        "    <OctaveTuning tracks=\"0\" />\n"
+        "    <ChordFollow mode=\"0\" />\n"
+        "    <LimitKeyRange low=\"24\" high=\"96\" />\n"
+        "    <CHORD_TABLE>0,4,7,11</CHORD_TABLE>\n"
+        "  </PARAMS>\n"
+        "</SCENE>\n";
+    const std::string varXml =
+        "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+        "<SCENE>\n"
+        "  <RESOURCE name=\"Drum.pdc\" track=\"2\" type=\"PadClip\" />\n"
+        "  <PARAMS>\n"
+        "    <TimeSignature beatsubdivisions=\"1\" denominator=\"2\" numerator=\"3\" />\n"
+        "    <OctaveTuning tracks=\"0\" />\n"
+        "    <ChordFollow mode=\"1\" />\n"
+        "    <LimitKeyRange low=\"24\" high=\"84\" />\n"
+        "    <CHORD_TABLE>0,3,7,10</CHORD_TABLE>\n"
+        "  </PARAMS>\n"
+        "</SCENE>\n";
+
+    bDesc->payload = baseXml;
+    vDesc->payload = varXml;
+
+    // Also add a non-XML opaque leaf change and an unparseable XML leaf to verify honest reporting.
+    bVar1->children.push_back(build::detail::leaf("OpaqueBlob.bin", std::string("\x01\x02\x03\x04", 4)));
+    vVar1->children.push_back(build::detail::leaf("OpaqueBlob.bin", std::string("\x01\x02\xFF\x04", 4)));
+    vVar1->children.push_back(build::detail::leaf("Broken.xml", "<UNCLOSED>"));
+
+    const std::string bBytes = encodeTree(bTree.root);
+    const std::string vBytes = encodeTree(vTree.root);
+
+    StgDiffOptions opts;
+    opts.pairLabel = "pair_xml_params";
+    opts.changedProperty = "CHORD_TABLE";
+    const StgDiffReport r = diffStgBytes(bBytes, vBytes, opts);
+
+    auto hasParamDelta = [&](const std::string& param, const std::string& attr,
+                             const std::string& from, const std::string& to) {
+        for (const auto& d : r.parameterDiff.deltas) {
+            if (d.paramName == param && d.attributeName == attr &&
+                d.baselineValue == from && d.variantValue == to && d.isTrackedNativeParam) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    CHECK("CHORD_TABLE text delta captured", hasParamDelta("CHORD_TABLE", "#text", "0,4,7,11", "0,3,7,10"));
+    CHECK("ChordFollow attribute delta captured", hasParamDelta("ChordFollow", "@mode", "0", "1"));
+    CHECK("LimitKeyRange attribute delta captured", hasParamDelta("LimitKeyRange", "@high", "96", "84"));
+    CHECK("TimeSignature numerator delta captured", hasParamDelta("TimeSignature", "@numerator", "4", "3"));
+
+    bool foundXmlTextChange = false;
+    for (const auto& c : r.xmlDiff.changes) {
+        if (c.changeKind == "text_changed" &&
+            c.elementPath == "/SCENE/PARAMS/CHORD_TABLE/#text" &&
+            c.baselineValue == "0,4,7,11" && c.variantValue == "0,3,7,10") {
+            foundXmlTextChange = true;
+        }
+    }
+    CHECK("Semantic XML text_changed with canonical path", foundXmlTextChange);
+
+    bool foundOpaqueBin = false;
+    for (const auto& o : r.xmlDiff.opaqueBinaryDiffs) {
+        if (o.leafPath.find("OpaqueBlob.bin") != std::string::npos &&
+            o.changeKind == "bytes_changed" && o.baselineSha256 != o.variantSha256) {
+            foundOpaqueBin = true;
+        }
+    }
+    CHECK("Opaque non-XML leaf reported honestly as binary diff", foundOpaqueBin);
+    bool foundUnparseableXml = false;
+    for (const auto& u : r.xmlDiff.unparseableXmlLeaves) {
+        if (u.side == "variant" && u.leafPath.find("Broken.xml") != std::string::npos) {
+            foundUnparseableXml = true;
+        }
+    }
+    CHECK("Unparseable XML leaf reported honestly in unparseableXmlLeaves", foundUnparseableXml);
+
+    bool var1MeterChanged = false;
+    for (const auto& el : r.elementDiff.elements) {
+        if (el.name == "Var1") {
+            var1MeterChanged = el.changed && el.baseline.meter == "4/4" && el.variant.meter == "3/4";
+        }
+    }
+    CHECK("Element diff reports Var1 meter 4/4 -> 3/4", var1MeterChanged);
+    CHECK("engineeringHypotheses empty when not supplied", r.engineeringHypotheses.empty());
+
+    // Verify caller-supplied hypothesis stays strictly separated from confirmedObservations.
+    opts.engineeringHypotheses = {"CHORD_TABLE text may encode semitone offsets for minor7"};
+    const StgDiffReport rWithHyp = diffStgBytes(bBytes, vBytes, opts);
+    const std::string json = formatStgDiffJson(rWithHyp);
+    const std::string md = formatStgDiffMarkdown(rWithHyp);
+    const size_t obsPos = json.find("\"confirmedObservations\"");
+    const size_t hypPos = json.find("\"engineeringHypotheses\"");
+    const size_t stmtPos = json.find("semitone offsets for minor7");
+    CHECK("JSON strictly separates confirmedObservations and engineeringHypotheses",
+          isValidJson(json) &&
+          obsPos != std::string::npos && hypPos != std::string::npos &&
+          stmtPos != std::string::npos && obsPos < hypPos && stmtPos > hypPos);
+    const size_t mdObs = md.find("## Confirmed Observations");
+    const size_t mdHyp = md.find("## Engineering Hypotheses");
+    const size_t mdStmt = md.find("semitone offsets for minor7");
+    CHECK("Markdown strictly separates Confirmed Observations and Engineering Hypotheses",
+          mdObs != std::string::npos && mdHyp != std::string::npos &&
+          mdStmt != std::string::npos && mdObs < mdHyp && mdStmt > mdHyp);
+}
+
+void testSuite3CvElementAndRootTreeDiff(const std::string& baseBytes) {
+    std::printf("\n[Suite 3] Added/modified CV2, extra scene/track, RootTree reorder & duplicate disambiguation\n");
+    auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+    CHECK("parsed variant tree", vTree.ok);
+
+    auto* sess = getStyleSession(vTree.root);
+    auto* var1 = findChild(*sess, "Var1.scn");
+    auto* drumCopy = findChild(*var1, "Drum.pdc");
+    CHECK("found Var1 Drum.pdc", drumCopy != nullptr);
+
+    // Copy Drum.pdc by value BEFORE mutating var1->children (push_back may reallocate).
+    const roottree::Node drumTemplate = *drumCopy;
+
+    // Add a CV2 branch + an extra Bass.pdc track linked in Var1.scn.
+    roottree::Node cv2Branch = drumTemplate;
+    cv2Branch.name = "CV2.pdc";
+    var1->children.push_back(cv2Branch);
+
+    roottree::Node bassBranch = drumTemplate;
+    bassBranch.name = "Bass.pdc";
+    var1->children.push_back(bassBranch);
+
+    auto* var1Desc = findChild(*var1, "SceneDescription.xml");
+    const std::string needle = "<RESOURCE name=\"Drum.pdc\" track=\"2\" type=\"PadClip\" />";
+    const size_t at = var1Desc->payload.find(needle);
+    CHECK("found Drum.pdc link in Var1 SceneDescription.xml", at != std::string::npos);
+    var1Desc->payload.replace(
+        at, needle.size(),
+        needle + "\n  <RESOURCE name=\"Bass.pdc\" track=\"1\" type=\"PadClip\" />");
+
+    // Add an extra unrecognized scene in style session (re-fetch var1 afterwards because push_back may reallocate).
+    roottree::Node extraScene = *var1;
+    extraScene.name = "ExtraScene.scn";
+    sess->children.push_back(extraScene);
+    var1 = findChild(*sess, "Var1.scn");
+    CHECK("re-fetched Var1 after push_back", var1 != nullptr);
+
+    // Add duplicate-named leaves under Var1 to verify duplicate-name disambiguation.
+    var1->children.push_back(build::detail::leaf("Dup.bin", "first"));
+    var1->children.push_back(build::detail::leaf("Dup.bin", "second"));
+
+    // Reorder two children at root level (swap Main.ssn and StageDescription.xml).
+    if (vTree.root.children.size() >= 2) {
+        std::swap(vTree.root.children[0], vTree.root.children[1]);
+    }
+
+    const std::string vBytes = encodeTree(vTree.root);
+    const StgDiffReport r = diffStgBytes(baseBytes, vBytes);
+
+    bool sawCv2AddedInRoot = false;
+    bool sawReorderedInRoot = false;
+    bool sawDup0 = false;
+    bool sawDup1 = false;
+    for (const auto& d : r.rootTreeDiff.deltas) {
+        if (d.path.find("/Var1.scn/CV2.pdc") != std::string::npos && d.changeKind == "added") {
+            sawCv2AddedInRoot = true;
+        }
+        if (d.changeKind == "reordered" || d.changeKind == "bytes_and_order_changed") {
+            sawReorderedInRoot = true;
+        }
+        if (d.path.find("/Var1.scn/Dup.bin[0]") != std::string::npos) {
+            sawDup0 = true;
+        }
+        if (d.path.find("/Var1.scn/Dup.bin[1]") != std::string::npos) {
+            sawDup1 = true;
+        }
+    }
+    CHECK("RootTree detects added CV2.pdc", sawCv2AddedInRoot);
+    CHECK("RootTree detects reordered siblings", sawReorderedInRoot);
+    CHECK("RootTree disambiguates duplicate sibling names [0] and [1]", sawDup0 && sawDup1);
+
+    bool var1TrackAndCvUp = false;
+    for (const auto& el : r.elementDiff.elements) {
+        if (el.name == "Var1") {
+            var1TrackAndCvUp = el.changed && el.baseline.trackCount == 1u && el.variant.trackCount == 2u &&
+                               el.baseline.cvCount == 1u && el.variant.cvCount == 2u;
+        }
+    }
+    CHECK("Element diff detects Var1 trackCount 1->2 and cvCount 1->2", var1TrackAndCvUp);
+    CHECK("Element diff detects ExtraScene.scn added",
+          r.elementDiff.extraScenes.size() == 1u &&
+          r.elementDiff.extraScenes[0].sceneName == "ExtraScene.scn" &&
+          r.elementDiff.extraScenes[0].changeKind == "added");
+
+    bool var1CvIndicesExpanded = false;
+    for (const auto& pe : r.cvDiff.perElement) {
+        if (pe.elementName == "Var1" && pe.changed &&
+            pe.baselineCvIndices == std::vector<int>{1} &&
+            pe.variantCvIndices == std::vector<int>({1, 2})) {
+            var1CvIndicesExpanded = true;
+        }
+    }
+    CHECK("CV diff reports Var1 CV indices [1] -> [1, 2]", var1CvIndicesExpanded);
+
+    bool cv2DeltaAdded = false;
+    for (const auto& d : r.cvDiff.deltas) {
+        if (d.elementName == "Var1" && d.cvIndex == 2 && d.changeKind == "added") {
+            cv2DeltaAdded = true;
+        }
+    }
+    CHECK("CV diff reports CV2 node added", cv2DeltaAdded);
+
+    // Now modify CV2's Main.mid and compare vBytes vs vBytes2 to verify CV2 modified detection.
+    auto vTree2 = roottree::parse(reinterpret_cast<const uint8_t*>(vBytes.data()), vBytes.size());
+    auto* cv2Node = findChild(*findChild(*getStyleSession(vTree2.root), "Var1.scn"), "CV2.pdc");
+    auto* cv2Mid = findChild(*cv2Node, "Main.mid");
+    auto head = build::detail::head(true, 120);
+    build::detail::select(head, {120, 0, 8});
+    cv2Mid->payload = build::detail::smf(1, {build::detail::track(head, 1536), build::detail::notesTrack({}, 1536)});
+    const std::string vBytes2 = encodeTree(vTree2.root);
+    const StgDiffReport rMod = diffStgBytes(vBytes, vBytes2);
+    bool cv2DeltaModified = false;
+    for (const auto& d : rMod.cvDiff.deltas) {
+        if (d.elementName == "Var1" && d.cvIndex == 2 && d.changeKind == "modified") {
+            cv2DeltaModified = true;
+        }
+    }
+    CHECK("CV diff reports CV2 modified when CV2 leaf bytes change", cv2DeltaModified);
+    CHECK("Suite 3 JSON is strict valid RFC-8259 JSON", isValidJson(formatStgDiffJson(r)));
+}
+
+void testSuite4MidiSysexAndTimingDiff(const std::string& baseBytes) {
+    std::printf("\n[Suite 4] Korg SysEx (F0 42 7F / 3F) byte-offset diff, VLQ >127, channel events & timing\n");
+    auto bTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+    auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+
+    auto* bMid = findChild(*findChild(*findChild(*getStyleSession(bTree.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+    auto* vMid = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+
+    // Baseline format-1 MIDI: F0 42 7F 01 02 03 F7 at (track 0, tick 0), F0 42 3F 10 20 F7 at (track 0, tick 384).
+    auto bHead = build::detail::head(true, 120);
+    build::detail::select(bHead, {120, 0, 0});
+    bHead.push_back({0, 6, makeSmfSysexEvent({0x42, 0x7F, 0x01, 0x02, 0x03, 0xF7})});
+    bHead.push_back({384, 6, makeSmfSysexEvent({0x42, 0x3F, 0x10, 0x20, 0xF7})});
+    std::vector<build::detail::Ev> bNotes = {
+        {0, 1, {char(0x90), char(36), char(100)}},
+        {384, 0, {char(0x80), char(36), char(64)}}
+    };
+    bMid->payload = build::detail::smf(1, {build::detail::track(bHead, 1536), build::detail::track(bNotes, 1536)});
+
+    // Variant format-1 MIDI:
+    //  - Tempo 120 -> 132 BPM
+    //  - Modifies F0 42 7F byte at offset 4: 0x02 -> 0x09 (F0 42 7F 01 09 03 F7)
+    //  - Keeps F0 42 3F at (track 0, tick 384) and adds new F0 42 3F 40 50 60 F7 at (track 1, tick 768)
+    //  - Changes note 36 -> 38, adds CC74=100, adds PitchBend, extends track span to 1920
+    auto vHead = build::detail::head(true, 132);
+    build::detail::select(vHead, {120, 0, 0});
+    vHead.push_back({0, 6, makeSmfSysexEvent({0x42, 0x7F, 0x01, 0x09, 0x03, 0xF7})});
+    vHead.push_back({384, 6, makeSmfSysexEvent({0x42, 0x3F, 0x10, 0x20, 0xF7})});
+    std::vector<build::detail::Ev> vNotes = {
+        {0, 1, {char(0x90), char(38), char(100)}},
+        {384, 0, {char(0x80), char(38), char(64)}},
+        {576, 1, {char(0xB0), char(74), char(100)}},
+        {640, 1, {char(0xE0), char(0x10), char(0x44)}},
+        {768, 6, makeSmfSysexEvent({0x42, 0x3F, 0x40, 0x50, 0x60, 0xF7})}
+    };
+    vMid->payload = build::detail::smf(1, {build::detail::track(vHead, 1920), build::detail::track(vNotes, 1920)});
+
+    // Also test a >127-byte SysEx payload (2-byte SMF VLQ) inside format-0 MFX.mid!
+    auto* bMfx = findChild(*findChild(*findChild(*findChild(bTree.root, "Main.ssn"), "SongStyle1.scn"), "Synthetic.stc"), "MFX.mid");
+    auto* vMfx = findChild(*findChild(*findChild(*findChild(vTree.root, "Main.ssn"), "SongStyle1.scn"), "Synthetic.stc"), "MFX.mid");
+    std::vector<uint8_t> longBody(140, 0x11);
+    longBody[0] = 0x42;
+    longBody[1] = 0x7F;
+    longBody.back() = 0xF7;
+    std::vector<uint8_t> longBodyVar = longBody;
+    longBodyVar[130] = 0x55; // Logical offset 131 (after prepended 0xF0)
+    auto bMfxEv = build::detail::head(false, 0);
+    bMfxEv.push_back({0, 6, makeSmfSysexEvent(longBody)});
+    auto vMfxEv = build::detail::head(false, 0);
+    vMfxEv.push_back({0, 6, makeSmfSysexEvent(longBodyVar)});
+    bMfx->payload = build::detail::smf(0, {build::detail::track(bMfxEv, 0)});
+    vMfx->payload = build::detail::smf(0, {build::detail::track(vMfxEv, 0)});
+
+    const std::string bBytes = encodeTree(bTree.root);
+    const std::string vBytes = encodeTree(vTree.root);
+    const StgDiffReport r = diffStgBytes(bBytes, vBytes);
+
+    CHECK("both baseline and variant pass validateStgBytes with Korg SysEx",
+          r.validation.baseline.validateStgOk && r.validation.variant.validateStgOk);
+
+    bool found7fModified = false;
+    bool found3fAdded = false;
+    bool foundLongVlqDiff = false;
+    bool foundChannelDeltas = false;
+    for (const auto& ld : r.midiSysexDiff.leafDiffs) {
+        if (ld.leafPath.find("Intro1.scn/Drum.pdc/Main.mid") != std::string::npos) {
+            for (const auto& sd : ld.sysexDeltas) {
+                if (sd.changeKind == "modified" && sd.trackIdx == 0 && sd.absTick == 0 &&
+                    sd.korgClass == "KORG_SYSEX_F0_42_7F" &&
+                    sd.baselineHex == "F0 42 7F 01 02 03 F7" &&
+                    sd.variantHex == "F0 42 7F 01 09 03 F7" &&
+                    sd.byteDiffs.size() == 1u &&
+                    sd.byteDiffs[0].offset == 4u &&
+                    sd.byteDiffs[0].baselineByte == 0x02 &&
+                    sd.byteDiffs[0].variantByte == 0x09) {
+                    found7fModified = true;
+                }
+                if (sd.changeKind == "added" && sd.trackIdx == 1 && sd.absTick == 768 &&
+                    sd.korgClass == "KORG_SYSEX_F0_42_3F" &&
+                    sd.variantHex == "F0 42 3F 40 50 60 F7") {
+                    found3fAdded = true;
+                }
+            }
+            foundChannelDeltas = (ld.notesAdded == 1u && ld.notesRemoved == 1u &&
+                                  ld.ccAdded == 1u && ld.pitchBendAdded == 1u);
+        }
+        if (ld.leafPath.find("MFX.mid") != std::string::npos) {
+            for (const auto& sd : ld.sysexDeltas) {
+                if (sd.changeKind == "modified" && sd.byteDiffs.size() == 1u &&
+                    sd.byteDiffs[0].offset == 131u &&
+                    sd.byteDiffs[0].baselineByte == 0x11 &&
+                    sd.byteDiffs[0].variantByte == 0x55) {
+                    foundLongVlqDiff = true;
+                }
+            }
+        }
+    }
+    CHECK("Format-1 Korg F0 42 7F modified with exact byte-offset diff (@4: 02->09)", found7fModified);
+    CHECK("Format-1 Korg F0 42 3F added at (track 1, tick 768)", found3fAdded);
+    CHECK("Format-0 multi-byte VLQ (>127 B) SysEx byte-offset diff (@131: 11->55)", foundLongVlqDiff);
+    CHECK("Channel event deltas (note, CC, pitch-bend) exact", foundChannelDeltas);
+
+    bool foundTimingDiff = false;
+    for (const auto& td : r.timingDiff.leafDiffs) {
+        if (td.leafPath.find("Intro1.scn/Drum.pdc/Main.mid") != std::string::npos) {
+            const bool hasTempo = std::find(td.changedFields.begin(), td.changedFields.end(), "tempos") != td.changedFields.end();
+            const bool hasSpan = std::find(td.changedFields.begin(), td.changedFields.end(), "trackSpans") != td.changedFields.end();
+            foundTimingDiff = hasTempo && hasSpan && td.baseline.ppqn == 384 && td.variant.ppqn == 384;
+        }
+    }
+    CHECK("Timing diff detects Tempo and trackSpans changes", foundTimingDiff);
+    CHECK("Suite 4 JSON (SysEx + timing + channel deltas) is strict valid RFC-8259 JSON",
+          isValidJson(formatStgDiffJson(r)));
+}
+
+void testSuite5FactoryResourceRefDiff(const std::string& baseBytes) {
+    std::printf("\n[Suite 5] Factory Sound/DrumKit CC0/CC32/PC Resource-Reference diff\n");
+    auto bTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+    auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+
+    auto* bMid = findChild(*findChild(*findChild(*getStyleSession(bTree.root), "Var2.scn"), "Drum.pdc"), "Main.mid");
+    auto* vMid = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Var2.scn"), "Drum.pdc"), "Main.mid");
+
+    auto bHead = build::detail::head(true, 120);
+    build::detail::select(bHead, {120, 0, 0});
+    bHead.push_back({384, 3, {char(0xB0), 0, char(120)}});
+    bHead.push_back({384, 4, {char(0xB0), 32, char(0)}});
+    bHead.push_back({384, 5, {char(0xC0), char(16)}});
+    bMid->payload = build::detail::smf(1, {build::detail::track(bHead, 1536), build::detail::notesTrack({}, 1536)});
+
+    auto vHead = build::detail::head(true, 120);
+    build::detail::select(vHead, {120, 0, 8});
+    vHead.push_back({384, 3, {char(0xB0), 0, char(120)}});
+    vHead.push_back({384, 4, {char(0xB0), 32, char(0)}});
+    vHead.push_back({384, 5, {char(0xC0), char(24)}});
+    vMid->payload = build::detail::smf(1, {build::detail::track(vHead, 1536), build::detail::notesTrack({}, 1536)});
+
+    const StgDiffReport r = diffStgBytes(encodeTree(bTree.root), encodeTree(vTree.root));
+    CHECK("Factory resource changes keep hygiene CLEAN", r.hygiene.clean);
+
+    bool foundTick0 = false;
+    bool foundInClip = false;
+    for (const auto& d : r.resourceRefDiff.deltas) {
+        if (d.leafPath.find("Var2.scn/Drum.pdc/Main.mid") != std::string::npos) {
+            if (d.scope == "tick0" && d.changeKind == "changed" &&
+                d.baselineMsb == 120 && d.baselineLsb == 0 && d.baselineProgram == 0 &&
+                d.variantMsb == 120 && d.variantLsb == 0 && d.variantProgram == 8) {
+                foundTick0 = true;
+            }
+            if (d.scope == "in_clip" && d.absTick == 384 && d.changeKind == "changed" &&
+                d.baselineProgram == 16 && d.variantProgram == 24) {
+                foundInClip = true;
+            }
+        }
+    }
+    CHECK("Resource-reference diff reports tick0 DrumKit change 120:0:0 -> 120:0:8", foundTick0);
+    CHECK("Resource-reference diff reports in-clip PC change at tick 384 (16 -> 24)", foundInClip);
+    CHECK("Suite 5 JSON is strict valid RFC-8259 JSON", isValidJson(formatStgDiffJson(r)));
+}
+
+void testSuite6HygieneFailClosed(const std::string& baseBytes) {
+    std::printf("\n[Suite 6] NATIVE_SOUND_WRITE_HOLD fixture hygiene fail-closed (library + CLI)\n");
+    const fs::path workDir = makeTempWorkDir("hygiene");
+    const fs::path basePath = workDir / "baseline.stg";
+    CHECK("write baseline fixture", writeFileBytes(basePath, baseBytes));
+
+    auto verifyCliFailsClosed = [&](const std::string& label, const std::string& badVariantBytes,
+                                    const std::string& expectedCategory, bool passAllowUnvalidated) {
+        const StgDiffReport r = diffStgBytes(baseBytes, badVariantBytes);
+        bool sawCat = false;
+        for (const auto& v : r.hygiene.violations) {
+            if (v.category == expectedCategory && v.side == "variant") {
+                sawCat = true;
+            }
+        }
+        CHECK((label + ": library flags " + expectedCategory).c_str(),
+              !r.hygiene.clean && sawCat && isValidJson(formatStgDiffJson(r)));
+
+        const fs::path varPath = workDir / (label + ".stg");
+        const fs::path jsonOut = workDir / (label + ".json");
+        const fs::path mdOut = workDir / (label + ".md");
+        CHECK((label + ": write bad variant").c_str(), writeFileBytes(varPath, badVariantBytes));
+
+        std::vector<std::string> cmd = {
+            STG_DIFF_BIN,
+            "--baseline", basePath.string(),
+            "--variant", varPath.string(),
+            "--json-out", jsonOut.string(),
+            "--md-out", mdOut.string()
+        };
+        if (passAllowUnvalidated) {
+            cmd.push_back("--allow-unvalidated");
+        }
+        std::string out;
+        const int rc = runSubprocess(cmd, out);
+        CHECK((label + ": CLI exits non-zero & writes zero output files").c_str(),
+              rc != 0 && !fs::exists(jsonOut) && !fs::exists(mdOut) && countTempOrBackupFiles(workDir) == 0);
+    };
+
+    // Case A: User-bank MSB 121 LSB 64 with PC (even under --allow-unvalidated!)
+    {
+        auto t = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* mid = findChild(*findChild(*findChild(*getStyleSession(t.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+        auto h = build::detail::head(true, 120);
+        build::detail::select(h, {121, 64, 5});
+        mid->payload = build::detail::smf(1, {build::detail::track(h, 1536), build::detail::notesTrack({}, 1536)});
+        verifyCliFailsClosed("user_bank_121_64", encodeTree(t.root), "USER_BANK", true);
+    }
+
+    // Case B: Dangling User-bank MSB 120 LSB 75 without PC
+    {
+        auto t = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* mid = findChild(*findChild(*findChild(*getStyleSession(t.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+        auto h = build::detail::head(true, 120);
+        build::detail::select(h, {120, 0, 0});
+        h.push_back({192, 6, {char(0xB1), 0, char(120)}});
+        h.push_back({193, 6, {char(0xB1), 32, char(75)}});
+        mid->payload = build::detail::smf(1, {build::detail::track(h, 1536), build::detail::notesTrack({}, 1536)});
+        verifyCliFailsClosed("dangling_user_bank_120_75", encodeTree(t.root), "USER_BANK", true);
+    }
+
+    // Case C: XML-entity-encoded PCM/SAMPLE.KSF
+    {
+        auto t = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* drum = findChild(*findChild(*getStyleSession(t.root), "Intro1.scn"), "Drum.pdc");
+        drum->children.push_back(build::detail::leaf(
+            "Note.xml", "<PARAMS ref=\"&#80;CM/SAMPLE.KSF\"/>"));
+        verifyCliFailsClosed("entity_encoded_pcm_ksf", encodeTree(t.root), "FORBIDDEN_ARTIFACT", true);
+    }
+
+    // Case D: Comment-split PCM<!--x-->/SAMPLE.KSF + USERDK + RAM.KMP + OC31 binary header
+    {
+        auto t = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* drum = findChild(*findChild(*getStyleSession(t.root), "Intro1.scn"), "Drum.pdc");
+        drum->children.push_back(build::detail::leaf("Obf.xml", "<PARAMS>PCM<!--x-->/SAMPLE.KSF</PARAMS>"));
+        verifyCliFailsClosed("comment_split_pcm_ksf", encodeTree(t.root), "FORBIDDEN_ARTIFACT", false);
+    }
+    {
+        auto t = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* drum = findChild(*findChild(*getStyleSession(t.root), "Intro1.scn"), "Drum.pdc");
+        drum->children.push_back(build::detail::leaf("Ref.xml", "<PARAMS kit=\"USERDK01.PCG\"/>"));
+        verifyCliFailsClosed("userdk_pcg_token", encodeTree(t.root), "FORBIDDEN_ARTIFACT", true);
+    }
+    {
+        auto t = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* drum = findChild(*findChild(*getStyleSession(t.root), "Intro1.scn"), "Drum.pdc");
+        drum->children.push_back(build::detail::leaf("Raw.bin", std::string("OC31\x00\x01\x02\x03", 8)));
+        verifyCliFailsClosed("oc31_binary_header", encodeTree(t.root), "FORBIDDEN_ARTIFACT", true);
+    }
+
+    // Case E: Disguised MIDI / malformed RootTree fails closed even with --allow-unvalidated
+    {
+        const fs::path badPath = workDir / "disguised.stg";
+        const fs::path jsonOut = workDir / "disguised.json";
+        CHECK("write disguised SMF", writeFileBytes(badPath, "MThd\x00\x00\x00\x06\x00\x00\x00\x01\x01\x80"));
+        std::string out;
+        const int rc = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", badPath.string(),
+            "--json-out", jsonOut.string(), "--allow-unvalidated"
+        }, out);
+        CHECK("Disguised SMF fails closed with zero output", rc != 0 && !fs::exists(jsonOut));
+    }
+
+    std::error_code ec;
+    fs::remove_all(workDir, ec);
+}
+
+void testSuite7DeterminismLocalePathLeakAndCliSafety(const std::string& baseBytes) {
+    std::printf("\n[Suite 7] Determinism, classic locale, zero path leaks, atomic non-overwrite & TSan concurrency\n");
+
+    // Create a clean single-property variant.
+    auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+    auto* vDesc = findChild(*findChild(*getStyleSession(vTree.root), "Var1.scn"), "SceneDescription.xml");
+    const size_t at = vDesc->payload.find("numerator=\"4\"");
+    CHECK("found numerator in Var1", at != std::string::npos);
+    vDesc->payload.replace(at, 13, "numerator=\"3\"");
+    const std::string varBytes = encodeTree(vTree.root);
+
+    // Classic-locale determinism under a hostile comma-grouping global locale.
+    {
+        const std::locale prevGlobal = std::locale::global(std::locale(std::locale::classic(), new HostileGroupingPunct()));
+        StgDiffOptions opts;
+        opts.pairLabel = "locale_det_pair";
+        opts.changedProperty = "TimeSignature";
+        opts.baselineLabel = std::string("/") + "fake_host" + "/deep/dir/base_pair.stg";
+        opts.variantLabel = std::string("/") + "fake_host" + "/deep/dir/var_pair.stg";
+
+        const StgDiffReport r1 = diffStgBytes(baseBytes, varBytes, opts);
+        const StgDiffReport r2 = diffStgBytes(baseBytes, varBytes, opts);
+        const std::string j1 = formatStgDiffJson(r1);
+        const std::string j2 = formatStgDiffJson(r2);
+        const std::string m1 = formatStgDiffMarkdown(r1);
+        const std::string m2 = formatStgDiffMarkdown(r2);
+        std::locale::global(prevGlobal);
+
+        CHECK("JSON serialization is deterministic under hostile locale", j1 == j2 && !j1.empty());
+        CHECK("Markdown serialization is deterministic under hostile locale", m1 == m2 && !m1.empty());
+        CHECK("JSON numbers are classic-locale ungrouped (no comma-grouped byteSize)",
+              j1.find("\"baselineByteSize\": " + std::to_string(baseBytes.size())) != std::string::npos);
+        CHECK("Sanitized labels strip directory prefixes",
+              r1.baselineLabel == "base_pair.stg" && r1.variantLabel == "var_pair.stg" &&
+              j1.find("fake_host") == std::string::npos && m1.find("fake_host") == std::string::npos);
+    }
+
+    // CLI subprocess: atomic output, zero path leaks, non-overwrite, transactional safety, --overwrite, --allow-unvalidated.
+    const fs::path workDir = makeTempWorkDir("cli_safety");
+    const fs::path basePath = workDir / "pair01_base.stg";
+    const fs::path varPath = workDir / "pair01_var.stg";
+    const fs::path jsonOut = workDir / "evidence.json";
+    const fs::path mdOut = workDir / "evidence.md";
+    CHECK("write CLI test fixtures", writeFileBytes(basePath, baseBytes) && writeFileBytes(varPath, varBytes));
+
+    std::string out;
+    int rc = runSubprocess({
+        STG_DIFF_BIN,
+        "--baseline", basePath.string(),
+        "--variant", varPath.string(),
+        "--label", "pair01_meter",
+        "--property", "TimeSignature",
+        "--json-out", jsonOut.string(),
+        "--md-out", mdOut.string()
+    }, out);
+    CHECK("CLI succeeds on valid pair", rc == 0 && fs::exists(jsonOut) && fs::exists(mdOut));
+    CHECK("CLI leaves zero temp/backup files", countTempOrBackupFiles(workDir) == 0);
+
+    const std::string savedJson = readFileBytes(jsonOut);
+    const std::string savedMd = readFileBytes(mdOut);
+    const std::string dirToken = workDir.filename().string();
+    const std::string parentDirStr = workDir.parent_path().string();
+    CHECK("Saved JSON has zero local directory path leaks",
+          isValidJson(savedJson) &&
+          savedJson.find(workDir.string()) == std::string::npos &&
+          savedJson.find(dirToken) == std::string::npos &&
+          savedJson.find(parentDirStr) == std::string::npos &&
+          savedJson.find("\"baselineLabel\": \"pair01_base.stg\"") != std::string::npos &&
+          savedJson.find("\"variantLabel\": \"pair01_var.stg\"") != std::string::npos);
+    CHECK("Saved Markdown has zero local directory path leaks",
+          savedMd.find(workDir.string()) == std::string::npos &&
+          savedMd.find(dirToken) == std::string::npos &&
+          savedMd.find(parentDirStr) == std::string::npos &&
+          savedMd.find("NF-12A DIFFERENTIAL EVIDENCE ONLY") != std::string::npos);
+
+    // Non-overwrite protection & transactional rollback: replace mdOut with sentinel, remove jsonOut, run without --overwrite.
+    const std::string sentinel = "SENTINEL_DO_NOT_CLOBBER\n";
+    fs::remove(jsonOut);
+    CHECK("write sentinel to mdOut", writeFileBytes(mdOut, sentinel));
+    rc = runSubprocess({
+        STG_DIFF_BIN,
+        "--baseline", basePath.string(),
+        "--variant", varPath.string(),
+        "--json-out", jsonOut.string(),
+        "--md-out", mdOut.string()
+    }, out);
+    CHECK("Non-overwrite fails closed transactionally (neither jsonOut created nor mdOut clobbered)",
+          rc != 0 && !fs::exists(jsonOut) && readFileBytes(mdOut) == sentinel &&
+          countTempOrBackupFiles(workDir) == 0);
+
+    // Explicit --overwrite replaces sentinel atomically.
+    rc = runSubprocess({
+        STG_DIFF_BIN,
+        "--baseline", basePath.string(),
+        "--variant", varPath.string(),
+        "--json-out", jsonOut.string(),
+        "--md-out", mdOut.string(),
+        "--overwrite"
+    }, out);
+    CHECK("Explicit --overwrite succeeds atomically",
+          rc == 0 && fs::exists(jsonOut) && readFileBytes(mdOut) != sentinel &&
+          countTempOrBackupFiles(workDir) == 0);
+
+    // Refuses to overwrite protected input .stg even with --overwrite!
+    rc = runSubprocess({
+        STG_DIFF_BIN,
+        "--baseline", basePath.string(),
+        "--variant", varPath.string(),
+        "--json-out", basePath.string(),
+        "--overwrite"
+    }, out);
+    CHECK("Refuses to overwrite input .stg even with --overwrite",
+          rc != 0 && readFileBytes(basePath) == baseBytes && countTempOrBackupFiles(workDir) == 0);
+
+    // Clean-hygiene experimental CV2 .stg: fails without --allow-unvalidated, succeeds with --allow-unvalidated.
+    auto cv2Tree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+    auto* cv2Var1 = findChild(*getStyleSession(cv2Tree.root), "Var1.scn");
+    roottree::Node cv2Branch = *findChild(*cv2Var1, "Drum.pdc");
+    cv2Branch.name = "CV2.pdc";
+    cv2Var1->children.push_back(cv2Branch);
+    const fs::path cv2Path = workDir / "exp_cv2.stg";
+    const fs::path cv2Json = workDir / "exp_cv2.json";
+    CHECK("write clean experimental CV2 .stg", writeFileBytes(cv2Path, encodeTree(cv2Tree.root)));
+
+    rc = runSubprocess({
+        STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", cv2Path.string(),
+        "--json-out", cv2Json.string()
+    }, out);
+    CHECK("Unvalidated experimental CV2 fails closed by default", rc != 0 && !fs::exists(cv2Json));
+
+    rc = runSubprocess({
+        STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", cv2Path.string(),
+        "--json-out", cv2Json.string(), "--allow-unvalidated"
+    }, out);
+    CHECK("Clean-hygiene experimental CV2 succeeds with --allow-unvalidated",
+          rc == 0 && fs::exists(cv2Json) &&
+          readFileBytes(cv2Json).find("\"cvDiffCount\"") != std::string::npos);
+
+    // Multi-threaded read-only concurrency check (for Gate D TSan).
+    {
+        const std::string expectedJson = formatStgDiffJson(diffStgBytes(baseBytes, varBytes));
+        std::vector<std::thread> threads;
+        std::vector<bool> okFlags(8, false);
+        for (size_t t = 0; t < 8; ++t) {
+            threads.emplace_back([&, t]() {
+                bool localOk = true;
+                for (int iter = 0; iter < 6; ++iter) {
+                    const auto r = diffStgBytes(baseBytes, varBytes);
+                    if (formatStgDiffJson(r) != expectedJson) {
+                        localOk = false;
+                    }
+                }
+                okFlags[t] = localOk;
+            });
+        }
+        for (auto& th : threads) {
+            th.join();
+        }
+        bool allOk = true;
+        for (bool b : okFlags) {
+            allOk = allOk && b;
+        }
+        CHECK("8-thread concurrent read-only diffStgBytes is deterministic & race-free", allOk);
+    }
+
+    std::error_code ec;
+    fs::remove_all(workDir, ec);
+}
+
+} // namespace
+
+int main() {
+    std::printf("=== NF-12A Controlled .stg Differential Analyzer Test Suite ===\n");
+    const std::string baseBytes = buildValidSyntheticStgBytes();
+    CHECK("built valid synthetic baseline .stg", !baseBytes.empty() && validateStgBytes(baseBytes).ok());
+    if (baseBytes.empty()) {
+        return 1;
+    }
+
+    testSuite1IdenticalPair(baseBytes);
+    testSuite2XmlAndParamsDiff(baseBytes);
+    testSuite3CvElementAndRootTreeDiff(baseBytes);
+    testSuite4MidiSysexAndTimingDiff(baseBytes);
+    testSuite5FactoryResourceRefDiff(baseBytes);
+    testSuite6HygieneFailClosed(baseBytes);
+    testSuite7DeterminismLocalePathLeakAndCliSafety(baseBytes);
+
+    std::printf("\n=== Summary: %d passed, %d failed ===\n", g_passes, g_failures);
+    return g_failures == 0 ? 0 : 1;
+}
