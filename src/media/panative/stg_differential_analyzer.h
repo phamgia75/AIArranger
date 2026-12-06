@@ -52,7 +52,7 @@ struct RootTreeDiff {
 struct XmlChange {
     std::string leafPath;
     std::string elementPath; // Canonical path e.g. /SCENE/PARAMS/TimeSignature/@numerator or /PARAMS/CHORD_TABLE/#text
-    std::string changeKind;  // "element_added", "element_removed", "element_reordered", "attr_added", "attr_removed", "attr_changed", "text_added", "text_removed", "text_changed"
+    std::string changeKind;  // "element_added", "element_removed", "element_reordered", "mixed_content_reordered", "attr_added", "attr_removed", "attr_changed", "text_added", "text_removed", "text_changed"
     std::string baselineValue;
     std::string variantValue;
 };
@@ -252,7 +252,7 @@ struct ResourceRefDiff {
 
 struct HygieneViolation {
     std::string side;     // "baseline" or "variant"
-    std::string category; // "USER_BANK" or "FORBIDDEN_ARTIFACT"
+    std::string category; // "USER_BANK", "FORBIDDEN_ARTIFACT", or "MIDI_PARSE_FAILED"
     std::string path;
     std::string detail;
 };
@@ -264,24 +264,29 @@ struct HygieneReport {
 };
 
 // Dimension 8: MIDI & Korg SysEx (F0 42 7F / F0 42 3F) leaf diff
-struct ByteOffsetDelta {
-    size_t offset = 0;
-    int baselineByte = -1; // 0..255, or -1 if absent at this offset
-    int variantByte = -1;  // 0..255, or -1 if absent at this offset
-};
-
+// Never dumps full raw private SysEx payload bytes: reports structural header metadata,
+// lengths, SHA-256 hashes, packetization metadata, and changed byte offsets/counts only.
 struct SysexEventDelta {
     std::string leafPath;
-    std::string changeKind; // "added", "removed", "modified"
+    std::string changeKind; // "added", "removed", "modified", "packetization_changed"
     size_t trackIdx = 0;
     uint64_t absTick = 0;
     size_t occurrenceAtTick = 0;
-    std::string korgClass; // "KORG_SYSEX_F0_42_7F", "KORG_SYSEX_F0_42_3F", "KORG_SYSEX_F0_42_OTHER", "OTHER_SYSEX"
-    std::string baselineHex;
-    std::string variantHex;
+    std::string korgClass;       // "KORG_SYSEX_F0_42_7F", "KORG_SYSEX_F0_42_3F", "KORG_SYSEX_F0_42_OTHER", "OTHER_SYSEX"
+    std::string manufacturerId;  // Structural header manufacturer ID (e.g. "0x42"), never payload dump
+    std::string modelOrFormatId; // Structural header format/channel/model byte (e.g. "0x7F" / "0x3F")
+    std::string subtypeId;       // Structural header sub-ID byte when present (e.g. "0x01")
+    std::string baselineSha256;
+    std::string variantSha256;
     size_t baselineByteSize = 0;
     size_t variantByteSize = 0;
-    std::vector<ByteOffsetDelta> byteDiffs;
+    size_t baselinePacketCount = 0;
+    size_t variantPacketCount = 0;
+    std::vector<uint64_t> baselinePacketTicks;
+    std::vector<uint64_t> variantPacketTicks;
+    size_t changedByteCount = 0;
+    std::vector<size_t> changedByteOffsets;
+    bool changedByteOffsetsTruncated = false;
 };
 
 struct MidiChannelEventDelta {
@@ -302,6 +307,8 @@ struct MidiLeafEventDiff {
     std::vector<SysexEventDelta> sysexDeltas;
     size_t notesAdded = 0;
     size_t notesRemoved = 0;
+    size_t noteOffsAdded = 0;
+    size_t noteOffsRemoved = 0;
     size_t ccAdded = 0;
     size_t ccRemoved = 0;
     size_t pcAdded = 0;
@@ -384,6 +391,9 @@ struct StgDiffReport {
 
 // Sanitizes a file path or label for safe inclusion in evidence reports (basename only, zero local path leaks).
 std::string sanitizeReportLabel(const std::string& raw, const std::string& fallback);
+
+// Redacts host filesystem paths (POSIX home/temp roots, file:// URIs, Windows drive/UNC paths) from any string.
+std::string redactLocalPaths(const std::string& input);
 
 // Human-readable name for StgValidationCode.
 const char* stgValidationCodeName(StgValidationCode code) noexcept;

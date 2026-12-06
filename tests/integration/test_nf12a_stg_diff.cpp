@@ -220,11 +220,15 @@ bool isValidJson(const std::string& s) {
 }
 
 fs::path makeTempWorkDir(const char* tag) {
+    std::error_code ec;
+    fs::path baseTemp = fs::canonical(fs::temp_directory_path(), ec);
+    if (ec || baseTemp.empty()) {
+        baseTemp = fs::temp_directory_path();
+    }
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const fs::path d = fs::temp_directory_path() /
+    const fs::path d = baseTemp /
                        (std::string("aiarr_nf12a_diff_") + tag + "_" +
                         std::to_string(static_cast<long>(::getpid())) + "_" + std::to_string(stamp));
-    std::error_code ec;
     fs::remove_all(d, ec);
     fs::create_directories(d, ec);
     return d;
@@ -369,6 +373,16 @@ std::string makeSmfSysexEvent(const std::vector<uint8_t>& bodyWithoutF0) {
     out += static_cast<char>(0xF0u);
     build::detail::vlq(out, static_cast<uint32_t>(bodyWithoutF0.size()));
     for (uint8_t b : bodyWithoutF0) {
+        out += static_cast<char>(b);
+    }
+    return out;
+}
+
+std::string makeSmfContinuationEvent(const std::vector<uint8_t>& body) {
+    std::string out;
+    out += static_cast<char>(0xF7u);
+    build::detail::vlq(out, static_cast<uint32_t>(body.size()));
+    for (uint8_t b : body) {
         out += static_cast<char>(b);
     }
     return out;
@@ -720,38 +734,40 @@ void testSuite4MidiSysexAndTimingDiff(const std::string& baseBytes) {
             for (const auto& sd : ld.sysexDeltas) {
                 if (sd.changeKind == "modified" && sd.trackIdx == 0 && sd.absTick == 0 &&
                     sd.korgClass == "KORG_SYSEX_F0_42_7F" &&
-                    sd.baselineHex == "F0 42 7F 01 02 03 F7" &&
-                    sd.variantHex == "F0 42 7F 01 09 03 F7" &&
-                    sd.byteDiffs.size() == 1u &&
-                    sd.byteDiffs[0].offset == 4u &&
-                    sd.byteDiffs[0].baselineByte == 0x02 &&
-                    sd.byteDiffs[0].variantByte == 0x09) {
+                    sd.manufacturerId == "0x42" &&
+                    sd.modelOrFormatId == "0x7F" &&
+                    sd.subtypeId == "0x01" &&
+                    sd.baselineByteSize == 7u && sd.variantByteSize == 7u &&
+                    !sd.baselineSha256.empty() && !sd.variantSha256.empty() &&
+                    sd.baselineSha256 != sd.variantSha256 &&
+                    sd.changedByteCount == 1u &&
+                    sd.changedByteOffsets == std::vector<size_t>{4u}) {
                     found7fModified = true;
                 }
                 if (sd.changeKind == "added" && sd.trackIdx == 1 && sd.absTick == 768 &&
                     sd.korgClass == "KORG_SYSEX_F0_42_3F" &&
-                    sd.variantHex == "F0 42 3F 40 50 60 F7") {
+                    sd.manufacturerId == "0x42" && sd.modelOrFormatId == "0x3F" &&
+                    sd.variantByteSize == 7u && !sd.variantSha256.empty()) {
                     found3fAdded = true;
                 }
             }
             foundChannelDeltas = (ld.notesAdded == 1u && ld.notesRemoved == 1u &&
+                                  ld.noteOffsAdded == 1u && ld.noteOffsRemoved == 1u &&
                                   ld.ccAdded == 1u && ld.pitchBendAdded == 1u);
         }
         if (ld.leafPath.find("MFX.mid") != std::string::npos) {
             for (const auto& sd : ld.sysexDeltas) {
-                if (sd.changeKind == "modified" && sd.byteDiffs.size() == 1u &&
-                    sd.byteDiffs[0].offset == 131u &&
-                    sd.byteDiffs[0].baselineByte == 0x11 &&
-                    sd.byteDiffs[0].variantByte == 0x55) {
+                if (sd.changeKind == "modified" && sd.changedByteCount == 1u &&
+                    sd.changedByteOffsets == std::vector<size_t>{131u}) {
                     foundLongVlqDiff = true;
                 }
             }
         }
     }
-    CHECK("Format-1 Korg F0 42 7F modified with exact byte-offset diff (@4: 02->09)", found7fModified);
-    CHECK("Format-1 Korg F0 42 3F added at (track 1, tick 768)", found3fAdded);
-    CHECK("Format-0 multi-byte VLQ (>127 B) SysEx byte-offset diff (@131: 11->55)", foundLongVlqDiff);
-    CHECK("Channel event deltas (note, CC, pitch-bend) exact", foundChannelDeltas);
+    CHECK("Format-1 Korg F0 42 7F modified with header metadata, SHA-256 & exact offset (@4)", found7fModified);
+    CHECK("Format-1 Korg F0 42 3F added at (track 1, tick 768) with metadata & SHA-256", found3fAdded);
+    CHECK("Format-0 multi-byte VLQ (>127 B) SysEx changed offset (@131)", foundLongVlqDiff);
+    CHECK("Channel event deltas (noteOn, noteOff, CC, pitch-bend) exact", foundChannelDeltas);
 
     bool foundTimingDiff = false;
     for (const auto& td : r.timingDiff.leafDiffs) {
@@ -1087,6 +1103,380 @@ void testSuite7DeterminismLocalePathLeakAndCliSafety(const std::string& baseByte
     fs::remove_all(workDir, ec);
 }
 
+void testSuite8ReviewP1Regressions(const std::string& baseBytes) {
+    std::printf("\n[Suite 8] Cross-model review P1 #1..#9 regressions\n");
+    const fs::path workDir = makeTempWorkDir("p1_reg");
+    const fs::path basePath = workDir / "base.stg";
+    CHECK("P1 setup: write baseline", writeFileBytes(basePath, baseBytes));
+
+    // P1 #1a: Non-.mid leaf with MThd magic header carrying User-bank is detected & blocked (even --allow-unvalidated)
+    {
+        auto t = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* var1 = findChild(*getStyleSession(t.root), "Var1.scn");
+        auto h = build::detail::head(true, 120);
+        build::detail::select(h, {121, 64, 3});
+        const std::string smfBytes = build::detail::smf(1, {build::detail::track(h, 1536), build::detail::notesTrack({}, 1536)});
+        var1->children.push_back(build::detail::leaf("DisguisedMidi.bin", smfBytes));
+        const std::string varBytes = encodeTree(t.root);
+
+        const StgDiffReport r = diffStgBytes(baseBytes, varBytes);
+        bool sawUserBank = false;
+        for (const auto& v : r.hygiene.violations) {
+            if (v.side == "variant" && v.category == "USER_BANK" &&
+                v.path.find("DisguisedMidi.bin") != std::string::npos) {
+                sawUserBank = true;
+            }
+        }
+        CHECK("P1 #1a: MThd magic leaf without .mid suffix triggers USER_BANK hygiene violation",
+              !r.hygiene.clean && sawUserBank);
+
+        const fs::path varPath = workDir / "p1_magic_ub.stg";
+        const fs::path jsonOut = workDir / "p1_magic_ub.json";
+        CHECK("P1 #1a: write magic MThd variant", writeFileBytes(varPath, varBytes));
+        std::string out;
+        const int rc = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", varPath.string(),
+            "--json-out", jsonOut.string(), "--allow-unvalidated"
+        }, out);
+        CHECK("P1 #1a: CLI fails closed on non-.mid MThd User-bank even with --allow-unvalidated",
+              rc != 0 && !fs::exists(jsonOut));
+    }
+
+    // P1 #1b: Truncated SMF track after User-bank CC0/CC32 resolves incrementally AND fails hygiene closed
+    {
+        auto t = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* mid = findChild(*findChild(*findChild(*getStyleSession(t.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+        auto h = build::detail::head(true, 120);
+        build::detail::select(h, {121, 64, 2});
+        std::string smf = build::detail::smf(1, {build::detail::track(h, 1536), build::detail::notesTrack({}, 1536)});
+        // Truncate track 2 so SMF parse fails after track 1 already emitted User-bank 121:64:2.
+        smf.resize(smf.size() - 5);
+        mid->payload = smf;
+        const std::string varBytes = encodeTree(t.root);
+
+        const StgDiffReport r = diffStgBytes(baseBytes, varBytes);
+        bool sawUb = false;
+        bool sawParseFail = false;
+        for (const auto& v : r.hygiene.violations) {
+            if (v.side == "variant" && v.category == "USER_BANK") {
+                sawUb = true;
+            }
+            if (v.side == "variant" && v.category == "MIDI_PARSE_FAILED") {
+                sawParseFail = true;
+            }
+        }
+        CHECK("P1 #1b: truncated SMF flags BOTH incremental USER_BANK and MIDI_PARSE_FAILED",
+              !r.hygiene.clean && sawUb && sawParseFail);
+
+        const fs::path varPath = workDir / "p1_trunc.stg";
+        const fs::path jsonOut = workDir / "p1_trunc.json";
+        CHECK("P1 #1b: write truncated SMF variant", writeFileBytes(varPath, varBytes));
+        std::string out;
+        const int rc = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", varPath.string(),
+            "--json-out", jsonOut.string(), "--allow-unvalidated"
+        }, out);
+        CHECK("P1 #1b: CLI fails closed on truncated SMF even with --allow-unvalidated",
+              rc != 0 && !fs::exists(jsonOut));
+    }
+
+    // P1 #2: Zero raw private SysEx payload dumps in JSON or Markdown
+    {
+        auto bTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* bMid = findChild(*findChild(*findChild(*getStyleSession(bTree.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+        auto* vMid = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+        auto bH = build::detail::head(true, 120);
+        build::detail::select(bH, {120, 0, 0});
+        bH.push_back({0, 6, makeSmfSysexEvent({0x42, 0x7F, 0x05, 0x5A, 0x5B, 0x5C, 0x5D, 0xF7})});
+        auto vH = build::detail::head(true, 120);
+        build::detail::select(vH, {120, 0, 0});
+        vH.push_back({0, 6, makeSmfSysexEvent({0x42, 0x7F, 0x05, 0x5A, 0x6E, 0x5C, 0x5D, 0xF7})});
+        bMid->payload = build::detail::smf(1, {build::detail::track(bH, 1536), build::detail::notesTrack({}, 1536)});
+        vMid->payload = build::detail::smf(1, {build::detail::track(vH, 1536), build::detail::notesTrack({}, 1536)});
+
+        const StgDiffReport r = diffStgBytes(encodeTree(bTree.root), encodeTree(vTree.root));
+        const std::string json = formatStgDiffJson(r);
+        const std::string md = formatStgDiffMarkdown(r);
+        CHECK("P1 #2: JSON/MD emit metadata + SHA-256 + offset without raw SysEx payload bytes",
+              isValidJson(json) &&
+              json.find("5A 5B") == std::string::npos &&
+              json.find("5B 5C") == std::string::npos &&
+              json.find("6E 5C") == std::string::npos &&
+              md.find("5A 5B") == std::string::npos &&
+              md.find("6E 5C") == std::string::npos &&
+              json.find("\"changedByteOffsets\": [5]") != std::string::npos &&
+              json.find("\"manufacturerId\": \"0x42\"") != std::string::npos);
+    }
+
+    // P1 #3: Path sanitization across ALL rendered output fields (hypotheses, XML attr/text, labels)
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* var1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
+        const std::string macHomePath = std::string("/") + "Users" + "/alice/private/style.stg";
+        const std::string unixTmpPath = std::string("/") + "tmp" + "/scratch_dir/out.stg";
+        const std::string macVarPath = std::string("/") + "var" + "/folders/ab/cd/T/temp.stg";
+        const std::string winPath = "C:\\Work\\Secret\\pair.stg";
+
+        var1->children.push_back(build::detail::leaf(
+            "MetaLeak.xml",
+            "<PARAMS pathAttr=\"" + macHomePath + "\" winAttr=\"" + winPath + "\">" +
+                "note " + unixTmpPath + " and " + macVarPath + "</PARAMS>"));
+
+        StgDiffOptions opts;
+        opts.pairLabel = macHomePath;
+        opts.changedProperty = unixTmpPath;
+        opts.baselineLabel = winPath;
+        opts.variantLabel = macVarPath;
+        opts.engineeringHypotheses = {
+            "Compare " + macHomePath + " against " + unixTmpPath + " and " + macVarPath + " or " + winPath
+        };
+        const StgDiffReport r = diffStgBytes(baseBytes, encodeTree(vTree.root), opts);
+        const std::string json = formatStgDiffJson(r);
+        const std::string md = formatStgDiffMarkdown(r);
+        const std::string usersPrefix = std::string("/") + "Users" + "/";
+        const std::string tmpPrefix = std::string("/") + "tmp" + "/";
+        const std::string varFoldersPrefix = std::string("/") + "var" + "/folders/";
+
+        CHECK("P1 #3: JSON redacts all host paths across labels, XML attrs/text, and hypotheses",
+              isValidJson(json) &&
+              json.find(usersPrefix) == std::string::npos &&
+              json.find(tmpPrefix) == std::string::npos &&
+              json.find(varFoldersPrefix) == std::string::npos &&
+              json.find("C:\\\\Work") == std::string::npos &&
+              json.find("alice") == std::string::npos &&
+              json.find("[REDACTED_PATH]") != std::string::npos);
+        CHECK("P1 #3: Markdown redacts all host paths across labels, XML attrs/text, and hypotheses",
+              md.find(usersPrefix) == std::string::npos &&
+              md.find(tmpPrefix) == std::string::npos &&
+              md.find(varFoldersPrefix) == std::string::npos &&
+              md.find("C:\\Work") == std::string::npos &&
+              md.find("alice") == std::string::npos &&
+              md.find("[REDACTED_PATH]") != std::string::npos);
+    }
+
+    // P1 #4 & P1 #5: Dirfd O_NOFOLLOW symlink ancestor/target rejection & (st_dev, st_ino) input hard-link aliasing
+    {
+        const fs::path realDir = workDir / "real_out_dir";
+        const fs::path symDir = workDir / "sym_out_dir";
+        fs::create_directories(realDir);
+        fs::create_directory_symlink(realDir, symDir);
+        const fs::path symAncJson = symDir / "blocked.json";
+        std::string out;
+        int rc = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+            "--json-out", symAncJson.string()
+        }, out);
+        CHECK("P1 #4a: CLI rejects symlink ancestor directory via dirfd O_NOFOLLOW",
+              rc != 0 && !fs::exists(realDir / "blocked.json") && countTempOrBackupFiles(realDir) == 0);
+
+        const fs::path victimFile = workDir / "victim.txt";
+        const fs::path symTarget = workDir / "sym_target.json";
+        CHECK("P1 #4b: write victim sentinel", writeFileBytes(victimFile, "VICTIM_INTACT\n"));
+        fs::create_symlink(victimFile, symTarget);
+        rc = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+            "--json-out", symTarget.string(), "--overwrite"
+        }, out);
+        CHECK("P1 #4b: CLI rejects symlink target even with --overwrite",
+              rc != 0 && readFileBytes(victimFile) == "VICTIM_INTACT\n" && countTempOrBackupFiles(workDir) == 0);
+
+        const fs::path hardLinkAlias = workDir / "alias_to_baseline.json";
+        fs::create_hard_link(basePath, hardLinkAlias);
+        rc = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+            "--json-out", hardLinkAlias.string(), "--overwrite"
+        }, out);
+        CHECK("P1 #4c: CLI rejects hard-linked alias to input via (st_dev, st_ino) even with --overwrite",
+              rc != 0 && readFileBytes(basePath) == baseBytes && countTempOrBackupFiles(workDir) == 0);
+        fs::remove(hardLinkAlias);
+    }
+
+    // P1 #6: Unambiguous duplicate-sibling path encoding (x, x, and literal x[0] never collide or drop)
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* var1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
+        var1->children.push_back(build::detail::leaf("x", "dup_first"));
+        var1->children.push_back(build::detail::leaf("x", "dup_second"));
+        var1->children.push_back(build::detail::leaf("x[0]", "literal_bracket"));
+        var1->children.push_back(build::detail::leaf("a%b", "literal_percent"));
+
+        const StgDiffReport r = diffStgBytes(baseBytes, encodeTree(vTree.root));
+        bool sawX0 = false;
+        bool sawX1 = false;
+        bool sawLitBracket = false;
+        bool sawLitPercent = false;
+        for (const auto& d : r.rootTreeDiff.deltas) {
+            if (d.path.find("/Var1.scn/x[0]") != std::string::npos && d.changeKind == "added") {
+                sawX0 = true;
+            }
+            if (d.path.find("/Var1.scn/x[1]") != std::string::npos && d.changeKind == "added") {
+                sawX1 = true;
+            }
+            if (d.path.find("/Var1.scn/x%5B0%5D") != std::string::npos && d.changeKind == "added") {
+                sawLitBracket = true;
+            }
+            if (d.path.find("/Var1.scn/a%25b") != std::string::npos && d.changeKind == "added") {
+                sawLitPercent = true;
+            }
+        }
+        CHECK("P1 #6: siblings x, x, x[0], and a%b encoded unambiguously with zero dropped nodes",
+              sawX0 && sawX1 && sawLitBracket && sawLitPercent &&
+              r.rootTreeDiff.variantNodeCount == r.rootTreeDiff.baselineNodeCount + 4u);
+    }
+
+    // P1 #7: Ordered mixed-text XML preservation
+    {
+        auto bTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* bVar1 = findChild(*getStyleSession(bTree.root), "Var1.scn");
+        auto* vVar1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
+        bVar1->children.push_back(build::detail::leaf("Mixed1.xml", "<a>before<b/>after</a>"));
+        vVar1->children.push_back(build::detail::leaf("Mixed1.xml", "<a>after<b/>before</a>"));
+        bVar1->children.push_back(build::detail::leaf("Mixed2.xml", "<a>before<b/></a>"));
+        vVar1->children.push_back(build::detail::leaf("Mixed2.xml", "<a><b/>before</a>"));
+
+        const StgDiffReport r = diffStgBytes(encodeTree(bTree.root), encodeTree(vTree.root));
+        bool sawText0Swap = false;
+        bool sawText1Swap = false;
+        bool sawMixedReorder = false;
+        for (const auto& c : r.xmlDiff.changes) {
+            if (c.leafPath.find("Mixed1.xml") != std::string::npos &&
+                c.elementPath == "/a/#text[0]" && c.changeKind == "text_changed" &&
+                c.baselineValue == "before" && c.variantValue == "after") {
+                sawText0Swap = true;
+            }
+            if (c.leafPath.find("Mixed1.xml") != std::string::npos &&
+                c.elementPath == "/a/#text[1]" && c.changeKind == "text_changed" &&
+                c.baselineValue == "after" && c.variantValue == "before") {
+                sawText1Swap = true;
+            }
+            if (c.leafPath.find("Mixed2.xml") != std::string::npos &&
+                c.elementPath == "/a" && c.changeKind == "mixed_content_reordered" &&
+                c.baselineValue == "#text,<b>" && c.variantValue == "<b>,#text") {
+                sawMixedReorder = true;
+            }
+        }
+        CHECK("P1 #7: <a>before<b/>after</a> vs <a>after<b/>before</a> distinguished",
+              sawText0Swap && sawText1Swap);
+        CHECK("P1 #7: <a>before<b/></a> vs <a><b/>before</a> reports mixed_content_reordered",
+              sawMixedReorder);
+    }
+
+    // P1 #8: Multi-packet F0/F7 SysEx continuation reassembly (byte change + packetization change)
+    {
+        auto bTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto vModTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto vPktTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+
+        auto* bMid = findChild(*findChild(*findChild(*getStyleSession(bTree.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+        auto* vModMid = findChild(*findChild(*findChild(*getStyleSession(vModTree.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+        auto* vPktMid = findChild(*findChild(*findChild(*getStyleSession(vPktTree.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+
+        // Baseline: 2-packet SysEx -> F0 42 7F 01 10 (tick 0) + F7 20 30 F7 (tick 48) => logical F0 42 7F 01 10 20 30 F7 (8 bytes)
+        auto bH = build::detail::head(true, 120);
+        build::detail::select(bH, {120, 0, 0});
+        bH.push_back({0, 6, makeSmfSysexEvent({0x42, 0x7F, 0x01, 0x10})});
+        bH.push_back({48, 6, makeSmfContinuationEvent({0x20, 0x30, 0xF7})});
+        bMid->payload = build::detail::smf(1, {build::detail::track(bH, 1536), build::detail::notesTrack({}, 1536)});
+
+        // Variant 1: 2-packet SysEx with byte at logical offset 6 changed (0x30 -> 0x44)
+        auto vModH = build::detail::head(true, 120);
+        build::detail::select(vModH, {120, 0, 0});
+        vModH.push_back({0, 6, makeSmfSysexEvent({0x42, 0x7F, 0x01, 0x10})});
+        vModH.push_back({48, 6, makeSmfContinuationEvent({0x20, 0x44, 0xF7})});
+        vModMid->payload = build::detail::smf(1, {build::detail::track(vModH, 1536), build::detail::notesTrack({}, 1536)});
+
+        // Variant 2: identical logical bytes in 1 single packet at tick 0 -> packetization_changed
+        auto vPktH = build::detail::head(true, 120);
+        build::detail::select(vPktH, {120, 0, 0});
+        vPktH.push_back({0, 6, makeSmfSysexEvent({0x42, 0x7F, 0x01, 0x10, 0x20, 0x30, 0xF7})});
+        vPktMid->payload = build::detail::smf(1, {build::detail::track(vPktH, 1536), build::detail::notesTrack({}, 1536)});
+
+        const StgDiffReport rMod = diffStgBytes(encodeTree(bTree.root), encodeTree(vModTree.root));
+        bool sawMultiMod = false;
+        for (const auto& ld : rMod.midiSysexDiff.leafDiffs) {
+            for (const auto& sd : ld.sysexDeltas) {
+                if (sd.changeKind == "modified" && sd.korgClass == "KORG_SYSEX_F0_42_7F" &&
+                    sd.baselineByteSize == 8u && sd.variantByteSize == 8u &&
+                    sd.baselinePacketCount == 2u && sd.variantPacketCount == 2u &&
+                    sd.baselinePacketTicks == std::vector<uint64_t>({0u, 48u}) &&
+                    sd.changedByteCount == 1u &&
+                    sd.changedByteOffsets == std::vector<size_t>{6u}) {
+                    sawMultiMod = true;
+                }
+            }
+        }
+        CHECK("P1 #8a: multi-packet F0/F7 SysEx reassembles, classifies, and reports exact logical offset (@6)",
+              sawMultiMod && isValidJson(formatStgDiffJson(rMod)));
+
+        const StgDiffReport rPkt = diffStgBytes(encodeTree(bTree.root), encodeTree(vPktTree.root));
+        bool sawPktChange = false;
+        for (const auto& ld : rPkt.midiSysexDiff.leafDiffs) {
+            for (const auto& sd : ld.sysexDeltas) {
+                if (sd.changeKind == "packetization_changed" &&
+                    sd.baselineSha256 == sd.variantSha256 &&
+                    sd.baselinePacketCount == 2u && sd.variantPacketCount == 1u &&
+                    sd.baselinePacketTicks == std::vector<uint64_t>({0u, 48u}) &&
+                    sd.variantPacketTicks == std::vector<uint64_t>({0u}) &&
+                    sd.changedByteCount == 0u) {
+                    sawPktChange = true;
+                }
+            }
+        }
+        CHECK("P1 #8b: multi-packet vs single-packet identical logical SysEx reports packetization_changed",
+              sawPktChange);
+    }
+
+    // P1 #9: Independent Note-Off delta accounting even when 2048-entry detail list is saturated
+    {
+        auto bTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* bMid = findChild(*findChild(*findChild(*getStyleSession(bTree.root), "Var3.scn"), "Drum.pdc"), "Main.mid");
+        auto* vMid = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Var3.scn"), "Drum.pdc"), "Main.mid");
+
+        auto head = build::detail::head(true, 120);
+        build::detail::select(head, {120, 0, 0});
+
+        std::vector<build::detail::Ev> bEv = {
+            {1000, 0, {char(0x80), char(40), char(64)}},
+            {1010, 0, {char(0x80), char(41), char(64)}}
+        };
+        std::vector<build::detail::Ev> vEv;
+        for (uint32_t i = 0; i < 2100; ++i) {
+            vEv.push_back({i, 1, {char(0xB0), char(74), char(i % 128)}});
+        }
+        vEv.push_back({2200, 0, {char(0x80), char(50), char(64)}});
+        vEv.push_back({2210, 0, {char(0x80), char(51), char(64)}});
+        vEv.push_back({2220, 0, {char(0x80), char(52), char(64)}});
+
+        bMid->payload = build::detail::smf(1, {build::detail::track(head, 2300), build::detail::track(bEv, 2300)});
+        vMid->payload = build::detail::smf(1, {build::detail::track(head, 2300), build::detail::track(vEv, 2300)});
+
+        const StgDiffReport r = diffStgBytes(encodeTree(bTree.root), encodeTree(vTree.root));
+        bool sawExactNoteOffs = false;
+        for (const auto& ld : r.midiSysexDiff.leafDiffs) {
+            if (ld.leafPath.find("Var3.scn/Drum.pdc/Main.mid") != std::string::npos) {
+                sawExactNoteOffs =
+                    ld.channelEventDeltasTruncated &&
+                    ld.channelEventDeltas.size() == 2048u &&
+                    ld.ccAdded == 2100u &&
+                    ld.noteOffsAdded == 3u &&
+                    ld.noteOffsRemoved == 2u &&
+                    r.midiSysexDiff.totalChannelEventDeltas == 2105u;
+            }
+        }
+        const std::string json = formatStgDiffJson(r);
+        CHECK("P1 #9: Note-Off counts (+3/-2) and totalChannelEventDeltas (2105) stay exact past 2048 detail cap",
+              sawExactNoteOffs && isValidJson(json) &&
+              json.find("\"noteOffsAdded\": 3") != std::string::npos &&
+              json.find("\"noteOffsRemoved\": 2") != std::string::npos);
+    }
+
+    std::error_code ec;
+    fs::remove_all(workDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1104,6 +1494,7 @@ int main() {
     testSuite5FactoryResourceRefDiff(baseBytes);
     testSuite6HygieneFailClosed(baseBytes);
     testSuite7DeterminismLocalePathLeakAndCliSafety(baseBytes);
+    testSuite8ReviewP1Regressions(baseBytes);
 
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_passes, g_failures);
     return g_failures == 0 ? 0 : 1;

@@ -2,8 +2,10 @@
 //
 // Strictly read-only on input .stg files, zero hardware communication, NATIVE_SOUND_WRITE_HOLD=ACTIVE,
 // honest epistemic separation (CONFIRMED_OBSERVATION vs ENGINEERING_HYPOTHESIS), zero local path leaks
-// in saved reports, and exclusive symlink-safe transactional atomic output publication.
+// in saved reports, dirfd O_NOFOLLOW ancestor/target symlink rejection, (st_dev, st_ino) input-aliasing
+// protection, and durable fsync-backed exclusive transactional atomic publication.
 
+#include "media/panative/panative_reader.h"
 #include "media/panative/root_tree.h"
 #include "media/panative/stg_differential_analyzer.h"
 
@@ -35,11 +37,12 @@
 #include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
 #ifdef __APPLE__
-#include <stdio.h> // renamex_np, RENAME_EXCL
+#include <stdio.h> // renameatx_np, RENAME_EXCL
 #endif
 
 namespace fs = std::filesystem;
@@ -60,90 +63,232 @@ long currentPid() noexcept {
 #endif
 }
 
-bool samePath(const fs::path& a, const fs::path& b) {
-    std::error_code ec;
-    if (fs::exists(a, ec) && fs::exists(b, ec)) {
-        std::error_code eq;
-        if (fs::equivalent(a, b, eq) && !eq) {
-            return true;
-        }
-    }
-    std::error_code e1, e2;
-    const auto ca = fs::weakly_canonical(a, e1);
-    const auto cb = fs::weakly_canonical(b, e2);
-    return !e1 && !e2 && ca.lexically_normal() == cb.lexically_normal();
-}
-
-fs::path makeUniqueSiblingPath(const fs::path& dest, std::string_view tag) {
+std::string makeUniqueSiblingName(const std::string& destFileName, std::string_view tag) {
     const uint64_t seq = stagingCounter().fetch_add(1u, std::memory_order_relaxed);
     const auto ts = std::chrono::steady_clock::now().time_since_epoch().count();
     const long pid = currentPid();
-    const std::string name = "." + dest.filename().string() + "." + std::string(tag) + "." +
-                             std::to_string(pid) + "." + std::to_string(seq) + "." + std::to_string(ts);
-    const auto parent = dest.parent_path();
-    return parent.empty() ? fs::path(name) : (parent / name);
+    return "." + destFileName + "." + std::string(tag) + "." +
+           std::to_string(pid) + "." + std::to_string(seq) + "." + std::to_string(ts);
 }
 
-bool writeExclusiveStagingFile(
+#ifndef _WIN32
+
+struct ScopedFd {
+    int fd = -1;
+    ScopedFd() = default;
+    explicit ScopedFd(int f) noexcept : fd(f) {}
+    ~ScopedFd() { reset(); }
+    ScopedFd(const ScopedFd&) = delete;
+    ScopedFd& operator=(const ScopedFd&) = delete;
+    ScopedFd(ScopedFd&& other) noexcept : fd(other.fd) { other.fd = -1; }
+    ScopedFd& operator=(ScopedFd&& other) noexcept {
+        if (this != &other) {
+            reset();
+            fd = other.fd;
+            other.fd = -1;
+        }
+        return *this;
+    }
+    int get() const noexcept { return fd; }
+    bool valid() const noexcept { return fd >= 0; }
+    void reset(int newFd = -1) noexcept {
+        if (fd >= 0) {
+            (void)::close(fd);
+        }
+        fd = newFd;
+    }
+    int release() noexcept {
+        const int f = fd;
+        fd = -1;
+        return f;
+    }
+};
+
+struct FileIdentity {
+    bool valid = false;
+    dev_t dev = 0;
+    ino_t ino = 0;
+
+    bool matches(const FileIdentity& other) const noexcept {
+        return valid && other.valid && dev == other.dev && ino == other.ino;
+    }
+};
+
+bool fsyncFdChecked(int fd, std::string& err, const char* what) {
+    while (::fsync(fd) != 0) {
+        if (errno == EINTR) {
+            continue;
+        }
+        err = std::string("fsync failed on ") + what + ": " + std::string(std::strerror(errno));
+        return false;
+    }
+    return true;
+}
+
+// Read-only input file open without following final symlink, capturing exact (st_dev, st_ino).
+bool readInputFileNoFollow(const fs::path& path, std::string& outBytes, FileIdentity& outId, std::string& err) {
+    outBytes.clear();
+    outId = {};
+    int flags = O_RDONLY | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    const int rawFd = ::open(path.c_str(), flags);
+    if (rawFd < 0) {
+        if (errno == ELOOP) {
+            err = "refused to follow symbolic link input";
+        } else {
+            err = "cannot open input: " + std::string(std::strerror(errno));
+        }
+        return false;
+    }
+    ScopedFd fd(rawFd);
+
+    struct stat st {};
+    if (::fstat(fd.get(), &st) != 0) {
+        err = "cannot stat input: " + std::string(std::strerror(errno));
+        return false;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        err = "input is not a regular file";
+        return false;
+    }
+    if (st.st_size < 0 || static_cast<uint64_t>(st.st_size) > kMaxFileBytes) {
+        err = "file larger than the reader's limit";
+        return false;
+    }
+    outId = {true, st.st_dev, st.st_ino};
+
+    const size_t total = static_cast<size_t>(st.st_size);
+    outBytes.resize(total);
+    size_t offset = 0;
+    while (offset < total) {
+        const ssize_t n = ::read(fd.get(), outBytes.data() + offset, total - offset);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            err = "cannot read input: " + std::string(std::strerror(errno));
+            outBytes.clear();
+            return false;
+        }
+        if (n == 0) {
+            err = "unexpected EOF while reading input";
+            outBytes.clear();
+            return false;
+        }
+        offset += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+// Step-by-step openat(..., O_NOFOLLOW | O_DIRECTORY) traversal from "/" or ".",
+// rejecting ANY symbolic link ancestor along the destination path.
+bool openParentDirNoFollow(
     const fs::path& dest,
-    const std::string& content,
-    fs::path& outStagePath,
+    ScopedFd& outDirFd,
+    FileIdentity& outDirId,
+    std::string& outFileName,
     std::string& err) {
-    outStagePath.clear();
-    if (dest.filename().empty()) {
-        err = "Invalid empty destination filename";
+    outDirFd.reset();
+    outDirId = {};
+    outFileName.clear();
+
+    const std::string rawStr = dest.string();
+    if (rawStr.empty() || rawStr.back() == '/') {
+        err = "Invalid output path: missing filename";
+        return false;
+    }
+    outFileName = dest.filename().string();
+    if (outFileName.empty() || outFileName == "." || outFileName == "..") {
+        err = "Invalid output filename";
         return false;
     }
 
+    int dirFlags = O_RDONLY | O_DIRECTORY;
+#ifdef O_CLOEXEC
+    dirFlags |= O_CLOEXEC;
+#endif
+    const char* startRoot = dest.is_absolute() ? "/" : ".";
+    ScopedFd cur(::open(startRoot, dirFlags));
+    if (!cur.valid()) {
+        err = "Cannot open base directory for output: " + std::string(std::strerror(errno));
+        return false;
+    }
+
+    const fs::path parent = dest.parent_path();
+    for (const auto& comp : parent) {
+        const std::string seg = comp.string();
+        if (seg.empty() || seg == "/" || seg == ".") {
+            continue;
+        }
+        const int nextFd = ::openat(cur.get(), seg.c_str(), dirFlags | O_NOFOLLOW);
+        if (nextFd < 0) {
+            if (errno == ELOOP || errno == ENOTDIR) {
+                err = "Refused: output destination contains a symbolic link or non-directory ancestor (" +
+                      sanitizeReportLabel(seg, "ancestor") + ")";
+            } else {
+                err = "Cannot traverse output parent directory (" + sanitizeReportLabel(seg, "ancestor") +
+                      "): " + std::string(std::strerror(errno));
+            }
+            return false;
+        }
+        cur.reset(nextFd);
+    }
+
+    struct stat dirSt {};
+    if (::fstat(cur.get(), &dirSt) != 0 || !S_ISDIR(dirSt.st_mode)) {
+        err = "Output parent handle is not a valid directory";
+        return false;
+    }
+    outDirId = {true, dirSt.st_dev, dirSt.st_ino};
+    outDirFd = std::move(cur);
+    return true;
+}
+
+bool writeExclusiveStagingAt(
+    int dirFd,
+    const std::string& destFileName,
+    const std::string& content,
+    std::string& outStageName,
+    std::string& err) {
+    outStageName.clear();
     constexpr int kMaxAttempts = 64;
-    int fd = -1;
-    fs::path candidate;
+    int rawFd = -1;
+    std::string candidate;
     int lastErrno = 0;
 
-    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
-        candidate = makeUniqueSiblingPath(dest, "tmp");
-#ifdef _WIN32
-        fd = ::_open(candidate.string().c_str(),
-                     _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
-                     _S_IREAD | _S_IWRITE);
-#else
-        fd = ::open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, static_cast<mode_t>(0600));
+    int flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
 #endif
-        if (fd >= 0) {
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        candidate = makeUniqueSiblingName(destFileName, "tmp");
+        rawFd = ::openat(dirFd, candidate.c_str(), flags, static_cast<mode_t>(0600));
+        if (rawFd >= 0) {
             break;
         }
         lastErrno = errno;
-        if (lastErrno == EEXIST
-#ifndef _WIN32
-            || lastErrno == ELOOP
-#endif
-        ) {
+        if (lastErrno == EEXIST || lastErrno == ELOOP) {
             continue;
         }
-        err = "Cannot create exclusive staging file next to " + dest.filename().string() + ": " +
+        err = "Cannot create exclusive staging file next to " + destFileName + ": " +
+              std::string(std::strerror(lastErrno));
+        return false;
+    }
+    if (rawFd < 0) {
+        err = "Exhausted unique staging file attempts next to " + destFileName + ": " +
               std::string(std::strerror(lastErrno));
         return false;
     }
 
-    if (fd < 0) {
-        err = "Exhausted unique staging file attempts next to " + dest.filename().string() + ": " +
-              std::string(std::strerror(lastErrno));
-        return false;
-    }
-
-    outStagePath = candidate;
-
+    outStageName = candidate;
     auto failAfterCreate = [&](std::string baseErr) -> bool {
         err = std::move(baseErr);
-        std::error_code rmEc;
-        fs::remove(candidate, rmEc);
-        std::error_code exEc;
-        const auto st = fs::symlink_status(candidate, exEc);
-        const bool stillExists = (!exEc && st.type() != fs::file_type::not_found);
-        if (rmEc || stillExists) {
-            err += " [ROLLBACK_INCOMPLETE: temporary staging file could not be removed]";
+        if (::unlinkat(dirFd, candidate.c_str(), 0) != 0 && errno != ENOENT) {
+            err += " [ROLLBACK_INCOMPLETE: temporary staging file could not be unlinked]";
         } else {
-            outStagePath.clear();
+            outStageName.clear();
         }
         return false;
     };
@@ -152,256 +297,235 @@ bool writeExclusiveStagingFile(
     const size_t size = content.size();
     size_t written = 0;
     while (written < size) {
-#ifdef _WIN32
-        const unsigned int chunk = static_cast<unsigned int>(std::min<size_t>(size - written, 0x40000000u));
-        const int n = ::_write(fd, data + written, chunk);
-#else
-        const ssize_t n = ::write(fd, data + written, size - written);
-#endif
+        const ssize_t n = ::write(rawFd, data + written, size - written);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
             }
             const int werr = errno;
-#ifdef _WIN32
-            (void)::_close(fd);
-#else
-            (void)::close(fd);
-#endif
+            (void)::close(rawFd);
             return failAfterCreate("Failed writing staging file: " + std::string(std::strerror(werr)));
         }
         if (n == 0) {
-#ifdef _WIN32
-            (void)::_close(fd);
-#else
-            (void)::close(fd);
-#endif
+            (void)::close(rawFd);
             return failAfterCreate("Unexpected zero-byte write while staging output");
         }
         written += static_cast<size_t>(n);
     }
 
-#ifdef _WIN32
-    const int closeRc = ::_close(fd);
-#else
-    const int closeRc = ::close(fd);
-#endif
-    if (closeRc != 0) {
+    // P1 #5: Durable fsync on staged file BEFORE close().
+    std::string syncErr;
+    if (!fsyncFdChecked(rawFd, syncErr, "staged output file")) {
+        (void)::close(rawFd);
+        return failAfterCreate(syncErr);
+    }
+
+    if (::close(rawFd) != 0) {
         const int cerr = errno;
         return failAfterCreate("Failed closing staging file: " + std::string(std::strerror(cerr)));
     }
     return true;
 }
 
-bool replaceFileAtomic(const fs::path& src, const fs::path& dst, std::string& err) {
-#ifdef _WIN32
-    if (::MoveFileExW(src.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING) != 0) {
-        return true;
-    }
-    err = "MoveFileExW failed for " + dst.filename().string();
-    return false;
-#else
-    std::error_code ec;
-    fs::rename(src, dst, ec);
-    if (ec) {
-        err = "rename failed for " + dst.filename().string() + ": " + ec.message();
-        return false;
-    }
-    return true;
-#endif
-}
-
-bool moveExistingToExclusiveBackup(const fs::path& dest, fs::path& outBackupPath, std::string& err) {
-    outBackupPath.clear();
+bool moveExistingToBackupAt(
+    int dirFd,
+    const std::string& destFileName,
+    std::string& outBakName,
+    std::string& err) {
+    outBakName.clear();
     constexpr int kMaxAttempts = 64;
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
-        const fs::path bak = makeUniqueSiblingPath(dest, "bak");
+        const std::string bak = makeUniqueSiblingName(destFileName, "bak");
 #ifdef __APPLE__
-        if (::renamex_np(dest.c_str(), bak.c_str(), RENAME_EXCL) == 0) {
-            outBackupPath = bak;
+        if (::renameatx_np(dirFd, destFileName.c_str(), dirFd, bak.c_str(), RENAME_EXCL) == 0) {
+            outBakName = bak;
             return true;
         }
         if (errno == EEXIST) {
             continue;
         }
-        err = "Cannot create rollback backup for " + dest.filename().string() + ": " +
-              std::string(std::strerror(errno));
+        err = "Cannot create rollback backup for " + destFileName + ": " + std::string(std::strerror(errno));
         return false;
 #else
-        std::error_code ec;
-        fs::create_hard_link(dest, bak, ec);
-        if (!ec) {
-            std::error_code rmEc;
-            fs::remove(dest, rmEc);
-            if (rmEc) {
-                err = "Cannot detach original file for rollback backup: " + rmEc.message();
-                std::error_code clEc;
-                fs::remove(bak, clEc);
+        if (::linkat(dirFd, destFileName.c_str(), dirFd, bak.c_str(), 0) == 0) {
+            if (::unlinkat(dirFd, destFileName.c_str(), 0) != 0) {
+                err = "Cannot detach original file for rollback backup: " + std::string(std::strerror(errno));
+                (void)::unlinkat(dirFd, bak.c_str(), 0);
                 return false;
             }
-            outBackupPath = bak;
+            outBakName = bak;
             return true;
         }
-        if (ec == std::errc::file_exists) {
+        if (errno == EEXIST) {
             continue;
         }
-        std::error_code stEc;
-        const auto st = fs::symlink_status(bak, stEc);
-        if (!stEc && fs::exists(st)) {
+        struct stat bakSt {};
+        if (::fstatat(dirFd, bak.c_str(), &bakSt, AT_SYMLINK_NOFOLLOW) == 0) {
             continue;
         }
-        fs::rename(dest, bak, ec);
-        if (!ec) {
-            outBackupPath = bak;
+        if (::renameat(dirFd, destFileName.c_str(), dirFd, bak.c_str()) == 0) {
+            outBakName = bak;
             return true;
         }
-        err = "Cannot move existing " + dest.filename().string() + " to backup: " + ec.message();
+        err = "Cannot move existing " + destFileName + " to backup: " + std::string(std::strerror(errno));
         return false;
 #endif
     }
-    err = "Exhausted unique backup attempts for " + dest.filename().string();
+    err = "Exhausted unique backup attempts for " + destFileName;
     return false;
 }
 
-bool publishStagedFile(const fs::path& stagePath, const fs::path& dest, bool allowOverwrite, std::string& err) {
+bool publishStagedAt(
+    int dirFd,
+    const std::string& stageName,
+    const std::string& destFileName,
+    bool allowOverwrite,
+    std::string& err) {
     if (allowOverwrite) {
-        if (!replaceFileAtomic(stagePath, dest, err)) {
-            err = "Cannot publish output file " + dest.filename().string() + ": " + err;
+        if (::renameat(dirFd, stageName.c_str(), dirFd, destFileName.c_str()) != 0) {
+            err = "Cannot publish output file " + destFileName + ": " + std::string(std::strerror(errno));
             return false;
         }
         return true;
     }
+
 #ifdef __APPLE__
-    if (::renamex_np(stagePath.c_str(), dest.c_str(), RENAME_EXCL) == 0) {
+    if (::renameatx_np(dirFd, stageName.c_str(), dirFd, destFileName.c_str(), RENAME_EXCL) == 0) {
         return true;
     }
     if (errno == EEXIST) {
-        err = "Refused to overwrite existing " + dest.filename().string() + " (pass --overwrite to replace)";
+        err = "Refused to overwrite existing " + destFileName + " (pass --overwrite to replace)";
         return false;
     }
 #endif
-    std::error_code ec;
-    fs::create_hard_link(stagePath, dest, ec);
-    if (ec) {
-        if (ec == std::errc::file_exists) {
-            err = "Refused to overwrite existing " + dest.filename().string() + " (pass --overwrite to replace)";
+    if (::linkat(dirFd, stageName.c_str(), dirFd, destFileName.c_str(), 0) != 0) {
+        if (errno == EEXIST) {
+            err = "Refused to overwrite existing " + destFileName + " (pass --overwrite to replace)";
         } else {
-            err = "Cannot publish without overwriting " + dest.filename().string() + ": " + ec.message();
+            err = "Cannot publish without overwriting " + destFileName + ": " + std::string(std::strerror(errno));
         }
         return false;
     }
-    std::error_code rmEc;
-    fs::remove(stagePath, rmEc);
+    (void)::unlinkat(dirFd, stageName.c_str(), 0);
     return true;
 }
 
 struct PendingOutput {
     fs::path dest;
     std::string content;
-    fs::path stagePath;
-    fs::path backupPath;
+    ScopedFd dirFd;
+    FileIdentity dirId;
+    std::string fileName;
+    std::string stageName;
+    std::string backupName;
     bool published = false;
 };
 
 bool publishOutputsTransactional(
     std::vector<PendingOutput>& outputs,
-    const std::vector<fs::path>& protectedPaths,
+    const std::vector<FileIdentity>& protectedInputIds,
     bool allowOverwrite,
     std::string& err) {
     if (outputs.empty()) {
         return true;
     }
 
-    // Phase 1: pre-validate every target and stage all outputs to exclusive same-directory temp files.
+    // Phase 1: open every parent dirfd strictly with O_NOFOLLOW, verify no symlink targets or
+    // input (st_dev, st_ino) aliases, and durably stage+fsync every output before touching destinations.
+    std::vector<FileIdentity> existingDestIds;
     for (size_t i = 0; i < outputs.size(); ++i) {
-        const fs::path& dest = outputs[i].dest;
-        if (dest.empty() || dest.filename().empty()) {
-            err = "Invalid empty output path";
+        auto& o = outputs[i];
+        if (!openParentDirNoFollow(o.dest, o.dirFd, o.dirId, o.fileName, err)) {
             return false;
-        }
-        for (const auto& prot : protectedPaths) {
-            if (!prot.empty() && samePath(dest, prot)) {
-                err = "Refused to overwrite protected input file: " + dest.filename().string();
-                return false;
-            }
         }
         for (size_t j = 0; j < i; ++j) {
-            if (samePath(dest, outputs[j].dest)) {
-                err = "Duplicate output target path: " + dest.filename().string();
+            if (o.dirId.matches(outputs[j].dirId) && o.fileName == outputs[j].fileName) {
+                err = "Duplicate output target path: " + o.fileName;
                 return false;
             }
         }
-        std::error_code stEc;
-        const auto st = fs::symlink_status(dest, stEc);
-        const bool existsSym = (!stEc && st.type() != fs::file_type::not_found);
-        if (existsSym && fs::is_directory(st)) {
-            err = "Refused: output target is a directory: " + dest.filename().string();
-            return false;
-        }
-        std::error_code tgtEc;
-        const auto tgtSt = fs::status(dest, tgtEc);
-        if (!tgtEc && fs::is_directory(tgtSt)) {
-            err = "Refused: output target points to a directory: " + dest.filename().string();
-            return false;
-        }
-        if (existsSym && !allowOverwrite) {
-            err = "Refused to overwrite existing " + dest.filename().string() + " (pass --overwrite to replace)";
-            return false;
-        }
-        const fs::path parent = dest.parent_path();
-        if (!parent.empty()) {
-            std::error_code pEc;
-            if (!fs::exists(parent, pEc) || !fs::is_directory(parent, pEc)) {
-                err = "Output parent directory does not exist for " + dest.filename().string();
+        struct stat dstSt {};
+        if (::fstatat(o.dirFd.get(), o.fileName.c_str(), &dstSt, AT_SYMLINK_NOFOLLOW) == 0) {
+            if (S_ISLNK(dstSt.st_mode)) {
+                err = "Refused: output target is a symbolic link (" + o.fileName + ")";
                 return false;
             }
+            if (S_ISDIR(dstSt.st_mode)) {
+                err = "Refused: output target is a directory (" + o.fileName + ")";
+                return false;
+            }
+            const FileIdentity dstId{true, dstSt.st_dev, dstSt.st_ino};
+            for (const auto& prot : protectedInputIds) {
+                if (dstId.matches(prot)) {
+                    err = "Refused: output target aliases a protected input file (same device/inode): " + o.fileName;
+                    return false;
+                }
+            }
+            for (const auto& prevId : existingDestIds) {
+                if (dstId.matches(prevId)) {
+                    err = "Refused: output targets alias the same existing file (same device/inode): " + o.fileName;
+                    return false;
+                }
+            }
+            existingDestIds.push_back(dstId);
+            if (!allowOverwrite) {
+                err = "Refused to overwrite existing " + o.fileName + " (pass --overwrite to replace)";
+                return false;
+            }
+        } else if (errno != ENOENT) {
+            err = "Cannot inspect output target " + o.fileName + ": " + std::string(std::strerror(errno));
+            return false;
         }
     }
 
     auto cleanupStaged = [&]() {
         for (auto& o : outputs) {
-            if (!o.stagePath.empty()) {
-                std::error_code rc;
-                fs::remove(o.stagePath, rc);
-                o.stagePath.clear();
+            if (!o.stageName.empty() && o.dirFd.valid()) {
+                (void)::unlinkat(o.dirFd.get(), o.stageName.c_str(), 0);
+                o.stageName.clear();
             }
         }
     };
 
     for (auto& o : outputs) {
-        if (!writeExclusiveStagingFile(o.dest, o.content, o.stagePath, err)) {
+        if (!writeExclusiveStagingAt(o.dirFd.get(), o.fileName, o.content, o.stageName, err)) {
             cleanupStaged();
             return false;
         }
     }
 
-    // Phase 2: commit all staged outputs with checked rollback on any error.
+    // Phase 2: commit relative to held dirfd + durable fsync(dirfd), with checked rollback on any error.
     auto rollback = [&](const std::string& cause) -> bool {
         std::string rbIssues;
         for (auto it = outputs.rbegin(); it != outputs.rend(); ++it) {
-            if (!it->stagePath.empty()) {
-                std::error_code rc;
-                fs::remove(it->stagePath, rc);
-                it->stagePath.clear();
+            if (!it->dirFd.valid()) {
+                continue;
             }
-            if (!it->backupPath.empty()) {
-                std::string restoreErr;
-                if (!replaceFileAtomic(it->backupPath, it->dest, restoreErr)) {
+            if (!it->stageName.empty()) {
+                (void)::unlinkat(it->dirFd.get(), it->stageName.c_str(), 0);
+                it->stageName.clear();
+            }
+            if (!it->backupName.empty()) {
+                if (::renameat(it->dirFd.get(), it->backupName.c_str(), it->dirFd.get(), it->fileName.c_str()) != 0) {
                     if (!rbIssues.empty()) {
                         rbIssues += "; ";
                     }
-                    rbIssues += "restore " + it->dest.filename().string() + " failed (" + restoreErr + ")";
+                    rbIssues += "restore " + it->fileName + " failed (" + std::string(std::strerror(errno)) + ")";
                 } else {
-                    it->backupPath.clear();
+                    it->backupName.clear();
+                    std::string ignoredSync;
+                    (void)fsyncFdChecked(it->dirFd.get(), ignoredSync, "destination directory during rollback");
                 }
             } else if (it->published) {
-                std::error_code rc;
-                fs::remove(it->dest, rc);
-                if (rc) {
+                if (::unlinkat(it->dirFd.get(), it->fileName.c_str(), 0) != 0 && errno != ENOENT) {
                     if (!rbIssues.empty()) {
                         rbIssues += "; ";
                     }
-                    rbIssues += "remove newly published " + it->dest.filename().string() + " failed (" + rc.message() + ")";
+                    rbIssues += "remove newly published " + it->fileName + " failed (" +
+                                std::string(std::strerror(errno)) + ")";
+                } else {
+                    std::string ignoredSync;
+                    (void)fsyncFdChecked(it->dirFd.get(), ignoredSync, "destination directory during rollback");
                 }
             }
         }
@@ -414,40 +538,140 @@ bool publishOutputsTransactional(
 
     for (auto& o : outputs) {
         if (allowOverwrite) {
-            std::error_code stEc;
-            const auto st = fs::symlink_status(o.dest, stEc);
-            if (!stEc && st.type() != fs::file_type::not_found) {
+            struct stat curSt {};
+            if (::fstatat(o.dirFd.get(), o.fileName.c_str(), &curSt, AT_SYMLINK_NOFOLLOW) == 0) {
+                if (S_ISLNK(curSt.st_mode)) {
+                    return rollback("Refused: output target became a symbolic link (" + o.fileName + ")");
+                }
+                if (S_ISDIR(curSt.st_mode)) {
+                    return rollback("Refused: output target became a directory (" + o.fileName + ")");
+                }
+                const FileIdentity curId{true, curSt.st_dev, curSt.st_ino};
+                for (const auto& prot : protectedInputIds) {
+                    if (curId.matches(prot)) {
+                        return rollback("Refused: output target aliases protected input (" + o.fileName + ")");
+                    }
+                }
                 std::string bakErr;
-                if (!moveExistingToExclusiveBackup(o.dest, o.backupPath, bakErr)) {
+                if (!moveExistingToBackupAt(o.dirFd.get(), o.fileName, o.backupName, bakErr)) {
                     return rollback(bakErr);
                 }
+            } else if (errno != ENOENT) {
+                return rollback("Cannot re-verify output target " + o.fileName + ": " +
+                                std::string(std::strerror(errno)));
             }
         }
+
         std::string pubErr;
-        if (!publishStagedFile(o.stagePath, o.dest, allowOverwrite, pubErr)) {
+        if (!publishStagedAt(o.dirFd.get(), o.stageName, o.fileName, allowOverwrite, pubErr)) {
             return rollback(pubErr);
         }
-        o.stagePath.clear();
+        o.stageName.clear();
         o.published = true;
+
+        // P1 #5: Durable fsync on destination directory after renameat/linkat.
+        std::string dirSyncErr;
+        if (!fsyncFdChecked(o.dirFd.get(), dirSyncErr, "destination directory")) {
+            return rollback(dirSyncErr);
+        }
     }
 
-    // All outputs published cleanly; remove rollback backups.
+    // All outputs durably committed; unlink rollback backups and fsync directory.
     for (auto& o : outputs) {
-        if (!o.backupPath.empty()) {
-            std::error_code rc;
-            fs::remove(o.backupPath, rc);
-            o.backupPath.clear();
+        if (!o.backupName.empty() && o.dirFd.valid()) {
+            (void)::unlinkat(o.dirFd.get(), o.backupName.c_str(), 0);
+            o.backupName.clear();
+            std::string syncErr;
+            if (!fsyncFdChecked(o.dirFd.get(), syncErr, "destination directory after backup cleanup")) {
+                err = syncErr;
+                return false;
+            }
         }
     }
     return true;
 }
+
+#else
+
+struct FileIdentity {
+    fs::path canonicalPath;
+};
+
+bool readInputFileNoFollow(const fs::path& path, std::string& outBytes, FileIdentity& outId, std::string& err) {
+    if (!roottree::readBytes(path, outBytes, err)) {
+        return false;
+    }
+    std::error_code ec;
+    outId.canonicalPath = fs::weakly_canonical(path, ec);
+    return true;
+}
+
+struct PendingOutput {
+    fs::path dest;
+    std::string content;
+};
+
+bool publishOutputsTransactional(
+    std::vector<PendingOutput>& outputs,
+    const std::vector<FileIdentity>& protectedInputIds,
+    bool allowOverwrite,
+    std::string& err) {
+    for (const auto& o : outputs) {
+        std::error_code ec;
+        const auto canon = fs::weakly_canonical(o.dest, ec);
+        for (const auto& p : protectedInputIds) {
+            if (!p.canonicalPath.empty() && canon == p.canonicalPath) {
+                err = "Refused: output aliases input file";
+                return false;
+            }
+        }
+        const auto st = fs::symlink_status(o.dest, ec);
+        if (!ec && st.type() != fs::file_type::not_found) {
+            if (fs::is_symlink(st) || fs::is_directory(st) || !allowOverwrite) {
+                err = "Refused to overwrite target: " + o.dest.filename().string();
+                return false;
+            }
+        }
+        const fs::path tmp = o.dest.parent_path() / makeUniqueSiblingName(o.dest.filename().string(), "tmp");
+        const int fd = ::_open(tmp.string().c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+        if (fd < 0) {
+            err = "Cannot create staging file";
+            return false;
+        }
+        size_t written = 0;
+        while (written < o.content.size()) {
+            const unsigned int chunk = static_cast<unsigned int>(std::min<size_t>(o.content.size() - written, 0x40000000u));
+            const int n = ::_write(fd, o.content.data() + written, chunk);
+            if (n <= 0) {
+                (void)::_close(fd);
+                fs::remove(tmp, ec);
+                err = "Write failed";
+                return false;
+            }
+            written += static_cast<size_t>(n);
+        }
+        if (::_commit(fd) != 0 || ::_close(fd) != 0) {
+            fs::remove(tmp, ec);
+            err = "Commit/close failed";
+            return false;
+        }
+        if (::MoveFileExW(tmp.c_str(), o.dest.c_str(), allowOverwrite ? MOVEFILE_REPLACE_EXISTING : 0) == 0) {
+            fs::remove(tmp, ec);
+            err = "MoveFileExW failed";
+            return false;
+        }
+    }
+    return true;
+}
+
+#endif
 
 void printUsage(std::ostream& os) {
     os << "Usage: aiarranger-stg-diff --baseline <a.stg> --variant <b.stg> [options]\n"
        << "\n"
        << "Controlled Pa5X .stg differential analyzer (NF-12A Section 5, read-only).\n"
        << "Epistemic status: NF-12A DIFFERENTIAL EVIDENCE ONLY (hardwareVerified=false, l3Status=NOT_TESTED).\n"
-       << "NATIVE_SOUND_WRITE_HOLD=ACTIVE (User-bank and forbidden sound/sample artifacts always fail closed).\n"
+       << "NATIVE_SOUND_WRITE_HOLD=ACTIVE (User-bank, forbidden artifacts, and malformed SMF payloads always fail closed).\n"
        << "\n"
        << "Options:\n"
        << "  --baseline <file.stg>      Baseline .stg file (required, read-only)\n"
@@ -459,8 +683,8 @@ void printUsage(std::ostream& os) {
        << "  --md-out <file.md>         Write concise Markdown evidence report atomically\n"
        << "  --overwrite                Allow atomic replacement of existing output files\n"
        << "  --allow-unvalidated        Allow inputs that fail strict validateStgBytes() structural checks\n"
-       << "                             (RootTree parse errors and NATIVE_SOUND_WRITE_HOLD violations\n"
-       << "                              STILL fail closed unconditionally)\n"
+       << "                             (RootTree parse errors and NATIVE_SOUND_WRITE_HOLD hygiene violations\n"
+       << "                              including malformed/truncated SMF STILL fail closed unconditionally)\n"
        << "  -h, --help                 Show this help message\n";
 }
 
@@ -548,13 +772,15 @@ int main(int argc, char** argv) {
 
     std::string baselineBytes;
     std::string variantBytes;
+    FileIdentity baselineId;
+    FileIdentity variantId;
     std::string readErr;
-    if (!roottree::readBytes(baselinePath, baselineBytes, readErr)) {
+    if (!readInputFileNoFollow(baselinePath, baselineBytes, baselineId, readErr)) {
         std::cerr << "Error: failed to read baseline (" << baselinePath.filename().string()
                   << "): " << readErr << "\n";
         return 1;
     }
-    if (!roottree::readBytes(variantPath, variantBytes, readErr)) {
+    if (!readInputFileNoFollow(variantPath, variantBytes, variantId, readErr)) {
         std::cerr << "Error: failed to read variant (" << variantPath.filename().string()
                   << "): " << readErr << "\n";
         return 1;
@@ -587,7 +813,7 @@ int main(int argc, char** argv) {
 
     // Unconditional fail-closed gate #2: NATIVE_SOUND_WRITE_HOLD fixture hygiene (NEVER bypassable).
     if (!report.hygiene.clean) {
-        std::cerr << "Error (fail-closed): NATIVE_SOUND_WRITE_HOLD fixture hygiene violation detected ("
+        std::cerr << "Error (fail-closed): NATIVE_SOUND_WRITE_HOLD fixture hygiene BLOCKED ("
                   << report.hygiene.violations.size() << " finding(s); zero output files written).\n";
         for (const auto& v : report.hygiene.violations) {
             std::cerr << "  [" << v.side << "][" << v.category << "] " << v.path << ": " << v.detail << "\n";
@@ -626,10 +852,16 @@ int main(int argc, char** argv) {
 
     std::vector<PendingOutput> outputs;
     if (!jsonOutPath.empty()) {
-        outputs.push_back({jsonOutPath, formatStgDiffJson(report), {}, {}, false});
+        PendingOutput po;
+        po.dest = jsonOutPath;
+        po.content = formatStgDiffJson(report);
+        outputs.push_back(std::move(po));
     }
     if (!mdOutPath.empty()) {
-        outputs.push_back({mdOutPath, formatStgDiffMarkdown(report), {}, {}, false});
+        PendingOutput po;
+        po.dest = mdOutPath;
+        po.content = formatStgDiffMarkdown(report);
+        outputs.push_back(std::move(po));
     }
 
     if (outputs.empty()) {
@@ -638,14 +870,14 @@ int main(int argc, char** argv) {
     }
 
     std::string pubErr;
-    if (!publishOutputsTransactional(outputs, {baselinePath, variantPath}, overwrite, pubErr)) {
+    if (!publishOutputsTransactional(outputs, {baselineId, variantId}, overwrite, pubErr)) {
         std::cerr << "Error: " << pubErr << "\n";
         return 6;
     }
 
     std::cout << "NF-12A differential report written (" << report.pairLabel
               << "): totalDiffCount=" << report.summary.totalDiffCount
-              << ", hygiene=" << (report.hygiene.clean ? "CLEAN" : "VIOLATION")
+              << ", hygiene=" << (report.hygiene.clean ? "CLEAN" : "BLOCKED")
               << ", hardwareVerified=false, l3Status=NOT_TESTED\n";
     return 0;
 }
