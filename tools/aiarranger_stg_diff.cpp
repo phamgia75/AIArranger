@@ -25,9 +25,6 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
-#ifdef __APPLE__
-#include <stdio.h> // renameatx_np, RENAME_EXCL
-#endif
 #endif
 
 namespace fs = std::filesystem;
@@ -384,14 +381,14 @@ bool publishStagedAt(
     int dirFd,
     const std::string& stageName,
     const std::string& destFileName,
-    bool allowOverwrite,
+    bool replaceVerifiedExisting,
     std::string& err,
     bool& destPublished,
     bool& stageConsumed) {
     destPublished = false;
     stageConsumed = false;
-    if (allowOverwrite) {
-        // Atomic replacement of live target with zero ENOENT window.
+    if (replaceVerifiedExisting) {
+        // Atomic replacement ONLY when the existing target was verified and backed up via hard link.
         if (::renameat(dirFd, stageName.c_str(), dirFd, destFileName.c_str()) != 0) {
             err = "Cannot publish output file " + destFileName + ": " + std::string(std::strerror(errno));
             return false;
@@ -401,27 +398,19 @@ bool publishStagedAt(
         return true;
     }
 
-#ifdef __APPLE__
-    if (::renameatx_np(dirFd, stageName.c_str(), dirFd, destFileName.c_str(), RENAME_EXCL) == 0) {
-        destPublished = true;
-        stageConsumed = true;
-        return true;
-    }
-    if (errno == EEXIST) {
-        err = "Refused to overwrite existing " + destFileName + " (pass --overwrite to replace)";
-        return false;
-    }
-#endif
+    // Target was absent at pre-backup (even under --overwrite): publish ONLY with atomic no-clobber
+    // linkat(dirfd, staged, dirfd, target, 0) so a concurrently created file is never clobbered or deleted.
     if (::linkat(dirFd, stageName.c_str(), dirFd, destFileName.c_str(), 0) != 0) {
         if (errno == EEXIST) {
-            err = "Refused to overwrite existing " + destFileName + " (pass --overwrite to replace)";
+            err = "Refused: destination " + destFileName +
+                  " exists or was created concurrently before publication (no-clobber fail-closed)";
         } else {
             err = "Cannot publish without overwriting " + destFileName + ": " + std::string(std::strerror(errno));
         }
         return false;
     }
-    // P1 #3: Destination is already published once linkat succeeds; track independently from stageConsumed
-    // so rollback removes BOTH the newly published destination AND attempts stage cleanup if unlinkat fails.
+    // Destination is already published once linkat succeeds; track independently from stageConsumed
+    // so rollback removes BOTH our newly published destination AND attempts stage cleanup if unlinkat fails.
     destPublished = true;
     std::string ulErr;
     if (!unlinkAtChecked(dirFd, stageName, ulErr)) {
@@ -660,8 +649,16 @@ bool publishOutputsTransactional(
         std::string pubErr;
         bool destPublished = false;
         bool stageConsumed = false;
+        // Branch strictly on backedUpDestId.valid: absent targets ALWAYS use no-clobber linkat
+        // even when --overwrite is enabled, so concurrently created files are never clobbered.
         if (!publishStagedAt(
-                o.dirFd.get(), o.stageName, o.fileName, allowOverwrite, pubErr, destPublished, stageConsumed)) {
+                o.dirFd.get(),
+                o.stageName,
+                o.fileName,
+                o.backedUpDestId.valid,
+                pubErr,
+                destPublished,
+                stageConsumed)) {
             if (destPublished) {
                 o.published = true;
             }
@@ -845,6 +842,15 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    // Fail-closed validation for caller-supplied --hypothesis arguments (zero output files written).
+    for (const auto& h : opts.engineeringHypotheses) {
+        std::string hypErr;
+        if (!validateEngineeringHypothesis(h, hypErr)) {
+            std::cerr << "Error (fail-closed): " << hypErr << " (zero output files written).\n";
+            return 2;
+        }
+    }
+
     std::string baselineBytes;
     std::string variantBytes;
     FileIdentity baselineId;
@@ -871,6 +877,13 @@ int main(int argc, char** argv) {
     }
 
     const StgDiffReport report = diffStgBytes(baselineBytes, variantBytes, opts);
+
+    // Unconditional fail-closed gate #0: caller hypothesis validation.
+    if (!report.hypothesisValidationOk) {
+        std::cerr << "Error (fail-closed): " << report.hypothesisValidationError
+                  << " (zero output files written).\n";
+        return 2;
+    }
 
     // Unconditional fail-closed gate #1: both inputs MUST parse cleanly as RootTree.
     if (!report.validation.baseline.rootTreeParseOk || !report.validation.variant.rootTreeParseOk) {

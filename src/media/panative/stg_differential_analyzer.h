@@ -10,6 +10,7 @@
 namespace ai_arranger::media::panative {
 
 inline constexpr const char* kStgDiffSchemaVersion = "aiarranger-nf12a-stg-diff/1";
+inline constexpr const char* kStgDiffEvidenceEncoding = "bijective-percent-v1";
 inline constexpr const char* kStgDiffEpistemicLabel = "NF-12A DIFFERENTIAL EVIDENCE ONLY";
 inline constexpr const char* kStgDiffL3Status = "NOT_TESTED";
 inline constexpr bool kStgDiffHardwareVerified = false;
@@ -363,6 +364,7 @@ struct StgDiffSummary {
 
 struct StgDiffReport {
     std::string schemaVersion = kStgDiffSchemaVersion;
+    std::string evidenceValueEncoding = kStgDiffEvidenceEncoding;
     std::string epistemicLabel = kStgDiffEpistemicLabel;
     bool hardwareVerified = kStgDiffHardwareVerified;
     std::string l3Status = kStgDiffL3Status;
@@ -373,6 +375,10 @@ struct StgDiffReport {
     std::string changedProperty;
     std::string baselineLabel;
     std::string variantLabel;
+
+    // Fail-closed caller hypothesis validation status
+    bool hypothesisValidationOk = true;
+    std::string hypothesisValidationError;
 
     // CONFIRMED_OBSERVATION payload (all 9 dimensions)
     StgDiffSummary summary;
@@ -394,18 +400,24 @@ struct StgDiffReport {
 // Sanitizes a file path or label for safe inclusion in evidence reports (basename only, zero local path leaks).
 std::string sanitizeReportLabel(const std::string& raw, const std::string& fallback);
 
-// Two-layer fail-closed host-path redactor for untrusted text fields:
-//   Layer A (unconditional, even with nothing after the trailing slash and regardless of preceding char):
-//     sensitive host roots (users, home, tmp, private-tmp, var-folders), ~/, file://, Windows drive
-//     prefixes [A-Za-z]:\ or [A-Za-z]:/, and UNC \\host\share.
-//   Layer B (fail-closed arbitrary multi-segment slash paths /<seg1>/<seg2>... regardless of
-//     preceding character or leading digit): preserves strictly pure numeric ratios matching
-//     ^[0-9]+(/[0-9]+)+$ (e.g. 1/2/3, 4/4, 12/8, 1/16) and single-slash tokens (e.g. C/G),
-//     redacting all other multi-segment slash paths (e.g. sourceX/srv/private/style.stg,
-//     /123/private/style.stg, /srv/private/style.stg, /data/private/style.stg).
-// Structured RootTree/XML paths use non-slash "::" delimiters with "%2F"/"%3A" segment escaping
-// and are never passed through host-path redaction.
+// Fail-closed validation for caller-supplied engineering hypotheses.
+// Rejects any hypothesis containing a path separator ('/' or '\\'), tilde home prefix ("~/"),
+// "file:" URI, or Windows drive prefix ([A-Za-z]:) without echoing the rejected string.
+bool validateEngineeringHypothesis(const std::string& hypothesis, std::string& outError);
+
+// Non-heuristic sensitive OS host-path redactor for untrusted evidence strings.
+// Replaces ONLY indisputable sensitive OS user/temp/URI/Windows-drive/UNC leaks (users, home,
+// tmp, private-tmp, private-var, var-folders, var-tmp, ~/, file://, [A-Za-z]:\, [A-Za-z]:/,
+// \\host\share) regardless of preceding char with deterministic hash-tagged placeholders
+// "[REDACTED_SENSITIVE_PATH:sha256=<first16hex>]". Ordinary slash-separated evidence values
+// are never heuristically mangled here; they are encoded losslessly via bijective-percent-v1.
 std::string redactLocalPaths(const std::string& input);
+
+// Bijective reversible UTF-8-safe evidence encoding ("bijective-percent-v1"):
+//   - Valid UTF-8 sequences pass through verbatim EXCEPT '%' -> "%25", '/' -> "%2F", '\\' -> "%5C".
+//   - Any invalid UTF-8 byte 0xBB encodes as "%BB" (2 uppercase hex digits).
+// Reversible decode rule: replace each %HH (2 uppercase hex digits) with byte 0xHH.
+std::string encodeEvidenceValueBijective(const std::string& input);
 
 // Human-readable name for StgValidationCode.
 const char* stgValidationCodeName(StgValidationCode code) noexcept;
@@ -417,13 +429,11 @@ StgDiffReport diffStgBytes(
     const StgDiffOptions& opts = {});
 
 // Deterministic, classic-locale RFC 8259 UTF-8 JSON serializer (explicit confirmedObservations vs
-// engineeringHypotheses). Before JSON escaping, every string passes through a bijectively
-// reversible UTF-8 byte-encoding layer: valid UTF-8 passes through except literal '\' -> "\\",
-// and any invalid UTF-8 byte 0xBB encodes as "\xBB" (2 uppercase hex digits). Thus raw byte 0xFF
-// decodes to "\xFF" (JSON "\\xFF") while ordinary ASCII "\xFF" decodes to "\\xFF" (JSON "\\\\xFF").
+// engineeringHypotheses) stamping "evidence_value_encoding": "bijective-percent-v1".
 std::string formatStgDiffJson(const StgDiffReport& report);
 
-// Deterministic, classic-locale Markdown serializer (explicit Confirmed Observations vs Engineering Hypotheses).
+// Deterministic, classic-locale Markdown serializer (explicit Confirmed Observations vs Engineering Hypotheses)
+// documenting the reversible bijective-percent-v1 evidence decoding rule.
 std::string formatStgDiffMarkdown(const StgDiffReport& report);
 
 } // namespace ai_arranger::media::panative

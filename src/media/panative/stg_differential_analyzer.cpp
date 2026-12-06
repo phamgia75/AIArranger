@@ -111,33 +111,52 @@ bool isPathStopDelimiter(char c) noexcept {
            c == ')' || c == ']' || c == '}' || c == '>' || c == '`';
 }
 
-bool isTokenBoundaryChar(char c) noexcept {
-    return isPathStopDelimiter(c) ||
-           c == '=' || c == ':' || c == '(' || c == '[' || c == '{' || c == '<';
-}
-
-// Strictly matches ^[0-9]+(/[0-9]+)+$ over s[start..end).
-bool isPureNumericRatio(const std::string& s, size_t start, size_t end) noexcept {
-    if (start >= end) {
-        return false;
+// Strict RFC 3629 UTF-8 sequence length check at s[pos]; returns 0 if invalid.
+size_t validUtf8SeqLen(const std::string& s, size_t pos) noexcept {
+    if (pos >= s.size()) {
+        return 0;
     }
-    size_t slashCount = 0;
-    size_t curDigits = 0;
-    for (size_t k = start; k < end; ++k) {
-        const unsigned char c = static_cast<unsigned char>(s[k]);
-        if (c >= '0' && c <= '9') {
-            ++curDigits;
-        } else if (c == '/') {
-            if (curDigits == 0) {
-                return false;
-            }
-            ++slashCount;
-            curDigits = 0;
-        } else {
-            return false;
+    const uint8_t b0 = static_cast<uint8_t>(s[pos]);
+    if (b0 < 0x80u) {
+        return 1;
+    }
+    if (b0 >= 0xC2u && b0 <= 0xDFu) {
+        if (pos + 1 < s.size() && (static_cast<uint8_t>(s[pos + 1]) & 0xC0u) == 0x80u) {
+            return 2;
         }
+        return 0;
     }
-    return slashCount >= 1 && curDigits > 0;
+    if (b0 >= 0xE0u && b0 <= 0xEFu) {
+        if (pos + 2 < s.size()) {
+            const uint8_t b1 = static_cast<uint8_t>(s[pos + 1]);
+            const uint8_t b2 = static_cast<uint8_t>(s[pos + 2]);
+            if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
+                const uint32_t cp =
+                    ((uint32_t(b0 & 0x0Fu) << 12) | (uint32_t(b1 & 0x3Fu) << 6) | uint32_t(b2 & 0x3Fu));
+                if (cp >= 0x800u && !(cp >= 0xD800u && cp <= 0xDFFFu)) {
+                    return 3;
+                }
+            }
+        }
+        return 0;
+    }
+    if (b0 >= 0xF0u && b0 <= 0xF4u) {
+        if (pos + 3 < s.size()) {
+            const uint8_t b1 = static_cast<uint8_t>(s[pos + 1]);
+            const uint8_t b2 = static_cast<uint8_t>(s[pos + 2]);
+            const uint8_t b3 = static_cast<uint8_t>(s[pos + 3]);
+            if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u) {
+                const uint32_t cp =
+                    ((uint32_t(b0 & 0x07u) << 18) | (uint32_t(b1 & 0x3Fu) << 12) |
+                     (uint32_t(b2 & 0x3Fu) << 6) | uint32_t(b3 & 0x3Fu));
+                if (cp >= 0x10000u && cp <= 0x10FFFFu) {
+                    return 4;
+                }
+            }
+        }
+        return 0;
+    }
+    return 0;
 }
 
 bool startsWithCaseInsensitive(const std::string& s, size_t pos, const char* lowerPrefix) noexcept {
@@ -393,19 +412,34 @@ std::string nodeKindName(roottree::Node::Kind k) {
     return "Unknown";
 }
 
-// ── Dimension 1 helpers: unambiguous non-slash "::" structured paths with %2F/%3A escaping ──
+// ── Dimension 1 helpers: unambiguous non-slash "::" structured paths with bijective %XX escaping ──
 
 std::string encodeRootTreePathSegment(const std::string& rawName) {
     static const char* kHex = "0123456789ABCDEF";
     std::string out;
     out.reserve(rawName.size());
-    for (unsigned char c : rawName) {
-        if (c == '%' || c == '/' || c == ':' || c == '[' || c == ']' || c < 0x20u || c == 0x7Fu) {
+    for (size_t i = 0; i < rawName.size();) {
+        const unsigned char c = static_cast<unsigned char>(rawName[i]);
+        if (c < 0x80u) {
+            if (c == '%' || c == '/' || c == '\\' || c == ':' || c == '[' || c == ']' || c < 0x20u || c == 0x7Fu) {
+                out += '%';
+                out += kHex[(c >> 4) & 0x0Fu];
+                out += kHex[c & 0x0Fu];
+            } else {
+                out += static_cast<char>(c);
+            }
+            ++i;
+            continue;
+        }
+        const size_t seqLen = validUtf8SeqLen(rawName, i);
+        if (seqLen > 0) {
+            out.append(rawName, i, seqLen);
+            i += seqLen;
+        } else {
             out += '%';
             out += kHex[(c >> 4) & 0x0Fu];
             out += kHex[c & 0x0Fu];
-        } else {
-            out += static_cast<char>(c);
+            ++i;
         }
     }
     return out;
@@ -1915,71 +1949,17 @@ SideAnalysis analyzeOneSide(
     return s;
 }
 
-// ── JSON & Markdown formatting helpers (strictly classic locale + universal path redaction P1 #3) ──
+// ── JSON & Markdown formatting helpers (strictly classic locale + bijective-percent-v1) ──
 
-// Strict RFC 3629 UTF-8 sequence length check at s[pos]; returns 0 if invalid.
-size_t validUtf8SeqLen(const std::string& s, size_t pos) noexcept {
-    if (pos >= s.size()) {
-        return 0;
-    }
-    const uint8_t b0 = static_cast<uint8_t>(s[pos]);
-    if (b0 < 0x80u) {
-        return 1;
-    }
-    if (b0 >= 0xC2u && b0 <= 0xDFu) {
-        if (pos + 1 < s.size() && (static_cast<uint8_t>(s[pos + 1]) & 0xC0u) == 0x80u) {
-            return 2;
-        }
-        return 0;
-    }
-    if (b0 >= 0xE0u && b0 <= 0xEFu) {
-        if (pos + 2 < s.size()) {
-            const uint8_t b1 = static_cast<uint8_t>(s[pos + 1]);
-            const uint8_t b2 = static_cast<uint8_t>(s[pos + 2]);
-            if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
-                const uint32_t cp =
-                    ((uint32_t(b0 & 0x0Fu) << 12) | (uint32_t(b1 & 0x3Fu) << 6) | uint32_t(b2 & 0x3Fu));
-                if (cp >= 0x800u && !(cp >= 0xD800u && cp <= 0xDFFFu)) {
-                    return 3;
-                }
-            }
-        }
-        return 0;
-    }
-    if (b0 >= 0xF0u && b0 <= 0xF4u) {
-        if (pos + 3 < s.size()) {
-            const uint8_t b1 = static_cast<uint8_t>(s[pos + 1]);
-            const uint8_t b2 = static_cast<uint8_t>(s[pos + 2]);
-            const uint8_t b3 = static_cast<uint8_t>(s[pos + 3]);
-            if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u) {
-                const uint32_t cp =
-                    ((uint32_t(b0 & 0x07u) << 18) | (uint32_t(b1 & 0x3Fu) << 12) |
-                     (uint32_t(b2 & 0x3Fu) << 6) | uint32_t(b3 & 0x3Fu));
-                if (cp >= 0x10000u && cp <= 0x10FFFFu) {
-                    return 4;
-                }
-            }
-        }
-        return 0;
-    }
-    return 0;
-}
-
-// Bijective UTF-8-safe byte encoder:
-// - Valid UTF-8 sequences pass through unchanged EXCEPT literal '\' -> "\\".
-// - Any invalid UTF-8 byte 0xBB -> "\xBB" (2 uppercase hex digits).
-// Because literal backslashes are doubled first, raw {0xFF} encodes to "\xFF" while ordinary
-// 4-char ASCII "\xFF" encodes to "\\xFF", guaranteeing strict collision-free reversibility.
-std::string encodeBijectiveUtf8(const std::string& s) {
+// Defensive UTF-8 sanitizer for already-encoded trusted structured paths/identifiers:
+// passes valid UTF-8 and existing %XX escapes verbatim without double-escaping '%',
+// encoding any stray invalid UTF-8 byte 0xBB as "%BB".
+std::string sanitizeTrustedUtf8(const std::string& s) {
+    static const char* kHex = "0123456789ABCDEF";
     std::string out;
     out.reserve(s.size());
     for (size_t i = 0; i < s.size();) {
         const unsigned char c = static_cast<unsigned char>(s[i]);
-        if (c == '\\') {
-            out += "\\\\";
-            ++i;
-            continue;
-        }
         if (c < 0x80u) {
             out += static_cast<char>(c);
             ++i;
@@ -1990,9 +1970,9 @@ std::string encodeBijectiveUtf8(const std::string& s) {
             out.append(s, i, seqLen);
             i += seqLen;
         } else {
-            char buf[8];
-            std::snprintf(buf, sizeof(buf), "\\x%02X", static_cast<unsigned>(c));
-            out += buf;
+            out += '%';
+            out += kHex[(c >> 4) & 0x0Fu];
+            out += kHex[c & 0x0Fu];
             ++i;
         }
     }
@@ -2043,22 +2023,23 @@ std::string jsonEscapeValidUtf8(const std::string& s) {
     return out;
 }
 
-// Trusted structured paths/identifiers: bijective UTF-8 escaping ONLY (NEVER host-path redacted).
+// Trusted structured paths/identifiers: already %XX-escaped per segment, NEVER host-path redacted.
 std::string jsonEscapeTrusted(const std::string& raw) {
-    return jsonEscapeValidUtf8(encodeBijectiveUtf8(raw));
+    return jsonEscapeValidUtf8(sanitizeTrustedUtf8(raw));
 }
 
-// Untrusted text/values/diagnostics/labels: fail-closed host-path redaction BEFORE bijective UTF-8 escaping.
+// Untrusted evidence values/diagnostics/labels: sensitive OS leak redaction followed by
+// bijective-percent-v1 (% -> %25, / -> %2F, \ -> %5C, invalid UTF-8 byte 0xBB -> %BB).
 std::string jsonEscapeUntrusted(const std::string& raw) {
-    return jsonEscapeValidUtf8(encodeBijectiveUtf8(redactLocalPaths(raw)));
+    return jsonEscapeValidUtf8(encodeEvidenceValueBijective(redactLocalPaths(raw)));
 }
 
 std::string mdSafeTrusted(const std::string& raw) {
-    return encodeBijectiveUtf8(raw);
+    return sanitizeTrustedUtf8(raw);
 }
 
 std::string mdSafeUntrusted(const std::string& raw) {
-    return encodeBijectiveUtf8(redactLocalPaths(raw));
+    return encodeEvidenceValueBijective(redactLocalPaths(raw));
 }
 
 std::string escapeMarkdownCellValidUtf8(const std::string& s) {
@@ -2077,11 +2058,11 @@ std::string escapeMarkdownCellValidUtf8(const std::string& s) {
 }
 
 std::string mdEscapeTrustedCell(const std::string& raw) {
-    return escapeMarkdownCellValidUtf8(encodeBijectiveUtf8(raw));
+    return escapeMarkdownCellValidUtf8(sanitizeTrustedUtf8(raw));
 }
 
 std::string mdEscapeUntrustedCell(const std::string& raw) {
-    return escapeMarkdownCellValidUtf8(encodeBijectiveUtf8(redactLocalPaths(raw)));
+    return escapeMarkdownCellValidUtf8(encodeEvidenceValueBijective(redactLocalPaths(raw)));
 }
 
 std::string formatDoubleClassic(double v, int precision = 3) {
@@ -2227,17 +2208,86 @@ void writeJsonTimingSnap(std::ostringstream& os, const MidiTimingSnapshot& t, co
 
 } // namespace
 
-// Two-layer fail-closed host-path redactor for UNTRUSTED text fields only:
-//   Layer A (unconditional regardless of preceding character, even with nothing after trailing slash):
-//     1. file:// URIs (case-insensitive)
-//     2. Windows drive prefixes [A-Za-z]:\ or [A-Za-z]:/ (catching abcC:\secret)
-//     3. Windows UNC paths \\<server>\<share>...
-//     4. Home-relative tilde prefix ~/
-//     5. Sensitive POSIX roots (users, tmp, home, private/tmp, private/var, var/folders, var/tmp)
-//   Layer B (fail-closed arbitrary multi-segment slash paths /<seg1>/<seg2>... regardless of
-//     preceding character or leading digit): preserves strictly pure numeric ratios matching
-//     ^[0-9]+(/[0-9]+)+$ (e.g. 1/2/3, 4/4, 12/8, 1/16) and single-slash tokens (e.g. C/G),
-//     redacting sourceX/srv/private/style.stg, /123/private/style.stg, /srv/private/style.stg, etc.
+// Fail-closed validator for caller-supplied engineering hypotheses.
+// Rejects ANY path separator ('/' or '\\'), tilde home prefix ("~/"), "file:" URI,
+// or standalone Windows drive prefix ([A-Za-z]:) without echoing the rejected text.
+bool validateEngineeringHypothesis(const std::string& hypothesis, std::string& outError) {
+    outError.clear();
+    const size_t n = hypothesis.size();
+    for (size_t i = 0; i < n; ++i) {
+        const char c = hypothesis[i];
+        if (c == '/' || c == '\\') {
+            outError = "Hypothesis rejected (fail-closed): contains disallowed path separator ('/' or '\\'); "
+                       "use '::' for structured container/XML paths";
+            return false;
+        }
+        if (startsWithCaseInsensitive(hypothesis, i, "file:")) {
+            outError = "Hypothesis rejected (fail-closed): contains disallowed file: URI";
+            return false;
+        }
+        // Standalone Windows drive prefix [A-Za-z]: (not preceded by ASCII alnum, not '::').
+        if (i + 1 < n &&
+            std::isalpha(static_cast<unsigned char>(c)) != 0 &&
+            hypothesis[i + 1] == ':' &&
+            (i == 0 || std::isalnum(static_cast<unsigned char>(hypothesis[i - 1])) == 0) &&
+            (i + 2 >= n || hypothesis[i + 2] != ':')) {
+            outError = "Hypothesis rejected (fail-closed): contains disallowed Windows drive prefix";
+            return false;
+        }
+    }
+    return true;
+}
+
+// Bijective reversible UTF-8-safe evidence encoder ("bijective-percent-v1"):
+// - Valid UTF-8 sequences pass through verbatim EXCEPT '%' -> "%25", '/' -> "%2F", '\\' -> "%5C".
+// - Any invalid UTF-8 byte 0xBB encodes as "%BB" (2 uppercase hex digits).
+// Reversible decode rule: replace every %HH (2 uppercase hex digits) with byte 0xHH.
+std::string encodeEvidenceValueBijective(const std::string& input) {
+    static const char* kHex = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(input.size());
+    for (size_t i = 0; i < input.size();) {
+        const unsigned char c = static_cast<unsigned char>(input[i]);
+        if (c == '%') {
+            out += "%25";
+            ++i;
+            continue;
+        }
+        if (c == '/') {
+            out += "%2F";
+            ++i;
+            continue;
+        }
+        if (c == '\\') {
+            out += "%5C";
+            ++i;
+            continue;
+        }
+        if (c < 0x80u) {
+            out += static_cast<char>(c);
+            ++i;
+            continue;
+        }
+        const size_t seqLen = validUtf8SeqLen(input, i);
+        if (seqLen > 0) {
+            out.append(input, i, seqLen);
+            i += seqLen;
+        } else {
+            out += '%';
+            out += kHex[(c >> 4) & 0x0Fu];
+            out += kHex[c & 0x0Fu];
+            ++i;
+        }
+    }
+    return out;
+}
+
+// Non-heuristic sensitive OS leak redactor for UNTRUSTED evidence strings only.
+// Replaces ONLY indisputable sensitive OS user/temp/URI/Windows-drive/UNC leaks with
+// deterministic hash-tagged placeholders "[REDACTED_SENSITIVE_PATH:sha256=<first16hex>]"
+// so private usernames/host directories are never exposed even in encoded form, while
+// ordinary slash-separated evidence (C/G/B, 1/2/3ms, 4/4, /secret, /srv) is preserved
+// intact here for lossless bijective-percent-v1 encoding during serialization.
 std::string redactLocalPaths(const std::string& input) {
     static const char* kSensitiveSingleSegRoots[] = {
         "users", "tmp", "home"
@@ -2283,18 +2333,18 @@ std::string redactLocalPaths(const std::string& input) {
     out.reserve(input.size());
     const size_t n = input.size();
     for (size_t i = 0; i < n;) {
-        bool matchedPath = false;
+        bool matchedSensitive = false;
         size_t end = i;
 
-        // Layer A.1: file:// URI (unconditional, even bare "file://")
+        // 1. file:// URI (unconditional, even bare "file://")
         if (startsWithCaseInsensitive(input, i, "file://")) {
-            matchedPath = true;
+            matchedSensitive = true;
             end = i + 7;
             while (end < n && !isPathStopDelimiter(input[end])) {
                 ++end;
             }
         }
-        // Layer A.2: Windows drive prefix ([A-Za-z]:\ or [A-Za-z]:/) regardless of preceding char
+        // 2. Windows drive prefix ([A-Za-z]:\ or [A-Za-z]:/) regardless of preceding char
         else if (i + 2 < n &&
                  std::isalpha(static_cast<unsigned char>(input[i])) != 0 &&
                  input[i + 1] == ':' &&
@@ -2302,13 +2352,13 @@ std::string redactLocalPaths(const std::string& input) {
                   (input[i + 2] == '/' &&
                    !(i + 3 < n && input[i + 3] == '/' &&
                      i > 0 && std::isalpha(static_cast<unsigned char>(input[i - 1])) != 0)))) {
-            matchedPath = true;
+            matchedSensitive = true;
             end = i + 3;
             while (end < n && !isPathStopDelimiter(input[end])) {
                 ++end;
             }
         }
-        // Layer A.3: Windows UNC path (\\<server>\<share>...)
+        // 3. Windows UNC path (\\<server>\<share>...)
         else if (i + 2 < n && input[i] == '\\' && input[i + 1] == '\\') {
             size_t p = i + 2;
             while (p < n && input[p] != '\\' && !isPathStopDelimiter(input[p])) {
@@ -2320,7 +2370,7 @@ std::string redactLocalPaths(const std::string& input) {
                     ++q;
                 }
                 if (q > p + 1) {
-                    matchedPath = true;
+                    matchedSensitive = true;
                     end = q;
                     while (end < n && !isPathStopDelimiter(input[end])) {
                         ++end;
@@ -2328,61 +2378,29 @@ std::string redactLocalPaths(const std::string& input) {
                 }
             }
         }
-        // Layer A.4: Home-relative tilde prefix (~/, even bare "~/")
+        // 4. Home-relative tilde prefix (~/, even bare "~/")
         else if (i + 1 < n && input[i] == '~' && input[i + 1] == '/') {
-            matchedPath = true;
+            matchedSensitive = true;
             end = i + 2;
             while (end < n && !isPathStopDelimiter(input[end])) {
                 ++end;
             }
         }
+        // 5. Indisputable sensitive POSIX OS roots (unconditional, even bare with no 2nd segment)
         else if (input[i] == '/') {
-            // Layer A.5: Sensitive POSIX roots unconditionally (even bare "/<root>/" with no 2nd segment)
             size_t afterSlash = i;
             if (matchSensitiveRoot(i, afterSlash)) {
-                matchedPath = true;
+                matchedSensitive = true;
                 end = afterSlash;
                 while (end < n && !isPathStopDelimiter(input[end])) {
                     ++end;
                 }
             }
-            // Layer B: Fail-closed arbitrary multi-segment slash path (/<seg1>/<seg2>...) regardless of
-            // preceding character or leading digit. Preserves ONLY strictly pure numeric ratios
-            // matching ^[0-9]+(/[0-9]+)+$ (e.g. 1/2/3, 4/4, 12/8, 1/16); single-slash values (e.g. C/G)
-            // never enter this branch.
-            else {
-                size_t p = i + 1;
-                while (p < n && input[p] != '/' && !isPathStopDelimiter(input[p])) {
-                    ++p;
-                }
-                if (p > i + 1 && p < n && input[p] == '/') {
-                    size_t q = p + 1;
-                    while (q < n && input[q] != '/' && !isPathStopDelimiter(input[q])) {
-                        ++q;
-                    }
-                    if (q > p + 1) {
-                        size_t spanEnd = q;
-                        while (spanEnd < n && !isPathStopDelimiter(input[spanEnd])) {
-                            ++spanEnd;
-                        }
-                        size_t tokStart = i;
-                        while (tokStart > 0 && !isTokenBoundaryChar(input[tokStart - 1])) {
-                            --tokStart;
-                        }
-                        if (isPureNumericRatio(input, tokStart, spanEnd)) {
-                            out.append(input, i, spanEnd - i);
-                            i = spanEnd;
-                            continue;
-                        }
-                        matchedPath = true;
-                        end = spanEnd;
-                    }
-                }
-            }
         }
 
-        if (matchedPath) {
-            out += "[REDACTED_PATH]";
+        if (matchedSensitive) {
+            const std::string digest = sha256Hex(input.data() + i, end - i).substr(0, 16);
+            out += "[REDACTED_SENSITIVE_PATH:sha256=" + digest + "]";
             i = end;
         } else {
             out += input[i++];
@@ -2411,7 +2429,8 @@ std::string sanitizeReportLabel(const std::string& raw, const std::string& fallb
         cleaned = cleaned.substr(sep + 1);
     }
     cleaned = trimAsciiWs(redactLocalPaths(cleaned));
-    if (cleaned.empty() || cleaned == "." || cleaned == ".." || cleaned == "[REDACTED_PATH]") {
+    if (cleaned.empty() || cleaned == "." || cleaned == ".." ||
+        cleaned.rfind("[REDACTED_SENSITIVE_PATH:", 0) == 0) {
         return fallback;
     }
     return cleaned;
@@ -2443,6 +2462,7 @@ StgDiffReport diffStgBytes(
     const StgDiffOptions& opts) {
     StgDiffReport report;
     report.schemaVersion = kStgDiffSchemaVersion;
+    report.evidenceValueEncoding = kStgDiffEvidenceEncoding;
     report.epistemicLabel = kStgDiffEpistemicLabel;
     report.hardwareVerified = kStgDiffHardwareVerified;
     report.l3Status = kStgDiffL3Status;
@@ -2457,12 +2477,20 @@ StgDiffReport diffStgBytes(
     report.baselineLabel = sanitizeReportLabel(opts.baselineLabel, "baseline.stg");
     report.variantLabel = sanitizeReportLabel(opts.variantLabel, "variant.stg");
 
-    // Preserve explicit caller-supplied hypotheses ONLY (redacted for any host paths); never auto-generate any.
+    // Preserve explicit caller-supplied hypotheses ONLY after fail-closed path validation; never auto-generate any.
     for (const auto& h : opts.engineeringHypotheses) {
-        const std::string trimmed = trimAsciiWs(redactLocalPaths(h));
-        if (!trimmed.empty()) {
-            report.engineeringHypotheses.push_back(trimmed);
+        const std::string trimmed = trimAsciiWs(h);
+        if (trimmed.empty()) {
+            continue;
         }
+        std::string hypErr;
+        if (!validateEngineeringHypothesis(trimmed, hypErr)) {
+            report.hypothesisValidationOk = false;
+            report.hypothesisValidationError = hypErr;
+            report.engineeringHypotheses.clear();
+            break;
+        }
+        report.engineeringHypotheses.push_back(trimmed);
     }
 
     report.rootTreeDiff.baselineByteSize = baselineBytes.size();
@@ -3125,6 +3153,7 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
 
     os << "{\n";
     os << "  \"schemaVersion\": " << jsonEscapeTrusted(report.schemaVersion) << ",\n";
+    os << "  \"evidence_value_encoding\": " << jsonEscapeTrusted(report.evidenceValueEncoding) << ",\n";
     os << "  \"epistemicStatus\": {\n";
     os << "    \"label\": " << jsonEscapeTrusted(report.epistemicLabel) << ",\n";
     os << "    \"hardwareVerified\": " << (report.hardwareVerified ? "true" : "false") << ",\n";
@@ -3135,7 +3164,9 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
     os << "    \"pairLabel\": " << jsonEscapeUntrusted(report.pairLabel) << ",\n";
     os << "    \"changedProperty\": " << jsonEscapeUntrusted(report.changedProperty) << ",\n";
     os << "    \"baselineLabel\": " << jsonEscapeUntrusted(report.baselineLabel) << ",\n";
-    os << "    \"variantLabel\": " << jsonEscapeUntrusted(report.variantLabel) << "\n";
+    os << "    \"variantLabel\": " << jsonEscapeUntrusted(report.variantLabel) << ",\n";
+    os << "    \"hypothesisValidationOk\": " << (report.hypothesisValidationOk ? "true" : "false") << ",\n";
+    os << "    \"hypothesisValidationError\": " << jsonEscapeUntrusted(report.hypothesisValidationError) << "\n";
     os << "  },\n";
 
     // Strictly separate CONFIRMED_OBSERVATION payload
@@ -3511,17 +3542,23 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
     os << "]\n    }\n";
     os << "  },\n";
 
-    // Strictly separate ENGINEERING_HYPOTHESIS payload (empty unless explicitly supplied by caller)
+    // Strictly separate ENGINEERING_HYPOTHESIS payload (empty unless explicitly supplied & validated)
     os << "  \"engineeringHypotheses\": [";
-    for (size_t i = 0; i < report.engineeringHypotheses.size(); ++i) {
-        if (i > 0) {
-            os << ",";
+    if (report.hypothesisValidationOk) {
+        for (size_t i = 0; i < report.engineeringHypotheses.size(); ++i) {
+            if (i > 0) {
+                os << ",";
+            }
+            std::string hypErr;
+            const std::string safeStmt =
+                validateEngineeringHypothesis(report.engineeringHypotheses[i], hypErr)
+                    ? jsonEscapeUntrusted(report.engineeringHypotheses[i])
+                    : jsonEscapeTrusted("[REJECTED_INVALID_HYPOTHESIS]");
+            os << "\n    {\"classification\": \"ENGINEERING_HYPOTHESIS\", \"statement\": " << safeStmt << "}";
         }
-        os << "\n    {\"classification\": \"ENGINEERING_HYPOTHESIS\", \"statement\": "
-           << jsonEscapeUntrusted(report.engineeringHypotheses[i]) << "}";
-    }
-    if (!report.engineeringHypotheses.empty()) {
-        os << "\n  ";
+        if (!report.engineeringHypotheses.empty()) {
+            os << "\n  ";
+        }
     }
     os << "]\n";
     os << "}\n";
@@ -3535,6 +3572,9 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
 
     os << "# NF-12A `.stg` Differential Evidence Report: `" << mdSafeUntrusted(report.pairLabel) << "`\n\n";
     os << "- **Epistemic Status:** `" << mdSafeTrusted(report.epistemicLabel) << "`\n";
+    os << "- **Evidence Value Encoding:** `" << mdSafeTrusted(report.evidenceValueEncoding)
+       << "` (reversible decode: `%25`=`%`, `%2F`=`/`, `%5C`=`\\`, `%HH`=raw invalid UTF-8 byte `0xHH`; "
+          "indisputable OS user/temp/URI/drive leaks redacted as `[REDACTED_SENSITIVE_PATH:sha256=<16hex>]`)\n";
     os << "- **Hardware Verified:** `" << (report.hardwareVerified ? "true" : "false")
        << "` | **L3 Status:** `" << mdSafeTrusted(report.l3Status)
        << "` | **NATIVE_SOUND_WRITE_HOLD:** `"
@@ -3790,11 +3830,16 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
 
     // Strictly separate ENGINEERING_HYPOTHESIS section
     os << "## Engineering Hypotheses (`ENGINEERING_HYPOTHESIS`)\n\n";
-    if (report.engineeringHypotheses.empty()) {
+    if (!report.hypothesisValidationOk) {
+        os << "_Rejected (fail-closed): " << mdSafeUntrusted(report.hypothesisValidationError) << "_\n";
+    } else if (report.engineeringHypotheses.empty()) {
         os << "_None supplied. Engineering hypotheses are never inferred automatically from differential observations._\n";
     } else {
         for (const auto& h : report.engineeringHypotheses) {
-            os << "- **[ENGINEERING_HYPOTHESIS]** " << mdSafeUntrusted(h) << "\n";
+            std::string hypErr;
+            const std::string safeStmt =
+                validateEngineeringHypothesis(h, hypErr) ? mdSafeUntrusted(h) : std::string("[REJECTED_INVALID_HYPOTHESIS]");
+            os << "- **[ENGINEERING_HYPOTHESIS]** " << safeStmt << "\n";
         }
     }
 

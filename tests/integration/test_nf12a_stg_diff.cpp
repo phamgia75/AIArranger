@@ -11,6 +11,7 @@
 #include "media/panative/stg_native_writer.h"
 #include "media/panative/stg_validator.h"
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -1310,21 +1311,22 @@ void testSuite8ReviewP1Regressions(const std::string& baseBytes) {
         const std::string tmpPrefix = std::string("/") + "tmp" + "/";
         const std::string varFoldersPrefix = std::string("/") + "var" + "/folders/";
 
-        CHECK("P1 #3: JSON redacts all host paths across labels, XML attrs/text, and hypotheses",
+        CHECK("P1 #3: JSON redacts sensitive OS paths across labels & XML and rejects path-bearing hypotheses fail-closed",
               isValidJson(json) &&
+              !r.hypothesisValidationOk && r.engineeringHypotheses.empty() &&
               json.find(usersPrefix) == std::string::npos &&
               json.find(tmpPrefix) == std::string::npos &&
               json.find(varFoldersPrefix) == std::string::npos &&
               json.find("C:\\\\Work") == std::string::npos &&
               json.find("alice") == std::string::npos &&
-              json.find("[REDACTED_PATH]") != std::string::npos);
-        CHECK("P1 #3: Markdown redacts all host paths across labels, XML attrs/text, and hypotheses",
+              json.find("[REDACTED_SENSITIVE_PATH:sha256=") != std::string::npos);
+        CHECK("P1 #3: Markdown redacts sensitive OS paths across labels & XML and rejects path-bearing hypotheses fail-closed",
               md.find(usersPrefix) == std::string::npos &&
               md.find(tmpPrefix) == std::string::npos &&
               md.find(varFoldersPrefix) == std::string::npos &&
               md.find("C:\\Work") == std::string::npos &&
               md.find("alice") == std::string::npos &&
-              md.find("[REDACTED_PATH]") != std::string::npos);
+              md.find("[REDACTED_SENSITIVE_PATH:sha256=") != std::string::npos);
     }
 
     // P1 #4 & P1 #5: Dirfd O_NOFOLLOW symlink ancestor/target rejection & (st_dev, st_ino) input hard-link aliasing
@@ -1586,12 +1588,12 @@ void testSuite9Round2ReviewRegressions(const std::string& baseBytes) {
                    text.find("~/priv") == std::string::npos &&
                    text.find("Secret") == std::string::npos &&
                    text.find("filesrv") == std::string::npos &&
-                   text.find("[REDACTED_PATH]") != std::string::npos;
+                   text.find("[REDACTED_SENSITIVE_PATH:sha256=") != std::string::npos;
         };
-        CHECK("R2 P1 #1: JSON unconditionally redacts embedded /opt, /Users, /usr, /var, ~/, D:\\, UNC paths",
-              isValidJson(json) && noLeaks(json));
-        CHECK("R2 P1 #1: Markdown unconditionally redacts embedded /opt, /Users, /usr, /var, ~/, D:\\, UNC paths",
-              isValidUtf8(md) && noLeaks(md));
+        CHECK("R2 P1 #1: JSON redacts sensitive OS paths, percent-encodes slashes, and rejects path-bearing hypotheses",
+              isValidJson(json) && !r.hypothesisValidationOk && noLeaks(json));
+        CHECK("R2 P1 #1: Markdown redacts sensitive OS paths, percent-encodes slashes, and rejects path-bearing hypotheses",
+              isValidUtf8(md) && !r.hypothesisValidationOk && noLeaks(md));
     }
 
     // R2 P1 #2: True zero-ENOENT atomic overwrite (concurrent stat probe never observes ENOENT)
@@ -1650,12 +1652,12 @@ void testSuite9Round2ReviewRegressions(const std::string& baseBytes) {
 
         CHECK("R2 P1 #5: JSON with raw 0xFF in node name & label is strictly valid UTF-8 RFC 8259 JSON",
               isValidJson(json) &&
-              json.find("\\\\xFF") != std::string::npos &&
-              json.find("caf\xC3\xA9") != std::string::npos);
+              json.find("Lat1_%FF_caf\xC3\xA9.bin") != std::string::npos &&
+              json.find("pair_%FF_caf\xC3\xA9") != std::string::npos);
         CHECK("R2 P1 #5: Markdown with raw 0xFF in node name & label is strictly valid UTF-8",
               isValidUtf8(md) &&
-              md.find("\\xFF") != std::string::npos &&
-              md.find("caf\xC3\xA9") != std::string::npos);
+              md.find("Lat1_%FF_caf\xC3\xA9.bin") != std::string::npos &&
+              md.find("pair_%FF_caf\xC3\xA9") != std::string::npos);
     }
 
     // R2 P1 #6: Unterminated F0 at End-of-Track AND F0 interrupted by another F0 fail closed
@@ -1842,20 +1844,21 @@ void testSuite10Round3ReviewRegressions(const std::string& baseBytes) {
               json.find("\"Root::StyleClip::Desc.xml\"") != std::string::npos &&
               json.find("\"Root::Variation::@meter\"") != std::string::npos &&
               json.find("\"Root::Intro::@meter\"") != std::string::npos &&
-              json.find("[REDACTED_PATH]") == std::string::npos);
+              json.find("[REDACTED_SENSITIVE_PATH:") == std::string::npos);
 
+        const size_t obsPos = md.find("## Confirmed Observations");
         CHECK("R3 P1 #1: Markdown preserves Root::Variation, Root::Intro, Root::StyleClip unredacted",
-              isValidUtf8(md) &&
-              md.find("`Root::Variation`") != std::string::npos &&
-              md.find("`Root::Intro`") != std::string::npos &&
-              md.find("`Root::Variation::Desc.xml`") != std::string::npos &&
-              md.find("`Root::Intro::Desc.xml`") != std::string::npos &&
-              md.find("`Root::StyleClip::Desc.xml`") != std::string::npos &&
-              md.find("[REDACTED_PATH]") == std::string::npos);
+              isValidUtf8(md) && obsPos != std::string::npos &&
+              md.find("`Root::Variation`", obsPos) != std::string::npos &&
+              md.find("`Root::Intro`", obsPos) != std::string::npos &&
+              md.find("`Root::Variation::Desc.xml`", obsPos) != std::string::npos &&
+              md.find("`Root::Intro::Desc.xml`", obsPos) != std::string::npos &&
+              md.find("`Root::StyleClip::Desc.xml`", obsPos) != std::string::npos &&
+              md.find("[REDACTED_SENSITIVE_PATH:", obsPos) == std::string::npos);
     }
 
-    // R3 P1 #2: General fail-closed host-path redaction on untrusted text (no fixed root allowlist,
-    // no preceding-char bypass: /srv/..., /data/..., abcC:\secret, xyzD:/hidden/..., UNC, ~/, file://).
+    // R3 P1 #2: Sensitive OS leak redaction + bijective-percent-v1 encoding on untrusted XML values
+    // and fail-closed rejection on path-bearing caller hypotheses.
     {
         auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
         auto* var1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
@@ -1882,25 +1885,26 @@ void testSuite10Round3ReviewRegressions(const std::string& baseBytes) {
         const std::string json = formatStgDiffJson(r);
         const std::string md = formatStgDiffMarkdown(r);
 
-        auto noGeneralLeaks = [](const std::string& text) {
+        auto noSensitiveLeaks = [](const std::string& text) {
             return text.find("/srv/") == std::string::npos &&
                    text.find("/data/") == std::string::npos &&
-                   text.find("private") == std::string::npos &&
                    text.find("secret") == std::string::npos &&
                    text.find("hidden") == std::string::npos &&
                    text.find("corp") == std::string::npos &&
                    text.find("vault") == std::string::npos &&
                    text.find("mysecret") == std::string::npos &&
                    text.find("file://") == std::string::npos &&
-                   text.find("[REDACTED_PATH]") != std::string::npos;
+                   text.find("[REDACTED_SENSITIVE_PATH:sha256=") != std::string::npos;
         };
 
-        CHECK("R3 P1 #2: JSON fail-closed redacts /srv/..., /data/..., abcC:\\secret, xyzD:/..., UNC, ~/, file:// while keeping 4/4",
-              isValidJson(json) && noGeneralLeaks(json) &&
-              json.find("\"4/4\"") != std::string::npos);
-        CHECK("R3 P1 #2: Markdown fail-closed redacts /srv/..., /data/..., abcC:\\secret, xyzD:/..., UNC, ~/, file:// while keeping 4/4",
-              isValidUtf8(md) && noGeneralLeaks(md) &&
-              md.find("`4/4`") != std::string::npos);
+        CHECK("R3 P1 #2: JSON redacts sensitive OS paths, percent-encodes /srv & /data & 4/4, and rejects bad hypothesis",
+              isValidJson(json) && !r.hypothesisValidationOk && noSensitiveLeaks(json) &&
+              json.find("\"%2Fsrv%2Fprivate%2Fstyle.stg\"") != std::string::npos &&
+              json.find("\"4%2F4\"") != std::string::npos);
+        CHECK("R3 P1 #2: Markdown redacts sensitive OS paths, percent-encodes /srv & /data & 4/4, and rejects bad hypothesis",
+              isValidUtf8(md) && !r.hypothesisValidationOk && noSensitiveLeaks(md) &&
+              md.find("`%2Fsrv%2Fprivate%2Fstyle.stg`") != std::string::npos &&
+              md.find("`4%2F4`") != std::string::npos);
     }
 
     // R3 P1 #4: Preserve ALL XML text nodes verbatim, including whitespace-only nodes
@@ -1962,8 +1966,8 @@ void testSuite10Round3ReviewRegressions(const std::string& baseBytes) {
               sawWsMixed0 && sawWsMixed1);
     }
 
-    // R3 P1 #5: Truly bijective/reversible non-UTF-8 byte encoding:
-    // Raw byte 0xFF and ordinary 4-char ASCII "\xFF" MUST produce DISTINCT JSON and DISTINCT Markdown.
+    // R3 P1 #5: Truly bijective/reversible non-UTF-8 byte encoding (bijective-percent-v1):
+    // Raw byte 0xFF and ordinary ASCII "%FF" MUST produce DISTINCT JSON and DISTINCT Markdown.
     {
         auto vRawTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
         auto vAsciiTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
@@ -1971,7 +1975,7 @@ void testSuite10Round3ReviewRegressions(const std::string& baseBytes) {
         auto* asciiVar1 = findChild(*getStyleSession(vAsciiTree.root), "Var1.scn");
 
         const std::string rawLeafName = std::string("Tok_") + static_cast<char>(0xFF) + ".bin";
-        const std::string asciiLeafName = "Tok_\\xFF.bin";
+        const std::string asciiLeafName = "Tok_%FF.bin";
         rawVar1->children.push_back(build::detail::leaf(rawLeafName, "same_payload"));
         asciiVar1->children.push_back(build::detail::leaf(asciiLeafName, "same_payload"));
 
@@ -1980,8 +1984,8 @@ void testSuite10Round3ReviewRegressions(const std::string& baseBytes) {
         rawOpts.engineeringHypotheses = {std::string("hyp_") + static_cast<char>(0xFF)};
 
         StgDiffOptions asciiOpts;
-        asciiOpts.pairLabel = "lbl_\\xFF";
-        asciiOpts.engineeringHypotheses = {"hyp_\\xFF"};
+        asciiOpts.pairLabel = "lbl_%FF";
+        asciiOpts.engineeringHypotheses = {"hyp_%FF"};
 
         const StgDiffReport rRaw = diffStgBytes(baseBytes, encodeTree(vRawTree.root), rawOpts);
         const StgDiffReport rAscii = diffStgBytes(baseBytes, encodeTree(vAsciiTree.root), asciiOpts);
@@ -1991,23 +1995,24 @@ void testSuite10Round3ReviewRegressions(const std::string& baseBytes) {
         const std::string mdRaw = formatStgDiffMarkdown(rRaw);
         const std::string mdAscii = formatStgDiffMarkdown(rAscii);
 
-        CHECK("R3 P1 #5a: raw 0xFF and ASCII \\xFF produce valid, strictly DISTINCT JSON",
+        CHECK("R3 P1 #5a: raw 0xFF and ASCII %FF produce valid, strictly DISTINCT JSON (%FF vs %25FF)",
               isValidJson(jsonRaw) && isValidJson(jsonAscii) &&
+              rRaw.hypothesisValidationOk && rAscii.hypothesisValidationOk &&
               jsonRaw != jsonAscii &&
-              jsonRaw.find("Tok_\\\\xFF.bin") != std::string::npos &&
-              jsonRaw.find("Tok_\\\\\\\\xFF.bin") == std::string::npos &&
-              jsonAscii.find("Tok_\\\\\\\\xFF.bin") != std::string::npos &&
-              jsonRaw.find("\"hyp_\\\\xFF\"") != std::string::npos &&
-              jsonAscii.find("\"hyp_\\\\\\\\xFF\"") != std::string::npos);
+              jsonRaw.find("Tok_%FF.bin") != std::string::npos &&
+              jsonRaw.find("Tok_%25FF.bin") == std::string::npos &&
+              jsonAscii.find("Tok_%25FF.bin") != std::string::npos &&
+              jsonRaw.find("\"hyp_%FF\"") != std::string::npos &&
+              jsonAscii.find("\"hyp_%25FF\"") != std::string::npos);
 
-        CHECK("R3 P1 #5b: raw 0xFF and ASCII \\xFF produce valid, strictly DISTINCT Markdown",
+        CHECK("R3 P1 #5b: raw 0xFF and ASCII %FF produce valid, strictly DISTINCT Markdown (%FF vs %25FF)",
               isValidUtf8(mdRaw) && isValidUtf8(mdAscii) &&
               mdRaw != mdAscii &&
-              mdRaw.find("Tok_\\xFF.bin") != std::string::npos &&
-              mdRaw.find("Tok_\\\\xFF.bin") == std::string::npos &&
-              mdAscii.find("Tok_\\\\xFF.bin") != std::string::npos &&
-              mdRaw.find("hyp_\\xFF") != std::string::npos &&
-              mdAscii.find("hyp_\\\\xFF") != std::string::npos);
+              mdRaw.find("Tok_%FF.bin") != std::string::npos &&
+              mdRaw.find("Tok_%25FF.bin") == std::string::npos &&
+              mdAscii.find("Tok_%25FF.bin") != std::string::npos &&
+              mdRaw.find("hyp_%FF") != std::string::npos &&
+              mdAscii.find("hyp_%25FF") != std::string::npos);
     }
 
     // R3 P1 #3 & P2 #7: Clean no-overwrite refusal + overwrite with verified in-place backup & 0 leftovers.
@@ -2157,18 +2162,17 @@ void testSuite11Round4ReviewRegressions(const std::string& baseBytes) {
                    text.find(bareTilde) == std::string::npos &&
                    text.find(bareFile) == std::string::npos &&
                    text.find("C:\\") == std::string::npos &&
-                   text.find("[REDACTED_PATH]") != std::string::npos;
+                   text.find("[REDACTED_SENSITIVE_PATH:sha256=") != std::string::npos;
         };
 
-        CHECK("R4 P1 #2: JSON redacts bare sensitive roots (users, tmp, home, private-tmp, var-folders, ~/, file://, C:\\)",
-              isValidJson(json) && noBareLeaks(json));
-        CHECK("R4 P1 #2: Markdown redacts bare sensitive roots (users, tmp, home, private-tmp, var-folders, ~/, file://, C:\\)",
-              isValidUtf8(md) && noBareLeaks(md));
+        CHECK("R4 P1 #2: JSON redacts bare sensitive roots and rejects path-bearing hypothesis",
+              isValidJson(json) && !r.hypothesisValidationOk && noBareLeaks(json));
+        CHECK("R4 P1 #2: Markdown redacts bare sensitive roots and rejects path-bearing hypothesis",
+              isValidUtf8(md) && !r.hypothesisValidationOk && noBareLeaks(md));
     }
 
-    // R4 P1 #3: Ordinary slash-separated values (1/2/3, 4/4, 12/8, 1/16, C/G, Major) are preserved verbatim
-    // while /srv/private/style.stg, /data/private/style.stg, embedded opt+users paths,
-    // abcC:\secret, and bare sensitive roots are ALL redacted.
+    // R4 P1 #3: Ordinary slash-separated values (1/2/3, 4/4, 12/8, 1/16, C/G, Major) are encoded
+    // losslessly via bijective-percent-v1 while sensitive OS roots & Windows drives are redacted.
     {
         auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
         auto* var1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
@@ -2193,30 +2197,29 @@ void testSuite11Round4ReviewRegressions(const std::string& baseBytes) {
                    text.find("/data/") == std::string::npos &&
                    text.find("/opt/project") == std::string::npos &&
                    text.find("alice") == std::string::npos &&
-                   text.find("private") == std::string::npos &&
                    text.find("secret") == std::string::npos &&
                    text.find(usersPrefix) == std::string::npos &&
                    text.find(tmpPrefix) == std::string::npos &&
-                   text.find("[REDACTED_PATH]") != std::string::npos;
+                   text.find("[REDACTED_SENSITIVE_PATH:sha256=") != std::string::npos;
         };
 
-        CHECK("R4 P1 #3: JSON preserves 1/2/3, 4/4, 12/8, 1/16, C/G, Major while redacting all host paths",
+        CHECK("R4 P1 #3: JSON losslessly encodes 1/2/3, 4/4, 12/8, 1/16, C/G, keeps Major verbatim, and redacts sensitive OS paths",
               isValidJson(json) && noHostLeaks(json) &&
-              json.find("\"1/2/3\"") != std::string::npos &&
-              json.find("\"4/4\"") != std::string::npos &&
-              json.find("\"12/8\"") != std::string::npos &&
-              json.find("\"1/16\"") != std::string::npos &&
-              json.find("\"C/G\"") != std::string::npos &&
+              json.find("\"1%2F2%2F3\"") != std::string::npos &&
+              json.find("\"4%2F4\"") != std::string::npos &&
+              json.find("\"12%2F8\"") != std::string::npos &&
+              json.find("\"1%2F16\"") != std::string::npos &&
+              json.find("\"C%2FG\"") != std::string::npos &&
               json.find("\"Major\"") != std::string::npos &&
-              json.find("ratio=1/2/3 meter=4/4 chord=C/G") != std::string::npos);
+              json.find("ratio=1%2F2%2F3 meter=4%2F4 chord=C%2FG") != std::string::npos);
 
-        CHECK("R4 P1 #3: Markdown preserves 1/2/3, 4/4, 12/8, 1/16, C/G, Major while redacting all host paths",
+        CHECK("R4 P1 #3: Markdown losslessly encodes 1/2/3, 4/4, 12/8, 1/16, C/G, keeps Major verbatim, and redacts sensitive OS paths",
               isValidUtf8(md) && noHostLeaks(md) &&
-              md.find("`1/2/3`") != std::string::npos &&
-              md.find("`4/4`") != std::string::npos &&
-              md.find("`12/8`") != std::string::npos &&
-              md.find("`1/16`") != std::string::npos &&
-              md.find("`C/G`") != std::string::npos &&
+              md.find("`1%2F2%2F3`") != std::string::npos &&
+              md.find("`4%2F4`") != std::string::npos &&
+              md.find("`12%2F8`") != std::string::npos &&
+              md.find("`1%2F16`") != std::string::npos &&
+              md.find("`C%2FG`") != std::string::npos &&
               md.find("`Major`") != std::string::npos);
     }
 
@@ -2284,30 +2287,30 @@ void testSuite12Round5ReviewRegressions(const std::string& baseBytes) {
         const std::string json = formatStgDiffJson(r);
         const std::string md = formatStgDiffMarkdown(r);
 
-        auto noR5Leaks = [](const std::string& text) {
+        auto noR5RawSlashPaths = [](const std::string& text) {
             return text.find("/srv/") == std::string::npos &&
-                   text.find("private") == std::string::npos &&
-                   text.find("style.stg") == std::string::npos &&
-                   text.find("/123/") == std::string::npos &&
-                   text.find("987654321") == std::string::npos &&
-                   text.find("[REDACTED_PATH]") != std::string::npos;
+                   text.find("/123/") == std::string::npos;
         };
 
-        CHECK("R5 P1 #1a: JSON redacts sourceX/srv/private/style.stg, /123/private/style.stg, /123/987654321 across hypotheses & XML while preserving 1/2/3, 4/4, C/G, Major",
-              isValidJson(json) && noR5Leaks(json) &&
-              json.find("\"1/2/3\"") != std::string::npos &&
-              json.find("\"4/4\"") != std::string::npos &&
-              json.find("\"C/G\"") != std::string::npos &&
-              json.find("\"Major\"") != std::string::npos &&
-              json.find("with 1/2/3, 4/4, C/G, Major") != std::string::npos);
+        CHECK("R5 P1 #1a: JSON rejects path-bearing hypothesis and percent-encodes XML slashes losslessly",
+              isValidJson(json) && !r.hypothesisValidationOk && r.engineeringHypotheses.empty() &&
+              noR5RawSlashPaths(json) &&
+              json.find("\"sourceX%2Fsrv%2Fprivate%2Fstyle.stg\"") != std::string::npos &&
+              json.find("\"%2F123%2Fprivate%2Fstyle.stg\"") != std::string::npos &&
+              json.find("\"1%2F2%2F3\"") != std::string::npos &&
+              json.find("\"4%2F4\"") != std::string::npos &&
+              json.find("\"C%2FG\"") != std::string::npos &&
+              json.find("\"Major\"") != std::string::npos);
 
-        CHECK("R5 P1 #1b: Markdown redacts sourceX/srv/private/style.stg, /123/private/style.stg, /123/987654321 across hypotheses & XML while preserving 1/2/3, 4/4, C/G, Major",
-              isValidUtf8(md) && noR5Leaks(md) &&
-              md.find("`1/2/3`") != std::string::npos &&
-              md.find("`4/4`") != std::string::npos &&
-              md.find("`C/G`") != std::string::npos &&
-              md.find("`Major`") != std::string::npos &&
-              md.find("with 1/2/3, 4/4, C/G, Major") != std::string::npos);
+        CHECK("R5 P1 #1b: Markdown rejects path-bearing hypothesis and percent-encodes XML slashes losslessly",
+              isValidUtf8(md) && !r.hypothesisValidationOk &&
+              noR5RawSlashPaths(md) &&
+              md.find("`sourceX%2Fsrv%2Fprivate%2Fstyle.stg`") != std::string::npos &&
+              md.find("`%2F123%2Fprivate%2Fstyle.stg`") != std::string::npos &&
+              md.find("`1%2F2%2F3`") != std::string::npos &&
+              md.find("`4%2F4`") != std::string::npos &&
+              md.find("`C%2FG`") != std::string::npos &&
+              md.find("`Major`") != std::string::npos);
     }
 
     // R5 P2 #1: Verify hard-link-only pre-publish backup preserves exact inode & metadata on failure
@@ -2354,6 +2357,248 @@ void testSuite12Round5ReviewRegressions(const std::string& baseBytes) {
     fs::remove_all(workDir, ec);
 }
 
+void testSuite13Round6ReviewRegressions(const std::string& baseBytes) {
+    std::printf("\n[Suite 13] Cross-model Round-6 review P1 #1..#3 regressions\n");
+    const fs::path workDir = makeTempWorkDir("r6_reg");
+    const fs::path basePath = workDir / "base.stg";
+    CHECK("R6 setup: write baseline", writeFileBytes(basePath, baseBytes));
+
+    const std::string usersPrefix = std::string("/") + "Users" + "/";
+    const std::string tmpPrefix = std::string("/") + "tmp" + "/";
+
+    // R6 P1 #1A: Fail-closed caller hypothesis validation (library + CLI) rejects EVERY path-bearing
+    // hypothesis without echoing the rejected path or writing any output file, while allowing valid "::" syntax.
+    {
+        const std::vector<std::string> badHypotheses = {
+            "/secret",
+            "/srv",
+            usersPrefix,
+            tmpPrefix,
+            "sourceX/srv/private/style.stg",
+            "/123/private/style.stg",
+            "abcC:\\secret",
+            "~/priv",
+            "file:///srv/x",
+            "C:secret.stg"
+        };
+        bool allRejectedInLib = true;
+        bool allRejectedInCli = true;
+        const fs::path blockedJson = workDir / "r6_hyp_blocked.json";
+        for (const auto& bad : badHypotheses) {
+            std::string err;
+            if (validateEngineeringHypothesis(bad, err) || err.empty() || err.find(bad) != std::string::npos) {
+                allRejectedInLib = false;
+            }
+            StgDiffOptions opts;
+            opts.engineeringHypotheses = {bad};
+            const StgDiffReport r = diffStgBytes(baseBytes, baseBytes, opts);
+            if (r.hypothesisValidationOk || !r.engineeringHypotheses.empty()) {
+                allRejectedInLib = false;
+            }
+            std::string cliOut;
+            const int rc = runSubprocess({
+                STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+                "--hypothesis", bad, "--json-out", blockedJson.string(), "--allow-unvalidated"
+            }, cliOut);
+            if (rc == 0 || fs::exists(blockedJson) || cliOut.find(bad) != std::string::npos) {
+                allRejectedInCli = false;
+            }
+        }
+        CHECK("R6 P1 #1A: library rejects all path/URI/drive caller hypotheses fail-closed without echoing input",
+              allRejectedInLib);
+        CHECK("R6 P1 #1A: CLI rejects all path/URI/drive --hypothesis flags fail-closed with 0 files written",
+              allRejectedInCli && !fs::exists(blockedJson));
+
+        // Valid structured hypothesis using "::" passes cleanly in library and CLI.
+        const std::string validHyp = "CHORD_TABLE::Min@cv changed from 0,4,7,11 to 0,3,7,10";
+        std::string okErr;
+        const fs::path okJson = workDir / "r6_hyp_ok.json";
+        std::string cliOut;
+        const int rcOk = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+            "--hypothesis", validHyp, "--json-out", okJson.string()
+        }, cliOut);
+        const std::string okJsonText = readFileBytes(okJson);
+        CHECK("R6 P1 #1A: valid hypothesis using :: passes library and CLI cleanly",
+              validateEngineeringHypothesis(validHyp, okErr) &&
+              rcOk == 0 && isValidJson(okJsonText) &&
+              okJsonText.find(validHyp) != std::string::npos);
+    }
+
+    // R6 P1 #1B & #2: Non-heuristic bijective-percent-v1 encoding + hash-tagged sensitive OS path redaction.
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* var1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
+        const std::string sensAlice = usersPrefix + "alice/foo";
+        const std::string sensBob = usersPrefix + "bob/bar";
+        const std::string sensWin = "abcC:\\secret";
+
+        var1->children.push_back(build::detail::leaf(
+            "R6Evidence.xml",
+            "<PARAMS plain1=\"120\" plain2=\"Maj\" plain3=\"Parallel\" plain4=\"Var1\" "
+                "chord=\"C/G/B\" timing=\"1/2/3ms\" meter=\"4/4\" "
+                "p1=\"/secret\" p2=\"/srv\" "
+                "s1=\"" + sensAlice + "\" s2=\"" + sensBob + "\" s3=\"" + tmpPrefix + "\" s4=\"" + sensWin + "\">" +
+                "C/G/B 1/2/3ms 4/4 /secret /srv " + sensAlice + " " + sensWin + "</PARAMS>"));
+
+        const StgDiffReport r = diffStgBytes(baseBytes, encodeTree(vTree.root));
+        const std::string json = formatStgDiffJson(r);
+        const std::string md = formatStgDiffMarkdown(r);
+
+        // Distinct sensitive paths must yield distinct 16-hex SHA-256 placeholders.
+        const std::string redAlice = redactLocalPaths(sensAlice);
+        const std::string redBob = redactLocalPaths(sensBob);
+
+        CHECK("R6 P1 #1B/#2a: JSON stamps evidence_value_encoding=bijective-percent-v1, keeps plain values verbatim, percent-encodes C/G/B, 1/2/3ms, 4/4, /secret, /srv, and hash-redacts sensitive OS leaks",
+              isValidJson(json) &&
+              json.find("\"evidence_value_encoding\": \"bijective-percent-v1\"") != std::string::npos &&
+              json.find("\"120\"") != std::string::npos &&
+              json.find("\"Maj\"") != std::string::npos &&
+              json.find("\"Parallel\"") != std::string::npos &&
+              json.find("\"Var1\"") != std::string::npos &&
+              json.find("\"C%2FG%2FB\"") != std::string::npos &&
+              json.find("\"1%2F2%2F3ms\"") != std::string::npos &&
+              json.find("\"4%2F4\"") != std::string::npos &&
+              json.find("\"%2Fsecret\"") != std::string::npos &&
+              json.find("\"%2Fsrv\"") != std::string::npos &&
+              json.find("\"/secret\"") == std::string::npos &&
+              json.find("\"/srv\"") == std::string::npos &&
+              json.find(" /secret") == std::string::npos &&
+              json.find(" /srv") == std::string::npos &&
+              json.find(usersPrefix) == std::string::npos &&
+              json.find(tmpPrefix) == std::string::npos &&
+              json.find("alice") == std::string::npos &&
+              json.find("bob") == std::string::npos &&
+              json.find("abcC:") == std::string::npos &&
+              redAlice != redBob &&
+              redAlice.rfind("[REDACTED_SENSITIVE_PATH:sha256=", 0) == 0 &&
+              json.find(redAlice) != std::string::npos &&
+              json.find(redBob) != std::string::npos);
+
+        CHECK("R6 P1 #1B/#2b: Markdown documents bijective-percent-v1, encodes C/G/B, 1/2/3ms, 4/4, /secret, /srv, and hash-redacts sensitive OS leaks",
+              isValidUtf8(md) &&
+              md.find("`bijective-percent-v1`") != std::string::npos &&
+              md.find("`C%2FG%2FB`") != std::string::npos &&
+              md.find("`1%2F2%2F3ms`") != std::string::npos &&
+              md.find("`4%2F4`") != std::string::npos &&
+              md.find("`%2Fsecret`") != std::string::npos &&
+              md.find("`%2Fsrv`") != std::string::npos &&
+              md.find("`/secret`") == std::string::npos &&
+              md.find("`/srv`") == std::string::npos &&
+              md.find(usersPrefix) == std::string::npos &&
+              md.find(tmpPrefix) == std::string::npos &&
+              md.find("alice") == std::string::npos &&
+              md.find("bob") == std::string::npos &&
+              md.find(redAlice) != std::string::npos &&
+              md.find(redBob) != std::string::npos);
+
+        // Verify bijective-percent-v1 inverse round-trip on raw {0xFF} vs literal "%FF" vs "C/G/B" vs "/secret".
+        const std::string rawFf(1, static_cast<char>(0xFF));
+        const std::string litPctFf = "%FF";
+        CHECK("R6 P1 #1B/#2c: bijective-percent-v1 encodes raw {0xFF} -> %FF and ASCII %FF -> %25FF distinctly",
+              encodeEvidenceValueBijective(rawFf) == "%FF" &&
+              encodeEvidenceValueBijective(litPctFf) == "%25FF" &&
+              encodeEvidenceValueBijective("C/G/B") == "C%2FG%2FB" &&
+              encodeEvidenceValueBijective("1/2/3ms") == "1%2F2%2F3ms" &&
+              encodeEvidenceValueBijective("4/4") == "4%2F4" &&
+              encodeEvidenceValueBijective("/secret") == "%2Fsecret" &&
+              encodeEvidenceValueBijective("/srv") == "%2Fsrv" &&
+              encodeEvidenceValueBijective("120") == "120");
+    }
+
+    // R6 P1 #3: Under --overwrite, initially absent targets publish ONLY via no-clobber linkat
+    // (never unconditional renameat) so a concurrently created file is NEVER clobbered or deleted.
+    {
+        // Mixed run: initially absent JSON + initially existing MD under --overwrite.
+        const fs::path absentJson = workDir / "r6_absent.json";
+        const fs::path existingMd = workDir / "r6_existing.md";
+        CHECK("R6 P1 #3a: seed existing MD only", writeFileBytes(existingMd, "# old\n"));
+        std::string out;
+        const int rcMix = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+            "--label", "r6_mixed_overwrite",
+            "--json-out", absentJson.string(), "--md-out", existingMd.string(), "--overwrite"
+        }, out);
+        CHECK("R6 P1 #3a: --overwrite with initially absent JSON + existing MD succeeds cleanly with 0 leftovers",
+              rcMix == 0 && fs::exists(absentJson) && isValidJson(readFileBytes(absentJson)) &&
+              readFileBytes(existingMd).find("r6_mixed_overwrite") != std::string::npos &&
+              countTempOrBackupFiles(workDir) == 0);
+
+        // Concurrent creation race against initially absent target under --overwrite:
+        // If the concurrent creator creates the target before linkat, CLI must fail closed (EEXIST)
+        // without clobbering or deleting the concurrently created file AND roll back existingMd cleanly.
+        bool raceInvariantOk = true;
+        for (int iter = 0; iter < 6; ++iter) {
+            const fs::path raceJson = workDir / ("r6_race_" + std::to_string(iter) + ".json");
+            const fs::path raceMd = workDir / ("r6_race_" + std::to_string(iter) + ".md");
+            const std::string oldMdSentinel = "# prior_md_" + std::to_string(iter) + "\n";
+            const std::string concurrentSentinel = "{\"concurrent_writer\": true}\n";
+            if (!writeFileBytes(raceMd, oldMdSentinel)) {
+                raceInvariantOk = false;
+                break;
+            }
+
+            std::atomic<bool> stopCreator{false};
+            std::atomic<bool> creatorWon{false};
+            std::thread creator([&]() {
+                while (!stopCreator.load(std::memory_order_relaxed)) {
+                    // Wait until staging file appears in workDir, then race O_CREAT|O_EXCL on raceJson.
+                    if (countTempOrBackupFiles(workDir) > 0) {
+                        const int fd = ::open(raceJson.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+                        if (fd >= 0) {
+                            const ssize_t w = ::write(fd, concurrentSentinel.data(), concurrentSentinel.size());
+                            (void)::close(fd);
+                            if (w == static_cast<ssize_t>(concurrentSentinel.size())) {
+                                creatorWon.store(true, std::memory_order_relaxed);
+                            }
+                        }
+                        break;
+                    }
+                    std::this_thread::yield();
+                }
+            });
+
+            std::string raceOut;
+            const int rcRace = runSubprocess({
+                STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+                "--label", "r6_race_" + std::to_string(iter),
+                "--json-out", raceJson.string(), "--md-out", raceMd.string(), "--overwrite"
+            }, raceOut);
+            stopCreator.store(true, std::memory_order_relaxed);
+            creator.join();
+
+            if (countTempOrBackupFiles(workDir) != 0) {
+                raceInvariantOk = false;
+                break;
+            }
+            if (rcRace != 0) {
+                // No-clobber fail-closed: concurrent writer's file MUST survive intact and raceMd must be rolled back.
+                if (!fs::exists(raceJson) ||
+                    readFileBytes(raceJson) != concurrentSentinel ||
+                    readFileBytes(raceMd) != oldMdSentinel) {
+                    raceInvariantOk = false;
+                    break;
+                }
+            } else {
+                // CLI won cleanly: valid JSON & updated MD.
+                if (!isValidJson(readFileBytes(raceJson)) ||
+                    readFileBytes(raceMd).find("r6_race_" + std::to_string(iter)) == std::string::npos) {
+                    raceInvariantOk = false;
+                    break;
+                }
+            }
+            std::error_code rmEc;
+            fs::remove(raceJson, rmEc);
+            fs::remove(raceMd, rmEc);
+        }
+        CHECK("R6 P1 #3b: concurrent target creation under --overwrite never clobbers or deletes concurrent file and leaves 0 leftovers",
+              raceInvariantOk);
+    }
+
+    std::error_code ec;
+    fs::remove_all(workDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -2376,6 +2621,7 @@ int main() {
     testSuite10Round3ReviewRegressions(baseBytes);
     testSuite11Round4ReviewRegressions(baseBytes);
     testSuite12Round5ReviewRegressions(baseBytes);
+    testSuite13Round6ReviewRegressions(baseBytes);
 
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_passes, g_failures);
     return g_failures == 0 ? 0 : 1;
