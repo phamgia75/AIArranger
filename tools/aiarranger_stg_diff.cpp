@@ -9,40 +9,25 @@
 #include "media/panative/root_tree.h"
 #include "media/panative/stg_differential_analyzer.h"
 
-#include <algorithm>
+#include <filesystem>
+#include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#ifndef _WIN32
 #include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
-#include <filesystem>
-#include <iostream>
-#include <string>
+#include <fcntl.h>
 #include <string_view>
-#include <utility>
-#include <vector>
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <fcntl.h>
-#include <io.h>
-#include <process.h>
-#include <sys/stat.h>
-#include <windows.h>
-#else
-#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
-
 #ifdef __APPLE__
 #include <stdio.h> // renameatx_np, RENAME_EXCL
+#endif
 #endif
 
 namespace fs = std::filesystem;
@@ -50,17 +35,15 @@ using namespace ai_arranger::media::panative;
 
 namespace {
 
+#ifndef _WIN32
+
 std::atomic<uint64_t>& stagingCounter() noexcept {
     static std::atomic<uint64_t> c{0};
     return c;
 }
 
 long currentPid() noexcept {
-#ifdef _WIN32
-    return static_cast<long>(::_getpid());
-#else
     return static_cast<long>(::getpid());
-#endif
 }
 
 std::string makeUniqueSiblingName(const std::string& destFileName, std::string_view tag) {
@@ -70,8 +53,6 @@ std::string makeUniqueSiblingName(const std::string& destFileName, std::string_v
     return "." + destFileName + "." + std::string(tag) + "." +
            std::to_string(pid) + "." + std::to_string(seq) + "." + std::to_string(ts);
 }
-
-#ifndef _WIN32
 
 struct ScopedFd {
     int fd = -1;
@@ -353,6 +334,19 @@ bool createBackupInPlaceAt(
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
         const std::string bak = makeUniqueSiblingName(destFileName, "bak");
         if (::linkat(dirFd, destFileName.c_str(), dirFd, bak.c_str(), 0) == 0) {
+            // P2 #7: Verify the hard-linked backup is a regular file with the exact expected (st_dev, st_ino).
+            struct stat bakSt {};
+            if (::fstatat(dirFd, bak.c_str(), &bakSt, AT_SYMLINK_NOFOLLOW) != 0 ||
+                !S_ISREG(bakSt.st_mode) ||
+                !FileIdentity{true, bakSt.st_dev, bakSt.st_ino}.matches(expectedDestId)) {
+                err = "Refused: hard-link backup identity mismatch for " + destFileName +
+                      " (destination changed concurrently)";
+                std::string ulErr;
+                if (!unlinkAtChecked(dirFd, bak, ulErr)) {
+                    err += " [CLEANUP_INCOMPLETE: " + ulErr + "]";
+                }
+                return false;
+            }
             std::string syncErr;
             if (!fsyncFdChecked(dirFd, syncErr, "destination directory after backup link")) {
                 std::string ulErr;
@@ -515,7 +509,9 @@ bool publishStagedAt(
     const std::string& destFileName,
     bool allowOverwrite,
     std::string& err,
+    bool& destPublished,
     bool& stageConsumed) {
+    destPublished = false;
     stageConsumed = false;
     if (allowOverwrite) {
         // Atomic replacement of live target with zero ENOENT window.
@@ -523,12 +519,14 @@ bool publishStagedAt(
             err = "Cannot publish output file " + destFileName + ": " + std::string(std::strerror(errno));
             return false;
         }
+        destPublished = true;
         stageConsumed = true;
         return true;
     }
 
 #ifdef __APPLE__
     if (::renameatx_np(dirFd, stageName.c_str(), dirFd, destFileName.c_str(), RENAME_EXCL) == 0) {
+        destPublished = true;
         stageConsumed = true;
         return true;
     }
@@ -545,7 +543,9 @@ bool publishStagedAt(
         }
         return false;
     }
-    // P2 #9: Check unlinkat return value for staged name after linkat publication.
+    // P1 #3: Destination is already published once linkat succeeds; track independently from stageConsumed
+    // so rollback removes BOTH the newly published destination AND attempts stage cleanup if unlinkat fails.
+    destPublished = true;
     std::string ulErr;
     if (!unlinkAtChecked(dirFd, stageName, ulErr)) {
         err = "Published " + destFileName + " but staged cleanup failed: " + ulErr;
@@ -597,6 +597,10 @@ bool publishOutputsTransactional(
             }
             if (S_ISDIR(dstSt.st_mode)) {
                 err = "Refused: output target is a directory (" + o.fileName + ")";
+                return false;
+            }
+            if (!S_ISREG(dstSt.st_mode)) {
+                err = "Refused: output target is not a regular file (" + o.fileName + ")";
                 return false;
             }
             const FileIdentity dstId{true, dstSt.st_dev, dstSt.st_ino};
@@ -732,6 +736,7 @@ bool publishOutputsTransactional(
     };
 
     for (auto& o : outputs) {
+        FileIdentity backedUpDestId;
         if (allowOverwrite) {
             struct stat curSt {};
             if (::fstatat(o.dirFd.get(), o.fileName.c_str(), &curSt, AT_SYMLINK_NOFOLLOW) == 0) {
@@ -740,6 +745,9 @@ bool publishOutputsTransactional(
                 }
                 if (S_ISDIR(curSt.st_mode)) {
                     return rollback("Refused: output target became a directory (" + o.fileName + ")");
+                }
+                if (!S_ISREG(curSt.st_mode)) {
+                    return rollback("Refused: output target is not a regular file (" + o.fileName + ")");
                 }
                 const FileIdentity curId{true, curSt.st_dev, curSt.st_ino};
                 for (const auto& prot : protectedInputIds) {
@@ -751,18 +759,33 @@ bool publishOutputsTransactional(
                 if (!createBackupInPlaceAt(o.dirFd.get(), o.fileName, curId, protectedInputIds, o.backupName, bakErr)) {
                     return rollback(bakErr);
                 }
+                backedUpDestId = curId;
             } else if (errno != ENOENT) {
                 return rollback("Cannot re-verify output target " + o.fileName + ": " +
                                 std::string(std::strerror(errno)));
             }
         }
 
+        // P2 #7: Re-verify live destination identity immediately before atomic renameat replacement.
+        if (backedUpDestId.valid) {
+            struct stat prePubSt {};
+            if (::fstatat(o.dirFd.get(), o.fileName.c_str(), &prePubSt, AT_SYMLINK_NOFOLLOW) != 0 ||
+                !S_ISREG(prePubSt.st_mode) ||
+                !FileIdentity{true, prePubSt.st_dev, prePubSt.st_ino}.matches(backedUpDestId)) {
+                return rollback("Refused: output target changed before atomic replacement (" + o.fileName + ")");
+            }
+        }
+
         std::string pubErr;
+        bool destPublished = false;
         bool stageConsumed = false;
-        if (!publishStagedAt(o.dirFd.get(), o.stageName, o.fileName, allowOverwrite, pubErr, stageConsumed)) {
+        if (!publishStagedAt(
+                o.dirFd.get(), o.stageName, o.fileName, allowOverwrite, pubErr, destPublished, stageConsumed)) {
+            if (destPublished) {
+                o.published = true;
+            }
             if (stageConsumed) {
                 o.stageName.clear();
-                o.published = true;
             }
             return rollback(pubErr);
         }

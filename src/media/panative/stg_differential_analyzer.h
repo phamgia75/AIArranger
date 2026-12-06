@@ -394,7 +394,9 @@ struct StgDiffReport {
 // Sanitizes a file path or label for safe inclusion in evidence reports (basename only, zero local path leaks).
 std::string sanitizeReportLabel(const std::string& raw, const std::string& fallback);
 
-// Redacts host filesystem paths (POSIX home/temp roots, file:// URIs, Windows drive/UNC paths) from any string.
+// Redacts host filesystem paths (any POSIX multi-segment absolute path, ~/..., file://...,
+// Windows drive paths X:\ or X:/, and UNC paths \\...) from untrusted text fields.
+// Trusted structured container/XML paths are never passed through host-path redaction.
 std::string redactLocalPaths(const std::string& input);
 
 // Human-readable name for StgValidationCode.
@@ -407,9 +409,10 @@ StgDiffReport diffStgBytes(
     const StgDiffOptions& opts = {});
 
 // Deterministic, classic-locale RFC 8259 UTF-8 JSON serializer (explicit confirmedObservations vs
-// engineeringHypotheses). Valid UTF-8 is emitted verbatim; any invalid non-UTF-8 byte 0xXX (such as
-// raw Latin-1 bytes permitted in RootTree node names) is losslessly encoded as the JSON string
-// sequence "\\xXX" (ASCII \xXX) so output is always strictly valid UTF-8 RFC 8259 JSON.
+// engineeringHypotheses). Before JSON escaping, every string passes through a bijectively
+// reversible UTF-8 byte-encoding layer: valid UTF-8 passes through except literal '\' -> "\\",
+// and any invalid UTF-8 byte 0xBB encodes as "\xBB" (2 uppercase hex digits). Thus raw byte 0xFF
+// decodes to "\xFF" (JSON "\\xFF") while ordinary ASCII "\xFF" decodes to "\\xFF" (JSON "\\\\xFF").
 std::string formatStgDiffJson(const StgDiffReport& report);
 
 // Deterministic, classic-locale Markdown serializer (explicit Confirmed Observations vs Engineering Hypotheses).

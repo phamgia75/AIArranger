@@ -507,17 +507,8 @@ bool isXmlCandidateLeaf(const std::string& path, const std::string& payload) {
     return !trimmed.empty() && trimmed[0] == '<' && trimmed.find('>') != std::string::npos;
 }
 
-bool isAllXmlWs(const std::string& s) noexcept {
-    for (char c : s) {
-        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
-            return false;
-        }
-    }
-    return true;
-}
-
 struct MixedContentView {
-    std::vector<std::string> textRuns; // Ordered verbatim text segments (non-whitespace-only)
+    std::vector<std::string> textRuns; // Ordered verbatim non-empty XML text nodes (including whitespace-only nodes)
     std::vector<std::string> sequence; // Ordered tokens: "#text" or "<tagName>"
 };
 
@@ -529,14 +520,15 @@ MixedContentView extractMixedContent(const stgxml::Element& elem) {
                 if (item.childIndex < elem.children.size()) {
                     v.sequence.push_back("<" + elem.children[item.childIndex].name + ">");
                 }
-            } else if (!isAllXmlWs(item.text)) {
-                // Preserve exact decoded whitespace on meaningful text runs (e.g. "x " vs "x").
+            } else if (!item.text.empty()) {
+                // Preserve EVERY non-empty XML text node verbatim, including whitespace-only nodes
+                // (e.g. "<a><b/> <c/></a>" vs "<a><b/><c/></a>" and "<a>x <b/> y</a>" vs "<a>x<b/>y</a>").
                 v.textRuns.push_back(item.text);
                 v.sequence.push_back("#text");
             }
         }
     } else {
-        if (!isAllXmlWs(elem.text)) {
+        if (!elem.text.empty()) {
             v.textRuns.push_back(elem.text);
             v.sequence.push_back("#text");
         }
@@ -1937,72 +1929,21 @@ size_t validUtf8SeqLen(const std::string& s, size_t pos) noexcept {
     return 0;
 }
 
-// Strict RFC 8259 valid UTF-8 JSON string serializer (P1 #5).
-// Valid UTF-8 sequences are emitted verbatim; any invalid raw byte 0xXX is encoded losslessly as
-// the JSON escape sequence "\\xXX" (decoded literal \xXX) so output is always valid UTF-8 JSON.
-std::string jsonEscape(const std::string& raw) {
-    const std::string s = redactLocalPaths(raw);
-    std::string out;
-    out.reserve(s.size() + 2);
-    out += '"';
-    for (size_t i = 0; i < s.size();) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        if (c < 0x80u) {
-            switch (c) {
-                case '"':
-                    out += "\\\"";
-                    break;
-                case '\\':
-                    out += "\\\\";
-                    break;
-                case '\b':
-                    out += "\\b";
-                    break;
-                case '\f':
-                    out += "\\f";
-                    break;
-                case '\n':
-                    out += "\\n";
-                    break;
-                case '\r':
-                    out += "\\r";
-                    break;
-                case '\t':
-                    out += "\\t";
-                    break;
-                default:
-                    if (c < 0x20u) {
-                        char buf[8];
-                        std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
-                        out += buf;
-                    } else {
-                        out += static_cast<char>(c);
-                    }
-                    break;
-            }
-            ++i;
-            continue;
-        }
-        const size_t seqLen = validUtf8SeqLen(s, i);
-        if (seqLen > 0) {
-            out.append(s, i, seqLen);
-            i += seqLen;
-        } else {
-            char buf[8];
-            std::snprintf(buf, sizeof(buf), "\\\\x%02X", static_cast<unsigned>(c));
-            out += buf;
-            ++i;
-        }
-    }
-    out += '"';
-    return out;
-}
-
-std::string sanitizeUtf8ForMarkdown(const std::string& s) {
+// Bijective UTF-8-safe byte encoder:
+// - Valid UTF-8 sequences pass through unchanged EXCEPT literal '\' -> "\\".
+// - Any invalid UTF-8 byte 0xBB -> "\xBB" (2 uppercase hex digits).
+// Because literal backslashes are doubled first, raw {0xFF} encodes to "\xFF" while ordinary
+// 4-char ASCII "\xFF" encodes to "\\xFF", guaranteeing strict collision-free reversibility.
+std::string encodeBijectiveUtf8(const std::string& s) {
     std::string out;
     out.reserve(s.size());
     for (size_t i = 0; i < s.size();) {
         const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c == '\\') {
+            out += "\\\\";
+            ++i;
+            continue;
+        }
         if (c < 0x80u) {
             out += static_cast<char>(c);
             ++i;
@@ -2022,12 +1963,69 @@ std::string sanitizeUtf8ForMarkdown(const std::string& s) {
     return out;
 }
 
-std::string mdSafeText(const std::string& raw) {
-    return sanitizeUtf8ForMarkdown(redactLocalPaths(raw));
+// Strict RFC 8259 JSON string serializer over already-valid UTF-8 input.
+std::string jsonEscapeValidUtf8(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 2);
+    out += '"';
+    for (size_t i = 0; i < s.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        switch (c) {
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\b':
+                out += "\\b";
+                break;
+            case '\f':
+                out += "\\f";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            default:
+                if (c < 0x20u) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+                    out += buf;
+                } else {
+                    out += static_cast<char>(c);
+                }
+                break;
+        }
+    }
+    out += '"';
+    return out;
 }
 
-std::string mdEscapeCell(const std::string& raw) {
-    const std::string s = sanitizeUtf8ForMarkdown(redactLocalPaths(raw));
+// Trusted structured paths/identifiers: bijective UTF-8 escaping ONLY (NEVER host-path redacted).
+std::string jsonEscapeTrusted(const std::string& raw) {
+    return jsonEscapeValidUtf8(encodeBijectiveUtf8(raw));
+}
+
+// Untrusted text/values/diagnostics/labels: fail-closed host-path redaction BEFORE bijective UTF-8 escaping.
+std::string jsonEscapeUntrusted(const std::string& raw) {
+    return jsonEscapeValidUtf8(encodeBijectiveUtf8(redactLocalPaths(raw)));
+}
+
+std::string mdSafeTrusted(const std::string& raw) {
+    return encodeBijectiveUtf8(raw);
+}
+
+std::string mdSafeUntrusted(const std::string& raw) {
+    return encodeBijectiveUtf8(redactLocalPaths(raw));
+}
+
+std::string escapeMarkdownCellValidUtf8(const std::string& s) {
     std::string out;
     out.reserve(s.size());
     for (char c : s) {
@@ -2042,6 +2040,14 @@ std::string mdEscapeCell(const std::string& raw) {
     return out;
 }
 
+std::string mdEscapeTrustedCell(const std::string& raw) {
+    return escapeMarkdownCellValidUtf8(encodeBijectiveUtf8(raw));
+}
+
+std::string mdEscapeUntrustedCell(const std::string& raw) {
+    return escapeMarkdownCellValidUtf8(encodeBijectiveUtf8(redactLocalPaths(raw)));
+}
+
 std::string formatDoubleClassic(double v, int precision = 3) {
     std::ostringstream os;
     os.imbue(std::locale::classic());
@@ -2049,13 +2055,24 @@ std::string formatDoubleClassic(double v, int precision = 3) {
     return os.str();
 }
 
-void writeJsonStringArray(std::ostringstream& os, const std::vector<std::string>& items) {
+void writeJsonTrustedStringArray(std::ostringstream& os, const std::vector<std::string>& items) {
     os << "[";
     for (size_t i = 0; i < items.size(); ++i) {
         if (i > 0) {
             os << ", ";
         }
-        os << jsonEscape(items[i]);
+        os << jsonEscapeTrusted(items[i]);
+    }
+    os << "]";
+}
+
+void writeJsonUntrustedStringArray(std::ostringstream& os, const std::vector<std::string>& items) {
+    os << "[";
+    for (size_t i = 0; i < items.size(); ++i) {
+        if (i > 0) {
+            os << ", ";
+        }
+        os << jsonEscapeUntrusted(items[i]);
     }
     os << "]";
 }
@@ -2096,13 +2113,13 @@ void writeJsonSizeArray(std::ostringstream& os, const std::vector<size_t>& items
 void writeJsonValidationSide(std::ostringstream& os, const SingleStgValidationReport& v, const char* ind) {
     os << "{\n"
        << ind << "  \"rootTreeParseOk\": " << (v.rootTreeParseOk ? "true" : "false") << ",\n"
-       << ind << "  \"rootTreeParseError\": " << jsonEscape(v.rootTreeParseError) << ",\n"
+       << ind << "  \"rootTreeParseError\": " << jsonEscapeUntrusted(v.rootTreeParseError) << ",\n"
        << ind << "  \"rootTreeReserializeOk\": " << (v.rootTreeReserializeOk ? "true" : "false") << ",\n"
-       << ind << "  \"rootTreeReserializeError\": " << jsonEscape(v.rootTreeReserializeError) << ",\n"
+       << ind << "  \"rootTreeReserializeError\": " << jsonEscapeUntrusted(v.rootTreeReserializeError) << ",\n"
        << ind << "  \"roundTripByteExact\": " << (v.roundTripByteExact ? "true" : "false") << ",\n"
        << ind << "  \"validateStgOk\": " << (v.validateStgOk ? "true" : "false") << ",\n"
-       << ind << "  \"validationCode\": " << jsonEscape(v.validationCodeName) << ",\n"
-       << ind << "  \"validationError\": " << jsonEscape(v.validationError) << "\n"
+       << ind << "  \"validationCode\": " << jsonEscapeTrusted(v.validationCodeName) << ",\n"
+       << ind << "  \"validationError\": " << jsonEscapeUntrusted(v.validationError) << "\n"
        << ind << "}";
 }
 
@@ -2112,12 +2129,12 @@ void writeJsonElementSnap(std::ostringstream& os, const ElementSnapshot& e, cons
        << ind << "  \"sessionLinked\": " << (e.sessionLinked ? "true" : "false") << ",\n"
        << ind << "  \"sessionRole\": " << e.sessionRole << ",\n"
        << ind << "  \"sessionSceneNum\": " << e.sessionSceneNum << ",\n"
-       << ind << "  \"meter\": " << jsonEscape(e.meter) << ",\n"
+       << ind << "  \"meter\": " << jsonEscapeUntrusted(e.meter) << ",\n"
        << ind << "  \"beatSubdivisions\": " << e.beatSubdivisions << ",\n"
        << ind << "  \"trackCount\": " << e.trackCount << ",\n"
        << ind << "  \"cvCount\": " << e.cvCount << ",\n"
        << ind << "  \"clipLinks\": ";
-    writeJsonStringArray(os, e.clipLinks);
+    writeJsonUntrustedStringArray(os, e.clipLinks);
     os << "\n" << ind << "}";
 }
 
@@ -2125,7 +2142,7 @@ void writeJsonTimingSnap(std::ostringstream& os, const MidiTimingSnapshot& t, co
     os << "{\n"
        << ind << "  \"present\": " << (t.present ? "true" : "false") << ",\n"
        << ind << "  \"parseOk\": " << (t.parseOk ? "true" : "false") << ",\n"
-       << ind << "  \"parseError\": " << jsonEscape(t.parseError) << ",\n"
+       << ind << "  \"parseError\": " << jsonEscapeUntrusted(t.parseError) << ",\n"
        << ind << "  \"format\": " << t.format << ",\n"
        << ind << "  \"trackCount\": " << t.trackCount << ",\n"
        << ind << "  \"ppqn\": " << t.ppqn << ",\n"
@@ -2174,51 +2191,14 @@ void writeJsonTimingSnap(std::ostringstream& os, const MidiTimingSnapshot& t, co
 
 } // namespace
 
+// General fail-closed host-path redactor for UNTRUSTED text fields only.
+// Never relies on a fixed OS root allowlist or preceding-character allowlist:
+//   1. file://... URIs (case-insensitive)
+//   2. Windows drive paths [A-Za-z]:\... or [A-Za-z]:/... regardless of preceding character
+//   3. Windows UNC paths \\<server>\<share>...
+//   4. Home-relative tilde paths ~/...
+//   5. Any POSIX multi-segment absolute path /<seg1>/<seg2>... (>= 2 non-empty segments)
 std::string redactLocalPaths(const std::string& input) {
-    // Unconditional POSIX host root segments (matched regardless of preceding character,
-    // without introducing forbidden literal path strings in source code).
-    static const char* kSingleSegRoots[] = {
-        "users", "home", "tmp", "opt", "var", "etc", "usr",
-        "volumes", "system", "library", "applications",
-        "root", "mnt", "media"
-    };
-    struct TwoSegRoot {
-        const char* first;
-        const char* second;
-    };
-    static const TwoSegRoot kTwoSegRoots[] = {
-        {"private", "tmp"},
-        {"private", "var"},
-        {"var", "folders"},
-        {"var", "tmp"}
-    };
-
-    auto matchSlashRoot = [&](size_t slashPos, size_t& outAfterPrefix) -> bool {
-        const size_t p1 = slashPos + 1;
-        for (const auto& pair : kTwoSegRoots) {
-            const size_t l1 = std::strlen(pair.first);
-            const size_t l2 = std::strlen(pair.second);
-            if (p1 + l1 + 1 + l2 < input.size() &&
-                startsWithCaseInsensitive(input, p1, pair.first) &&
-                input[p1 + l1] == '/' &&
-                startsWithCaseInsensitive(input, p1 + l1 + 1, pair.second) &&
-                input[p1 + l1 + 1 + l2] == '/') {
-                outAfterPrefix = p1 + l1 + 1 + l2 + 1;
-                return true;
-            }
-        }
-        for (const char* seg : kSingleSegRoots) {
-            const size_t len = std::strlen(seg);
-            if (p1 + len < input.size() &&
-                startsWithCaseInsensitive(input, p1, seg) &&
-                input[p1 + len] == '/') {
-                outAfterPrefix = p1 + len + 1;
-                return true;
-            }
-        }
-        return false;
-    };
-
     std::string out;
     out.reserve(input.size());
     const size_t n = input.size();
@@ -2234,29 +2214,42 @@ std::string redactLocalPaths(const std::string& input) {
                 ++end;
             }
         }
-        // 2. Windows drive path (e.g. C:\... or C:/...), allowing any non-letter preceding char (e.g. "source=C:\...")
+        // 2. Windows drive path ([A-Za-z]:\ or [A-Za-z]:/) regardless of preceding character
+        //    (e.g. catches "abcC:\secret" and "abcC:/secret", while avoiding matching "s://" inside "https://").
         else if (i + 2 < n &&
-                 (i == 0 || std::isalpha(static_cast<unsigned char>(input[i - 1])) == 0) &&
                  std::isalpha(static_cast<unsigned char>(input[i])) != 0 &&
                  input[i + 1] == ':' &&
-                 (input[i + 2] == '\\' || input[i + 2] == '/')) {
+                 (input[i + 2] == '\\' ||
+                  (input[i + 2] == '/' &&
+                   !(i + 3 < n && input[i + 3] == '/' &&
+                     i > 0 && std::isalpha(static_cast<unsigned char>(input[i - 1])) != 0)))) {
             matchedPath = true;
             end = i + 3;
             while (end < n && !isPathStopDelimiter(input[end])) {
                 ++end;
             }
         }
-        // 3. Windows UNC path (\\server\share\...) (unconditional)
-        else if (i + 2 < n &&
-                 input[i] == '\\' && input[i + 1] == '\\' &&
-                 std::isalnum(static_cast<unsigned char>(input[i + 2])) != 0) {
-            matchedPath = true;
-            end = i + 2;
-            while (end < n && !isPathStopDelimiter(input[end])) {
-                ++end;
+        // 3. Windows UNC path (\\<server>\<share>...)
+        else if (i + 2 < n && input[i] == '\\' && input[i + 1] == '\\') {
+            size_t p = i + 2;
+            while (p < n && input[p] != '\\' && !isPathStopDelimiter(input[p])) {
+                ++p;
+            }
+            if (p > i + 2 && p < n && input[p] == '\\') {
+                size_t q = p + 1;
+                while (q < n && input[q] != '\\' && !isPathStopDelimiter(input[q])) {
+                    ++q;
+                }
+                if (q > p + 1) {
+                    matchedPath = true;
+                    end = q;
+                    while (end < n && !isPathStopDelimiter(input[end])) {
+                        ++end;
+                    }
+                }
             }
         }
-        // 4. Tilde home path (~/...) (unconditional)
+        // 4. Tilde home path (~/...)
         else if (i + 1 < n && input[i] == '~' && input[i + 1] == '/') {
             matchedPath = true;
             end = i + 2;
@@ -2264,14 +2257,23 @@ std::string redactLocalPaths(const std::string& input) {
                 ++end;
             }
         }
-        // 5. POSIX host root path (/ + OS home/temp/system/volume root segments) UNCONDITIONALLY regardless of preceding char
+        // 5. General POSIX multi-segment absolute path (/<seg1>/<seg2>...) regardless of preceding character
         else if (input[i] == '/') {
-            size_t afterPrefix = i;
-            if (matchSlashRoot(i, afterPrefix)) {
-                matchedPath = true;
-                end = afterPrefix;
-                while (end < n && !isPathStopDelimiter(input[end])) {
-                    ++end;
+            size_t p = i + 1;
+            while (p < n && input[p] != '/' && !isPathStopDelimiter(input[p])) {
+                ++p;
+            }
+            if (p > i + 1 && p < n && input[p] == '/') {
+                size_t q = p + 1;
+                while (q < n && input[q] != '/' && !isPathStopDelimiter(input[q])) {
+                    ++q;
+                }
+                if (q > p + 1) {
+                    matchedPath = true;
+                    end = q;
+                    while (end < n && !isPathStopDelimiter(input[end])) {
+                        ++end;
+                    }
                 }
             }
         }
@@ -3019,18 +3021,18 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
     os.imbue(std::locale::classic());
 
     os << "{\n";
-    os << "  \"schemaVersion\": " << jsonEscape(report.schemaVersion) << ",\n";
+    os << "  \"schemaVersion\": " << jsonEscapeTrusted(report.schemaVersion) << ",\n";
     os << "  \"epistemicStatus\": {\n";
-    os << "    \"label\": " << jsonEscape(report.epistemicLabel) << ",\n";
+    os << "    \"label\": " << jsonEscapeTrusted(report.epistemicLabel) << ",\n";
     os << "    \"hardwareVerified\": " << (report.hardwareVerified ? "true" : "false") << ",\n";
-    os << "    \"l3Status\": " << jsonEscape(report.l3Status) << ",\n";
+    os << "    \"l3Status\": " << jsonEscapeTrusted(report.l3Status) << ",\n";
     os << "    \"nativeSoundWriteHoldActive\": " << (report.nativeSoundWriteHoldActive ? "true" : "false") << "\n";
     os << "  },\n";
     os << "  \"metadata\": {\n";
-    os << "    \"pairLabel\": " << jsonEscape(report.pairLabel) << ",\n";
-    os << "    \"changedProperty\": " << jsonEscape(report.changedProperty) << ",\n";
-    os << "    \"baselineLabel\": " << jsonEscape(report.baselineLabel) << ",\n";
-    os << "    \"variantLabel\": " << jsonEscape(report.variantLabel) << "\n";
+    os << "    \"pairLabel\": " << jsonEscapeUntrusted(report.pairLabel) << ",\n";
+    os << "    \"changedProperty\": " << jsonEscapeUntrusted(report.changedProperty) << ",\n";
+    os << "    \"baselineLabel\": " << jsonEscapeUntrusted(report.baselineLabel) << ",\n";
+    os << "    \"variantLabel\": " << jsonEscapeUntrusted(report.variantLabel) << "\n";
     os << "  },\n";
 
     // Strictly separate CONFIRMED_OBSERVATION payload
@@ -3071,10 +3073,10 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
         if (i > 0) {
             os << ",";
         }
-        os << "\n        {\"side\": " << jsonEscape(v.side)
-           << ", \"category\": " << jsonEscape(v.category)
-           << ", \"path\": " << jsonEscape(v.path)
-           << ", \"detail\": " << jsonEscape(v.detail) << "}";
+        os << "\n        {\"side\": " << jsonEscapeTrusted(v.side)
+           << ", \"category\": " << jsonEscapeTrusted(v.category)
+           << ", \"path\": " << jsonEscapeTrusted(v.path)
+           << ", \"detail\": " << jsonEscapeUntrusted(v.detail) << "}";
     }
     if (!report.hygiene.violations.empty()) {
         os << "\n      ";
@@ -3087,24 +3089,24 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
     os << "      \"variantNodeCount\": " << report.rootTreeDiff.variantNodeCount << ",\n";
     os << "      \"baselineByteSize\": " << report.rootTreeDiff.baselineByteSize << ",\n";
     os << "      \"variantByteSize\": " << report.rootTreeDiff.variantByteSize << ",\n";
-    os << "      \"baselineSha256\": " << jsonEscape(report.rootTreeDiff.baselineSha256) << ",\n";
-    os << "      \"variantSha256\": " << jsonEscape(report.rootTreeDiff.variantSha256) << ",\n";
+    os << "      \"baselineSha256\": " << jsonEscapeTrusted(report.rootTreeDiff.baselineSha256) << ",\n";
+    os << "      \"variantSha256\": " << jsonEscapeTrusted(report.rootTreeDiff.variantSha256) << ",\n";
     os << "      \"deltas\": [";
     for (size_t i = 0; i < report.rootTreeDiff.deltas.size(); ++i) {
         const auto& d = report.rootTreeDiff.deltas[i];
         if (i > 0) {
             os << ",";
         }
-        os << "\n        {\"path\": " << jsonEscape(d.path)
-           << ", \"changeKind\": " << jsonEscape(d.changeKind)
-           << ", \"baselineKind\": " << jsonEscape(d.baselineKind)
-           << ", \"variantKind\": " << jsonEscape(d.variantKind)
+        os << "\n        {\"path\": " << jsonEscapeTrusted(d.path)
+           << ", \"changeKind\": " << jsonEscapeTrusted(d.changeKind)
+           << ", \"baselineKind\": " << jsonEscapeTrusted(d.baselineKind)
+           << ", \"variantKind\": " << jsonEscapeTrusted(d.variantKind)
            << ", \"baselineSiblingIndex\": " << d.baselineSiblingIndex
            << ", \"variantSiblingIndex\": " << d.variantSiblingIndex
            << ", \"baselineByteSize\": " << d.baselineByteSize
            << ", \"variantByteSize\": " << d.variantByteSize
-           << ", \"baselineSha256\": " << jsonEscape(d.baselineSha256)
-           << ", \"variantSha256\": " << jsonEscape(d.variantSha256) << "}";
+           << ", \"baselineSha256\": " << jsonEscapeTrusted(d.baselineSha256)
+           << ", \"variantSha256\": " << jsonEscapeTrusted(d.variantSha256) << "}";
     }
     if (!report.rootTreeDiff.deltas.empty()) {
         os << "\n      ";
@@ -3121,11 +3123,11 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
         if (i > 0) {
             os << ",";
         }
-        os << "\n        {\"leafPath\": " << jsonEscape(c.leafPath)
-           << ", \"elementPath\": " << jsonEscape(c.elementPath)
-           << ", \"changeKind\": " << jsonEscape(c.changeKind)
-           << ", \"baselineValue\": " << jsonEscape(c.baselineValue)
-           << ", \"variantValue\": " << jsonEscape(c.variantValue) << "}";
+        os << "\n        {\"leafPath\": " << jsonEscapeTrusted(c.leafPath)
+           << ", \"elementPath\": " << jsonEscapeTrusted(c.elementPath)
+           << ", \"changeKind\": " << jsonEscapeTrusted(c.changeKind)
+           << ", \"baselineValue\": " << jsonEscapeUntrusted(c.baselineValue)
+           << ", \"variantValue\": " << jsonEscapeUntrusted(c.variantValue) << "}";
     }
     if (!report.xmlDiff.changes.empty()) {
         os << "\n      ";
@@ -3136,9 +3138,9 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
         if (i > 0) {
             os << ",";
         }
-        os << "\n        {\"side\": " << jsonEscape(u.side)
-           << ", \"leafPath\": " << jsonEscape(u.leafPath)
-           << ", \"reason\": " << jsonEscape(u.reason) << "}";
+        os << "\n        {\"side\": " << jsonEscapeTrusted(u.side)
+           << ", \"leafPath\": " << jsonEscapeTrusted(u.leafPath)
+           << ", \"reason\": " << jsonEscapeUntrusted(u.reason) << "}";
     }
     if (!report.xmlDiff.unparseableXmlLeaves.empty()) {
         os << "\n      ";
@@ -3149,13 +3151,13 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
         if (i > 0) {
             os << ",";
         }
-        os << "\n        {\"leafPath\": " << jsonEscape(o.leafPath)
-           << ", \"changeKind\": " << jsonEscape(o.changeKind)
-           << ", \"reason\": " << jsonEscape(o.reason)
+        os << "\n        {\"leafPath\": " << jsonEscapeTrusted(o.leafPath)
+           << ", \"changeKind\": " << jsonEscapeTrusted(o.changeKind)
+           << ", \"reason\": " << jsonEscapeUntrusted(o.reason)
            << ", \"baselineByteSize\": " << o.baselineByteSize
            << ", \"variantByteSize\": " << o.variantByteSize
-           << ", \"baselineSha256\": " << jsonEscape(o.baselineSha256)
-           << ", \"variantSha256\": " << jsonEscape(o.variantSha256) << "}";
+           << ", \"baselineSha256\": " << jsonEscapeTrusted(o.baselineSha256)
+           << ", \"variantSha256\": " << jsonEscapeTrusted(o.variantSha256) << "}";
     }
     if (!report.xmlDiff.opaqueBinaryDiffs.empty()) {
         os << "\n      ";
@@ -3170,14 +3172,14 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
         if (i > 0) {
             os << ",";
         }
-        os << "\n        {\"leafPath\": " << jsonEscape(d.leafPath)
-           << ", \"elementPath\": " << jsonEscape(d.elementPath)
-           << ", \"paramName\": " << jsonEscape(d.paramName)
-           << ", \"attributeName\": " << jsonEscape(d.attributeName)
+        os << "\n        {\"leafPath\": " << jsonEscapeTrusted(d.leafPath)
+           << ", \"elementPath\": " << jsonEscapeTrusted(d.elementPath)
+           << ", \"paramName\": " << jsonEscapeTrusted(d.paramName)
+           << ", \"attributeName\": " << jsonEscapeTrusted(d.attributeName)
            << ", \"isTrackedNativeParam\": " << (d.isTrackedNativeParam ? "true" : "false")
-           << ", \"changeKind\": " << jsonEscape(d.changeKind)
-           << ", \"baselineValue\": " << jsonEscape(d.baselineValue)
-           << ", \"variantValue\": " << jsonEscape(d.variantValue) << "}";
+           << ", \"changeKind\": " << jsonEscapeTrusted(d.changeKind)
+           << ", \"baselineValue\": " << jsonEscapeUntrusted(d.baselineValue)
+           << ", \"variantValue\": " << jsonEscapeUntrusted(d.variantValue) << "}";
     }
     if (!report.parameterDiff.deltas.empty()) {
         os << "\n      ";
@@ -3186,8 +3188,8 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
 
     // Dimension 4: Element Diff
     os << "    \"elementDiff\": {\n";
-    os << "      \"baselineStyleSessionPath\": " << jsonEscape(report.elementDiff.baselineStyleSessionPath) << ",\n";
-    os << "      \"variantStyleSessionPath\": " << jsonEscape(report.elementDiff.variantStyleSessionPath) << ",\n";
+    os << "      \"baselineStyleSessionPath\": " << jsonEscapeTrusted(report.elementDiff.baselineStyleSessionPath) << ",\n";
+    os << "      \"variantStyleSessionPath\": " << jsonEscapeTrusted(report.elementDiff.variantStyleSessionPath) << ",\n";
     os << "      \"changedElementCount\": " << report.elementDiff.changedElementCount << ",\n";
     os << "      \"elements\": [";
     for (size_t i = 0; i < report.elementDiff.elements.size(); ++i) {
@@ -3196,12 +3198,12 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
             os << ",";
         }
         os << "\n        {\n"
-           << "          \"name\": " << jsonEscape(el.name) << ",\n"
+           << "          \"name\": " << jsonEscapeTrusted(el.name) << ",\n"
            << "          \"expectedRole\": " << el.expectedRole << ",\n"
            << "          \"expectedSceneNum\": " << el.expectedSceneNum << ",\n"
            << "          \"changed\": " << (el.changed ? "true" : "false") << ",\n"
            << "          \"changedFields\": ";
-        writeJsonStringArray(os, el.changedFields);
+        writeJsonTrustedStringArray(os, el.changedFields);
         os << ",\n          \"baseline\": ";
         writeJsonElementSnap(os, el.baseline, "          ");
         os << ",\n          \"variant\": ";
@@ -3217,10 +3219,10 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
         if (i > 0) {
             os << ",";
         }
-        os << "\n        {\"sceneName\": " << jsonEscape(ex.sceneName)
-           << ", \"changeKind\": " << jsonEscape(ex.changeKind)
-           << ", \"baselinePath\": " << jsonEscape(ex.baselinePath)
-           << ", \"variantPath\": " << jsonEscape(ex.variantPath) << "}";
+        os << "\n        {\"sceneName\": " << jsonEscapeTrusted(ex.sceneName)
+           << ", \"changeKind\": " << jsonEscapeTrusted(ex.changeKind)
+           << ", \"baselinePath\": " << jsonEscapeTrusted(ex.baselinePath)
+           << ", \"variantPath\": " << jsonEscapeTrusted(ex.variantPath) << "}";
     }
     if (!report.elementDiff.extraScenes.empty()) {
         os << "\n      ";
@@ -3235,7 +3237,7 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
         if (i > 0) {
             os << ",";
         }
-        os << "\n        {\"elementName\": " << jsonEscape(pe.elementName)
+        os << "\n        {\"elementName\": " << jsonEscapeTrusted(pe.elementName)
            << ", \"baselineCvIndices\": ";
         writeJsonIntArray(os, pe.baselineCvIndices);
         os << ", \"variantCvIndices\": ";
@@ -3251,14 +3253,14 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
         if (i > 0) {
             os << ",";
         }
-        os << "\n        {\"elementName\": " << jsonEscape(d.elementName)
+        os << "\n        {\"elementName\": " << jsonEscapeTrusted(d.elementName)
            << ", \"cvIndex\": " << d.cvIndex
-           << ", \"nodePath\": " << jsonEscape(d.nodePath)
-           << ", \"changeKind\": " << jsonEscape(d.changeKind)
+           << ", \"nodePath\": " << jsonEscapeTrusted(d.nodePath)
+           << ", \"changeKind\": " << jsonEscapeTrusted(d.changeKind)
            << ", \"baselineByteSize\": " << d.baselineByteSize
            << ", \"variantByteSize\": " << d.variantByteSize
-           << ", \"baselineSha256\": " << jsonEscape(d.baselineSha256)
-           << ", \"variantSha256\": " << jsonEscape(d.variantSha256) << "}";
+           << ", \"baselineSha256\": " << jsonEscapeTrusted(d.baselineSha256)
+           << ", \"variantSha256\": " << jsonEscapeTrusted(d.variantSha256) << "}";
     }
     if (!report.cvDiff.deltas.empty()) {
         os << "\n      ";
@@ -3275,10 +3277,10 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
             os << ",";
         }
         os << "\n        {\n"
-           << "          \"leafPath\": " << jsonEscape(ld.leafPath) << ",\n"
-           << "          \"changeKind\": " << jsonEscape(ld.changeKind) << ",\n"
+           << "          \"leafPath\": " << jsonEscapeTrusted(ld.leafPath) << ",\n"
+           << "          \"changeKind\": " << jsonEscapeTrusted(ld.changeKind) << ",\n"
            << "          \"changedFields\": ";
-        writeJsonStringArray(os, ld.changedFields);
+        writeJsonTrustedStringArray(os, ld.changedFields);
         os << ",\n          \"baseline\": ";
         writeJsonTimingSnap(os, ld.baseline, "          ");
         os << ",\n          \"variant\": ";
@@ -3298,9 +3300,9 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
         if (i > 0) {
             os << ",";
         }
-        os << "\n        {\"leafPath\": " << jsonEscape(d.leafPath)
-           << ", \"scope\": " << jsonEscape(d.scope)
-           << ", \"changeKind\": " << jsonEscape(d.changeKind)
+        os << "\n        {\"leafPath\": " << jsonEscapeTrusted(d.leafPath)
+           << ", \"scope\": " << jsonEscapeTrusted(d.scope)
+           << ", \"changeKind\": " << jsonEscapeTrusted(d.changeKind)
            << ", \"trackIdx\": " << d.trackIdx
            << ", \"absTick\": " << d.absTick
            << ", \"channel\": " << d.channel
@@ -3329,10 +3331,10 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
             os << ",";
         }
         os << "\n        {\n"
-           << "          \"leafPath\": " << jsonEscape(ld.leafPath) << ",\n"
+           << "          \"leafPath\": " << jsonEscapeTrusted(ld.leafPath) << ",\n"
            << "          \"parseOkBaseline\": " << (ld.parseOkBaseline ? "true" : "false") << ",\n"
            << "          \"parseOkVariant\": " << (ld.parseOkVariant ? "true" : "false") << ",\n"
-           << "          \"parseError\": " << jsonEscape(ld.parseError) << ",\n"
+           << "          \"parseError\": " << jsonEscapeUntrusted(ld.parseError) << ",\n"
            << "          \"notesAdded\": " << ld.notesAdded << ",\n"
            << "          \"notesRemoved\": " << ld.notesRemoved << ",\n"
            << "          \"noteOffsAdded\": " << ld.noteOffsAdded << ",\n"
@@ -3350,16 +3352,16 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
             if (j > 0) {
                 os << ",";
             }
-            os << "\n            {\"changeKind\": " << jsonEscape(sd.changeKind)
+            os << "\n            {\"changeKind\": " << jsonEscapeTrusted(sd.changeKind)
                << ", \"trackIdx\": " << sd.trackIdx
                << ", \"absTick\": " << sd.absTick
                << ", \"occurrenceAtTick\": " << sd.occurrenceAtTick
-               << ", \"korgClass\": " << jsonEscape(sd.korgClass)
-               << ", \"manufacturerId\": " << jsonEscape(sd.manufacturerId)
-               << ", \"modelOrFormatId\": " << jsonEscape(sd.modelOrFormatId)
-               << ", \"subtypeId\": " << jsonEscape(sd.subtypeId)
-               << ", \"baselineSha256\": " << jsonEscape(sd.baselineSha256)
-               << ", \"variantSha256\": " << jsonEscape(sd.variantSha256)
+               << ", \"korgClass\": " << jsonEscapeTrusted(sd.korgClass)
+               << ", \"manufacturerId\": " << jsonEscapeTrusted(sd.manufacturerId)
+               << ", \"modelOrFormatId\": " << jsonEscapeTrusted(sd.modelOrFormatId)
+               << ", \"subtypeId\": " << jsonEscapeTrusted(sd.subtypeId)
+               << ", \"baselineSha256\": " << jsonEscapeTrusted(sd.baselineSha256)
+               << ", \"variantSha256\": " << jsonEscapeTrusted(sd.variantSha256)
                << ", \"baselineByteSize\": " << sd.baselineByteSize
                << ", \"variantByteSize\": " << sd.variantByteSize
                << ", \"baselinePacketCount\": " << sd.baselinePacketCount
@@ -3387,8 +3389,8 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
             if (j > 0) {
                 os << ",";
             }
-            os << "\n            {\"kind\": " << jsonEscape(cd.kind)
-               << ", \"changeKind\": " << jsonEscape(cd.changeKind)
+            os << "\n            {\"kind\": " << jsonEscapeTrusted(cd.kind)
+               << ", \"changeKind\": " << jsonEscapeTrusted(cd.changeKind)
                << ", \"trackIdx\": " << cd.trackIdx
                << ", \"absTick\": " << cd.absTick
                << ", \"channel\": " << cd.channel
@@ -3413,7 +3415,7 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
             os << ",";
         }
         os << "\n    {\"classification\": \"ENGINEERING_HYPOTHESIS\", \"statement\": "
-           << jsonEscape(report.engineeringHypotheses[i]) << "}";
+           << jsonEscapeUntrusted(report.engineeringHypotheses[i]) << "}";
     }
     if (!report.engineeringHypotheses.empty()) {
         os << "\n  ";
@@ -3428,18 +3430,18 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
     std::ostringstream os;
     os.imbue(std::locale::classic());
 
-    os << "# NF-12A `.stg` Differential Evidence Report: `" << mdSafeText(report.pairLabel) << "`\n\n";
-    os << "- **Epistemic Status:** `" << mdSafeText(report.epistemicLabel) << "`\n";
+    os << "# NF-12A `.stg` Differential Evidence Report: `" << mdSafeUntrusted(report.pairLabel) << "`\n\n";
+    os << "- **Epistemic Status:** `" << mdSafeTrusted(report.epistemicLabel) << "`\n";
     os << "- **Hardware Verified:** `" << (report.hardwareVerified ? "true" : "false")
-       << "` | **L3 Status:** `" << mdSafeText(report.l3Status)
+       << "` | **L3 Status:** `" << mdSafeTrusted(report.l3Status)
        << "` | **NATIVE_SOUND_WRITE_HOLD:** `"
        << (report.nativeSoundWriteHoldActive ? "ACTIVE" : "INACTIVE") << "`\n";
     if (!report.changedProperty.empty()) {
-        os << "- **Target Changed Property:** `" << mdSafeText(report.changedProperty) << "`\n";
+        os << "- **Target Changed Property:** `" << mdSafeUntrusted(report.changedProperty) << "`\n";
     }
-    os << "- **Baseline:** `" << mdSafeText(report.baselineLabel) << "` (" << report.rootTreeDiff.baselineByteSize
+    os << "- **Baseline:** `" << mdSafeUntrusted(report.baselineLabel) << "` (" << report.rootTreeDiff.baselineByteSize
        << " bytes, SHA-256 `" << report.rootTreeDiff.baselineSha256 << "`)\n";
-    os << "- **Variant:** `" << mdSafeText(report.variantLabel) << "` (" << report.rootTreeDiff.variantByteSize
+    os << "- **Variant:** `" << mdSafeUntrusted(report.variantLabel) << "` (" << report.rootTreeDiff.variantByteSize
        << " bytes, SHA-256 `" << report.rootTreeDiff.variantSha256 << "`)\n\n";
 
     os << "## Confirmed Observations (`CONFIRMED_OBSERVATION`)\n\n";
@@ -3473,7 +3475,7 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
         os << "| Path | Change | Kind (Base -> Var) | Sibling Idx | Bytes (Base -> Var) | SHA-256 (Base -> Var) |\n";
         os << "|---|---|---|---|---|---|\n";
         for (const auto& d : report.rootTreeDiff.deltas) {
-            os << "| `" << mdEscapeCell(d.path) << "` | `" << d.changeKind << "` | `"
+            os << "| `" << mdEscapeTrustedCell(d.path) << "` | `" << d.changeKind << "` | `"
                << d.baselineKind << " -> " << d.variantKind << "` | `"
                << d.baselineSiblingIndex << " -> " << d.variantSiblingIndex << "` | `"
                << d.baselineByteSize << " -> " << d.variantByteSize << "` | `"
@@ -3490,17 +3492,17 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
         if (!report.xmlDiff.changes.empty()) {
             os << "| Leaf | Element Path | Change | Baseline | Variant |\n|---|---|---|---|---|\n";
             for (const auto& c : report.xmlDiff.changes) {
-                os << "| `" << mdEscapeCell(c.leafPath) << "` | `" << mdEscapeCell(c.elementPath)
-                   << "` | `" << c.changeKind << "` | `" << mdEscapeCell(c.baselineValue)
-                   << "` | `" << mdEscapeCell(c.variantValue) << "` |\n";
+                os << "| `" << mdEscapeTrustedCell(c.leafPath) << "` | `" << mdEscapeTrustedCell(c.elementPath)
+                   << "` | `" << c.changeKind << "` | `" << mdEscapeUntrustedCell(c.baselineValue)
+                   << "` | `" << mdEscapeUntrustedCell(c.variantValue) << "` |\n";
             }
             os << "\n";
         }
         if (!report.xmlDiff.opaqueBinaryDiffs.empty()) {
             os << "| Opaque Leaf | Change | Reason | Bytes (Base -> Var) |\n|---|---|---|---|\n";
             for (const auto& o : report.xmlDiff.opaqueBinaryDiffs) {
-                os << "| `" << mdEscapeCell(o.leafPath) << "` | `" << o.changeKind << "` | "
-                   << mdEscapeCell(o.reason) << " | `" << o.baselineByteSize << " -> " << o.variantByteSize << "` |\n";
+                os << "| `" << mdEscapeTrustedCell(o.leafPath) << "` | `" << o.changeKind << "` | "
+                   << mdEscapeUntrustedCell(o.reason) << " | `" << o.baselineByteSize << " -> " << o.variantByteSize << "` |\n";
             }
             os << "\n";
         }
@@ -3513,9 +3515,9 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
     } else {
         os << "| Leaf | Parameter | Path | Change | Baseline | Variant |\n|---|---|---|---|---|---|\n";
         for (const auto& d : report.parameterDiff.deltas) {
-            os << "| `" << mdEscapeCell(d.leafPath) << "` | `" << mdEscapeCell(d.paramName)
-               << "` | `" << mdEscapeCell(d.elementPath) << "` | `" << d.changeKind
-               << "` | `" << mdEscapeCell(d.baselineValue) << "` | `" << mdEscapeCell(d.variantValue) << "` |\n";
+            os << "| `" << mdEscapeTrustedCell(d.leafPath) << "` | `" << mdEscapeTrustedCell(d.paramName)
+               << "` | `" << mdEscapeTrustedCell(d.elementPath) << "` | `" << d.changeKind
+               << "` | `" << mdEscapeUntrustedCell(d.baselineValue) << "` | `" << mdEscapeUntrustedCell(d.variantValue) << "` |\n";
         }
         os << "\n";
     }
@@ -3531,13 +3533,13 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
             if (!el.changed) {
                 continue;
             }
-            os << "| `" << mdEscapeCell(el.name) << "` | " << mdEscapeCell(joinStrings(el.changedFields, ", "))
-               << " | `" << mdEscapeCell(el.baseline.meter) << " -> " << mdEscapeCell(el.variant.meter)
+            os << "| `" << mdEscapeTrustedCell(el.name) << "` | " << mdEscapeTrustedCell(joinStrings(el.changedFields, ", "))
+               << " | `" << mdEscapeUntrustedCell(el.baseline.meter) << " -> " << mdEscapeUntrustedCell(el.variant.meter)
                << "` | `" << el.baseline.trackCount << " -> " << el.variant.trackCount
                << "` | `" << el.baseline.cvCount << " -> " << el.variant.cvCount << "` |\n";
         }
         for (const auto& ex : report.elementDiff.extraScenes) {
-            os << "| `" << mdEscapeCell(ex.sceneName) << "` (extra) | `" << ex.changeKind
+            os << "| `" << mdEscapeTrustedCell(ex.sceneName) << "` (extra) | `" << ex.changeKind
                << "` | - | - | - |\n";
         }
         os << "\n";
@@ -3550,8 +3552,8 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
     } else {
         os << "| Element | CV | Node Path | Change | Bytes (Base -> Var) |\n|---|---|---|---|---|\n";
         for (const auto& d : report.cvDiff.deltas) {
-            os << "| `" << mdEscapeCell(d.elementName) << "` | `CV" << d.cvIndex << "` | `"
-               << mdEscapeCell(d.nodePath) << "` | `" << d.changeKind << "` | `"
+            os << "| `" << mdEscapeTrustedCell(d.elementName) << "` | `CV" << d.cvIndex << "` | `"
+               << mdEscapeTrustedCell(d.nodePath) << "` | `" << d.changeKind << "` | `"
                << d.baselineByteSize << " -> " << d.variantByteSize << "` |\n";
         }
         os << "\n";
@@ -3566,8 +3568,8 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
         os << "| MIDI Leaf | Change | Changed Fields | PPQN (Base -> Var) | Tracks (Base -> Var) |\n";
         os << "|---|---|---|---|---|\n";
         for (const auto& ld : report.timingDiff.leafDiffs) {
-            os << "| `" << mdEscapeCell(ld.leafPath) << "` | `" << ld.changeKind << "` | "
-               << mdEscapeCell(joinStrings(ld.changedFields, ", "))
+            os << "| `" << mdEscapeTrustedCell(ld.leafPath) << "` | `" << ld.changeKind << "` | "
+               << mdEscapeTrustedCell(joinStrings(ld.changedFields, ", "))
                << " | `" << ld.baseline.ppqn << " -> " << ld.variant.ppqn
                << "` | `" << ld.baseline.trackCount << " -> " << ld.variant.trackCount << "` |\n";
         }
@@ -3582,7 +3584,7 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
         os << "| MIDI Leaf | Scope | Track/Tick/Ch | Change | Baseline (MSB:LSB:PC) | Variant (MSB:LSB:PC) |\n";
         os << "|---|---|---|---|---|---|\n";
         for (const auto& d : report.resourceRefDiff.deltas) {
-            os << "| `" << mdEscapeCell(d.leafPath) << "` | `" << d.scope << "` | `t" << d.trackIdx
+            os << "| `" << mdEscapeTrustedCell(d.leafPath) << "` | `" << d.scope << "` | `t" << d.trackIdx
                << "@" << d.absTick << " ch" << d.channel << "` | `" << d.changeKind << "` | `"
                << d.baselineMsb << ":" << d.baselineLsb << ":" << d.baselineProgram << "` | `"
                << d.variantMsb << ":" << d.variantLsb << ":" << d.variantProgram << "` |\n";
@@ -3596,8 +3598,8 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
            << " finding(s))\n\n";
         os << "| Side | Category | Path | Detail |\n|---|---|---|---|\n";
         for (const auto& v : report.hygiene.violations) {
-            os << "| `" << mdEscapeCell(v.side) << "` | `" << mdEscapeCell(v.category)
-               << "` | `" << mdEscapeCell(v.path) << "` | " << mdEscapeCell(v.detail) << " |\n";
+            os << "| `" << mdEscapeTrustedCell(v.side) << "` | `" << mdEscapeTrustedCell(v.category)
+               << "` | `" << mdEscapeTrustedCell(v.path) << "` | " << mdEscapeUntrustedCell(v.detail) << " |\n";
         }
         os << "\n";
     }
@@ -3608,7 +3610,7 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
         os << "_No MIDI SysEx or channel event differences observed._\n\n";
     } else {
         for (const auto& ld : report.midiSysexDiff.leafDiffs) {
-            os << "#### `" << mdEscapeCell(ld.leafPath) << "`\n\n";
+            os << "#### `" << mdEscapeTrustedCell(ld.leafPath) << "`\n\n";
             os << "- Channel event deltas: noteOn `+" << ld.notesAdded << "/-" << ld.notesRemoved
                << "`, noteOff `+" << ld.noteOffsAdded << "/-" << ld.noteOffsRemoved
                << "`, CC `+" << ld.ccAdded << "/-" << ld.ccRemoved
@@ -3676,8 +3678,8 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
         os << "| `" << side << "` | `" << (v.rootTreeParseOk ? "PASS" : "FAIL")
            << "` | `" << (v.roundTripByteExact ? "EXACT" : "FAIL")
            << "` | `" << (v.validateStgOk ? "PASS" : "FAIL")
-           << "` | `" << mdEscapeCell(v.validationCodeName) << "` | "
-           << mdEscapeCell(v.validationError.empty() ? v.rootTreeParseError : v.validationError) << " |\n";
+           << "` | `" << mdEscapeTrustedCell(v.validationCodeName) << "` | "
+           << mdEscapeUntrustedCell(v.validationError.empty() ? v.rootTreeParseError : v.validationError) << " |\n";
     };
     writeValRow("baseline", report.validation.baseline);
     writeValRow("variant", report.validation.variant);
@@ -3689,7 +3691,7 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
         os << "_None supplied. Engineering hypotheses are never inferred automatically from differential observations._\n";
     } else {
         for (const auto& h : report.engineeringHypotheses) {
-            os << "- **[ENGINEERING_HYPOTHESIS]** " << mdSafeText(h) << "\n";
+            os << "- **[ENGINEERING_HYPOTHESIS]** " << mdSafeUntrusted(h) << "\n";
         }
     }
 
