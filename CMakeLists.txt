@@ -208,6 +208,8 @@ target_sources(test_nf_canonical PRIVATE src/media/panative/canonical_style.cpp)
 target_link_libraries(test_nf_canonical exporter-korg)
 target_sources(test_nf_native_stg PRIVATE src/media/panative/canonical_style.cpp src/media/panative/stg_native_writer.cpp src/media/panative/stg_validator.cpp)
 target_link_libraries(test_nf_native_stg exporter-korg)
+target_sources(test_nf_resource_resolver PRIVATE src/media/panative/canonical_style.cpp src/media/panative/stg_native_writer.cpp src/media/panative/stg_validator.cpp src/media/panative/stg_resource_resolver.cpp)
+target_link_libraries(test_nf_resource_resolver exporter-korg)
 add_library(panative-ccr-stg-bridge STATIC
     src/media/panative/canonical_style.cpp
     src/media/panative/stg_native_writer.cpp
