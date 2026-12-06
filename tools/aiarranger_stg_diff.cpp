@@ -327,52 +327,186 @@ bool writeExclusiveStagingAt(
     return true;
 }
 
-bool moveExistingToBackupAt(
+bool unlinkAtChecked(int dirFd, const std::string& name, std::string& err) {
+    if (::unlinkat(dirFd, name.c_str(), 0) == 0 || errno == ENOENT) {
+        return true;
+    }
+    err = "unlinkat failed for " + name + ": " + std::string(std::strerror(errno));
+    return false;
+}
+
+// P1 #2: True zero-ENOENT in-place backup creation.
+// Keeps the live destination untouched while creating an exclusive backup via linkat()
+// (or, if hard links are unsupported, copying from openat(O_RDONLY|O_NOFOLLOW) into an
+// exclusive backup file + fsync + (st_dev, st_ino) invariance verification).
+bool createBackupInPlaceAt(
     int dirFd,
     const std::string& destFileName,
+    const FileIdentity& expectedDestId,
+    const std::vector<FileIdentity>& protectedInputIds,
     std::string& outBakName,
     std::string& err) {
     outBakName.clear();
     constexpr int kMaxAttempts = 64;
+
+    bool useCopyFallback = false;
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
         const std::string bak = makeUniqueSiblingName(destFileName, "bak");
-#ifdef __APPLE__
-        if (::renameatx_np(dirFd, destFileName.c_str(), dirFd, bak.c_str(), RENAME_EXCL) == 0) {
-            outBakName = bak;
-            return true;
-        }
-        if (errno == EEXIST) {
-            continue;
-        }
-        err = "Cannot create rollback backup for " + destFileName + ": " + std::string(std::strerror(errno));
-        return false;
-#else
         if (::linkat(dirFd, destFileName.c_str(), dirFd, bak.c_str(), 0) == 0) {
-            if (::unlinkat(dirFd, destFileName.c_str(), 0) != 0) {
-                err = "Cannot detach original file for rollback backup: " + std::string(std::strerror(errno));
-                (void)::unlinkat(dirFd, bak.c_str(), 0);
+            std::string syncErr;
+            if (!fsyncFdChecked(dirFd, syncErr, "destination directory after backup link")) {
+                std::string ulErr;
+                if (!unlinkAtChecked(dirFd, bak, ulErr)) {
+                    err = syncErr + " [CLEANUP_INCOMPLETE: " + ulErr + "]";
+                } else {
+                    err = syncErr;
+                }
                 return false;
             }
             outBakName = bak;
             return true;
         }
-        if (errno == EEXIST) {
+        const int linkErr = errno;
+        if (linkErr == EEXIST) {
             continue;
         }
-        struct stat bakSt {};
-        if (::fstatat(dirFd, bak.c_str(), &bakSt, AT_SYMLINK_NOFOLLOW) == 0) {
-            continue;
-        }
-        if (::renameat(dirFd, destFileName.c_str(), dirFd, bak.c_str()) == 0) {
-            outBakName = bak;
-            return true;
-        }
-        err = "Cannot move existing " + destFileName + " to backup: " + std::string(std::strerror(errno));
-        return false;
+        if (linkErr == EXDEV || linkErr == EPERM || linkErr == ENOTSUP
+#ifdef EOPNOTSUPP
+            || linkErr == EOPNOTSUPP
 #endif
+        ) {
+            useCopyFallback = true;
+            break;
+        }
+        err = "Cannot create in-place backup link for " + destFileName + ": " + std::string(std::strerror(linkErr));
+        return false;
     }
-    err = "Exhausted unique backup attempts for " + destFileName;
-    return false;
+
+    if (!useCopyFallback) {
+        err = "Exhausted unique backup link attempts for " + destFileName;
+        return false;
+    }
+
+    // Filesystem lacks hard-link support: stream-copy live destination into an exclusive backup file
+    // while keeping the live destination untouched, verifying (st_dev, st_ino) stays invariant.
+    int rdFlags = O_RDONLY | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+    rdFlags |= O_CLOEXEC;
+#endif
+    ScopedFd srcFd(::openat(dirFd, destFileName.c_str(), rdFlags));
+    if (!srcFd.valid()) {
+        err = "Cannot open existing target for backup copy (" + destFileName + "): " + std::string(std::strerror(errno));
+        return false;
+    }
+    struct stat srcSt {};
+    if (::fstat(srcFd.get(), &srcSt) != 0 || !S_ISREG(srcSt.st_mode)) {
+        err = "Existing target is not a regular file for backup copy: " + destFileName;
+        return false;
+    }
+    const FileIdentity srcId{true, srcSt.st_dev, srcSt.st_ino};
+    if (!srcId.matches(expectedDestId)) {
+        err = "Refused: existing target identity changed before backup copy (" + destFileName + ")";
+        return false;
+    }
+    for (const auto& prot : protectedInputIds) {
+        if (srcId.matches(prot)) {
+            err = "Refused: existing target aliases protected input (" + destFileName + ")";
+            return false;
+        }
+    }
+
+    int wrFlags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
+#ifdef O_CLOEXEC
+    wrFlags |= O_CLOEXEC;
+#endif
+    std::string bak;
+    int rawBakFd = -1;
+    int lastErrno = 0;
+    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+        bak = makeUniqueSiblingName(destFileName, "bak");
+        rawBakFd = ::openat(dirFd, bak.c_str(), wrFlags, static_cast<mode_t>(0600));
+        if (rawBakFd >= 0) {
+            break;
+        }
+        lastErrno = errno;
+        if (lastErrno == EEXIST || lastErrno == ELOOP) {
+            continue;
+        }
+        err = "Cannot create exclusive backup copy for " + destFileName + ": " + std::string(std::strerror(lastErrno));
+        return false;
+    }
+    if (rawBakFd < 0) {
+        err = "Exhausted exclusive backup copy attempts for " + destFileName + ": " + std::string(std::strerror(lastErrno));
+        return false;
+    }
+
+    auto failBackupCopy = [&](std::string cause) -> bool {
+        err = std::move(cause);
+        std::string ulErr;
+        if (!unlinkAtChecked(dirFd, bak, ulErr)) {
+            err += " [CLEANUP_INCOMPLETE: " + ulErr + "]";
+        }
+        return false;
+    };
+
+    uint8_t buf[16384];
+    while (true) {
+        const ssize_t r = ::read(srcFd.get(), buf, sizeof(buf));
+        if (r < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            const int rerr = errno;
+            (void)::close(rawBakFd);
+            return failBackupCopy("Read failed during backup copy: " + std::string(std::strerror(rerr)));
+        }
+        if (r == 0) {
+            break;
+        }
+        size_t off = 0;
+        const size_t total = static_cast<size_t>(r);
+        while (off < total) {
+            const ssize_t w = ::write(rawBakFd, buf + off, total - off);
+            if (w < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                const int werr = errno;
+                (void)::close(rawBakFd);
+                return failBackupCopy("Write failed during backup copy: " + std::string(std::strerror(werr)));
+            }
+            if (w == 0) {
+                (void)::close(rawBakFd);
+                return failBackupCopy("Zero-byte write during backup copy");
+            }
+            off += static_cast<size_t>(w);
+        }
+    }
+
+    std::string syncErr;
+    if (!fsyncFdChecked(rawBakFd, syncErr, "backup copy file")) {
+        (void)::close(rawBakFd);
+        return failBackupCopy(syncErr);
+    }
+    if (::close(rawBakFd) != 0) {
+        const int cerr = errno;
+        return failBackupCopy("Close failed on backup copy: " + std::string(std::strerror(cerr)));
+    }
+    srcFd.reset();
+
+    // Verify live destination was not swapped during backup copy.
+    struct stat afterSt {};
+    if (::fstatat(dirFd, destFileName.c_str(), &afterSt, AT_SYMLINK_NOFOLLOW) != 0 ||
+        !S_ISREG(afterSt.st_mode) ||
+        !FileIdentity{true, afterSt.st_dev, afterSt.st_ino}.matches(expectedDestId)) {
+        return failBackupCopy("Refused: destination target changed during backup copy (" + destFileName + ")");
+    }
+    if (!fsyncFdChecked(dirFd, syncErr, "destination directory after backup copy")) {
+        return failBackupCopy(syncErr);
+    }
+
+    outBakName = bak;
+    return true;
 }
 
 bool publishStagedAt(
@@ -380,17 +514,22 @@ bool publishStagedAt(
     const std::string& stageName,
     const std::string& destFileName,
     bool allowOverwrite,
-    std::string& err) {
+    std::string& err,
+    bool& stageConsumed) {
+    stageConsumed = false;
     if (allowOverwrite) {
+        // Atomic replacement of live target with zero ENOENT window.
         if (::renameat(dirFd, stageName.c_str(), dirFd, destFileName.c_str()) != 0) {
             err = "Cannot publish output file " + destFileName + ": " + std::string(std::strerror(errno));
             return false;
         }
+        stageConsumed = true;
         return true;
     }
 
 #ifdef __APPLE__
     if (::renameatx_np(dirFd, stageName.c_str(), dirFd, destFileName.c_str(), RENAME_EXCL) == 0) {
+        stageConsumed = true;
         return true;
     }
     if (errno == EEXIST) {
@@ -406,7 +545,13 @@ bool publishStagedAt(
         }
         return false;
     }
-    (void)::unlinkat(dirFd, stageName.c_str(), 0);
+    // P2 #9: Check unlinkat return value for staged name after linkat publication.
+    std::string ulErr;
+    if (!unlinkAtChecked(dirFd, stageName, ulErr)) {
+        err = "Published " + destFileName + " but staged cleanup failed: " + ulErr;
+        return false;
+    }
+    stageConsumed = true;
     return true;
 }
 
@@ -478,23 +623,35 @@ bool publishOutputsTransactional(
         }
     }
 
-    auto cleanupStaged = [&]() {
+    auto cleanupStaged = [&](std::string& cleanupIssues) {
         for (auto& o : outputs) {
             if (!o.stageName.empty() && o.dirFd.valid()) {
-                (void)::unlinkat(o.dirFd.get(), o.stageName.c_str(), 0);
-                o.stageName.clear();
+                std::string ulErr;
+                if (unlinkAtChecked(o.dirFd.get(), o.stageName, ulErr)) {
+                    o.stageName.clear();
+                } else {
+                    if (!cleanupIssues.empty()) {
+                        cleanupIssues += "; ";
+                    }
+                    cleanupIssues += ulErr;
+                }
             }
         }
     };
 
     for (auto& o : outputs) {
         if (!writeExclusiveStagingAt(o.dirFd.get(), o.fileName, o.content, o.stageName, err)) {
-            cleanupStaged();
+            std::string cleanupIssues;
+            cleanupStaged(cleanupIssues);
+            if (!cleanupIssues.empty()) {
+                err += " [CLEANUP_INCOMPLETE: " + cleanupIssues + "]";
+            }
             return false;
         }
     }
 
-    // Phase 2: commit relative to held dirfd + durable fsync(dirfd), with checked rollback on any error.
+    // Phase 2: commit relative to held dirfd + durable fsync(dirfd), with zero-ENOENT atomic
+    // in-place backup & checked rollback on any error.
     auto rollback = [&](const std::string& cause) -> bool {
         std::string rbIssues;
         for (auto it = outputs.rbegin(); it != outputs.rend(); ++it) {
@@ -502,30 +659,68 @@ bool publishOutputsTransactional(
                 continue;
             }
             if (!it->stageName.empty()) {
-                (void)::unlinkat(it->dirFd.get(), it->stageName.c_str(), 0);
-                it->stageName.clear();
+                std::string ulErr;
+                if (unlinkAtChecked(it->dirFd.get(), it->stageName, ulErr)) {
+                    it->stageName.clear();
+                } else {
+                    if (!rbIssues.empty()) {
+                        rbIssues += "; ";
+                    }
+                    rbIssues += ulErr;
+                }
             }
             if (!it->backupName.empty()) {
-                if (::renameat(it->dirFd.get(), it->backupName.c_str(), it->dirFd.get(), it->fileName.c_str()) != 0) {
-                    if (!rbIssues.empty()) {
-                        rbIssues += "; ";
+                if (it->published) {
+                    // Atomically restore original file over published target (zero ENOENT window).
+                    if (::renameat(it->dirFd.get(), it->backupName.c_str(), it->dirFd.get(), it->fileName.c_str()) != 0) {
+                        if (!rbIssues.empty()) {
+                            rbIssues += "; ";
+                        }
+                        rbIssues += "restore " + it->fileName + " failed (" + std::string(std::strerror(errno)) + ")";
+                    } else {
+                        it->backupName.clear();
+                        std::string syncErr;
+                        if (!fsyncFdChecked(it->dirFd.get(), syncErr, "destination directory during rollback")) {
+                            if (!rbIssues.empty()) {
+                                rbIssues += "; ";
+                            }
+                            rbIssues += syncErr;
+                        }
                     }
-                    rbIssues += "restore " + it->fileName + " failed (" + std::string(std::strerror(errno)) + ")";
                 } else {
-                    it->backupName.clear();
-                    std::string ignoredSync;
-                    (void)fsyncFdChecked(it->dirFd.get(), ignoredSync, "destination directory during rollback");
+                    // Destination was never replaced; just remove the unused in-place backup.
+                    std::string ulErr;
+                    if (unlinkAtChecked(it->dirFd.get(), it->backupName, ulErr)) {
+                        it->backupName.clear();
+                        std::string syncErr;
+                        if (!fsyncFdChecked(it->dirFd.get(), syncErr, "destination directory during backup cleanup")) {
+                            if (!rbIssues.empty()) {
+                                rbIssues += "; ";
+                            }
+                            rbIssues += syncErr;
+                        }
+                    } else {
+                        if (!rbIssues.empty()) {
+                            rbIssues += "; ";
+                        }
+                        rbIssues += ulErr;
+                    }
                 }
             } else if (it->published) {
-                if (::unlinkat(it->dirFd.get(), it->fileName.c_str(), 0) != 0 && errno != ENOENT) {
+                std::string ulErr;
+                if (!unlinkAtChecked(it->dirFd.get(), it->fileName, ulErr)) {
                     if (!rbIssues.empty()) {
                         rbIssues += "; ";
                     }
-                    rbIssues += "remove newly published " + it->fileName + " failed (" +
-                                std::string(std::strerror(errno)) + ")";
+                    rbIssues += "remove newly published " + it->fileName + " failed (" + ulErr + ")";
                 } else {
-                    std::string ignoredSync;
-                    (void)fsyncFdChecked(it->dirFd.get(), ignoredSync, "destination directory during rollback");
+                    std::string syncErr;
+                    if (!fsyncFdChecked(it->dirFd.get(), syncErr, "destination directory during rollback")) {
+                        if (!rbIssues.empty()) {
+                            rbIssues += "; ";
+                        }
+                        rbIssues += syncErr;
+                    }
                 }
             }
         }
@@ -553,7 +748,7 @@ bool publishOutputsTransactional(
                     }
                 }
                 std::string bakErr;
-                if (!moveExistingToBackupAt(o.dirFd.get(), o.fileName, o.backupName, bakErr)) {
+                if (!createBackupInPlaceAt(o.dirFd.get(), o.fileName, curId, protectedInputIds, o.backupName, bakErr)) {
                     return rollback(bakErr);
                 }
             } else if (errno != ENOENT) {
@@ -563,36 +758,56 @@ bool publishOutputsTransactional(
         }
 
         std::string pubErr;
-        if (!publishStagedAt(o.dirFd.get(), o.stageName, o.fileName, allowOverwrite, pubErr)) {
+        bool stageConsumed = false;
+        if (!publishStagedAt(o.dirFd.get(), o.stageName, o.fileName, allowOverwrite, pubErr, stageConsumed)) {
+            if (stageConsumed) {
+                o.stageName.clear();
+                o.published = true;
+            }
             return rollback(pubErr);
         }
         o.stageName.clear();
         o.published = true;
 
-        // P1 #5: Durable fsync on destination directory after renameat/linkat.
+        // P1 #5: Durable fsync on destination directory after atomic publication.
         std::string dirSyncErr;
         if (!fsyncFdChecked(o.dirFd.get(), dirSyncErr, "destination directory")) {
             return rollback(dirSyncErr);
         }
     }
 
-    // All outputs durably committed; unlink rollback backups and fsync directory.
+    // All outputs durably committed; check every backup unlinkat & final fsync(dirfd) (P2 #9).
+    std::string backupCleanupIssues;
     for (auto& o : outputs) {
         if (!o.backupName.empty() && o.dirFd.valid()) {
-            (void)::unlinkat(o.dirFd.get(), o.backupName.c_str(), 0);
-            o.backupName.clear();
-            std::string syncErr;
-            if (!fsyncFdChecked(o.dirFd.get(), syncErr, "destination directory after backup cleanup")) {
-                err = syncErr;
-                return false;
+            std::string ulErr;
+            if (unlinkAtChecked(o.dirFd.get(), o.backupName, ulErr)) {
+                o.backupName.clear();
+                std::string syncErr;
+                if (!fsyncFdChecked(o.dirFd.get(), syncErr, "destination directory after backup cleanup")) {
+                    if (!backupCleanupIssues.empty()) {
+                        backupCleanupIssues += "; ";
+                    }
+                    backupCleanupIssues += syncErr;
+                }
+            } else {
+                if (!backupCleanupIssues.empty()) {
+                    backupCleanupIssues += "; ";
+                }
+                backupCleanupIssues += ulErr;
             }
         }
+    }
+    if (!backupCleanupIssues.empty()) {
+        err = "Outputs published but backup cleanup failed [BACKUP_CLEANUP_INCOMPLETE: " + backupCleanupIssues + "]";
+        return false;
     }
     return true;
 }
 
 #else
 
+// P1 #3 & #4: Explicitly fail closed on Windows rather than falling back to non-transactional writes.
 struct FileIdentity {
     fs::path canonicalPath;
 };
@@ -612,56 +827,12 @@ struct PendingOutput {
 };
 
 bool publishOutputsTransactional(
-    std::vector<PendingOutput>& outputs,
-    const std::vector<FileIdentity>& protectedInputIds,
-    bool allowOverwrite,
+    std::vector<PendingOutput>& /*outputs*/,
+    const std::vector<FileIdentity>& /*protectedInputIds*/,
+    bool /*allowOverwrite*/,
     std::string& err) {
-    for (const auto& o : outputs) {
-        std::error_code ec;
-        const auto canon = fs::weakly_canonical(o.dest, ec);
-        for (const auto& p : protectedInputIds) {
-            if (!p.canonicalPath.empty() && canon == p.canonicalPath) {
-                err = "Refused: output aliases input file";
-                return false;
-            }
-        }
-        const auto st = fs::symlink_status(o.dest, ec);
-        if (!ec && st.type() != fs::file_type::not_found) {
-            if (fs::is_symlink(st) || fs::is_directory(st) || !allowOverwrite) {
-                err = "Refused to overwrite target: " + o.dest.filename().string();
-                return false;
-            }
-        }
-        const fs::path tmp = o.dest.parent_path() / makeUniqueSiblingName(o.dest.filename().string(), "tmp");
-        const int fd = ::_open(tmp.string().c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
-        if (fd < 0) {
-            err = "Cannot create staging file";
-            return false;
-        }
-        size_t written = 0;
-        while (written < o.content.size()) {
-            const unsigned int chunk = static_cast<unsigned int>(std::min<size_t>(o.content.size() - written, 0x40000000u));
-            const int n = ::_write(fd, o.content.data() + written, chunk);
-            if (n <= 0) {
-                (void)::_close(fd);
-                fs::remove(tmp, ec);
-                err = "Write failed";
-                return false;
-            }
-            written += static_cast<size_t>(n);
-        }
-        if (::_commit(fd) != 0 || ::_close(fd) != 0) {
-            fs::remove(tmp, ec);
-            err = "Commit/close failed";
-            return false;
-        }
-        if (::MoveFileExW(tmp.c_str(), o.dest.c_str(), allowOverwrite ? MOVEFILE_REPLACE_EXISTING : 0) == 0) {
-            fs::remove(tmp, ec);
-            err = "MoveFileExW failed";
-            return false;
-        }
-    }
-    return true;
+    err = "Unsupported platform: transactional dirfd O_NOFOLLOW atomic publication is not implemented on Windows (zero files written)";
+    return false;
 }
 
 #endif

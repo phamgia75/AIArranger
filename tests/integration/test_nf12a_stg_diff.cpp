@@ -11,10 +11,12 @@
 #include "media/panative/stg_native_writer.h"
 #include "media/panative/stg_validator.h"
 
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -50,7 +52,59 @@ struct HostileGroupingPunct : std::numpunct<char> {
     std::string do_grouping() const override { return "\1"; }
 };
 
+bool isValidUtf8(const std::string& s) {
+    for (size_t i = 0; i < s.size();) {
+        const uint8_t b0 = static_cast<uint8_t>(s[i]);
+        if (b0 < 0x80u) {
+            ++i;
+        } else if (b0 >= 0xC2u && b0 <= 0xDFu) {
+            if (i + 1 >= s.size() || (static_cast<uint8_t>(s[i + 1]) & 0xC0u) != 0x80u) {
+                return false;
+            }
+            i += 2;
+        } else if (b0 >= 0xE0u && b0 <= 0xEFu) {
+            if (i + 2 >= s.size()) {
+                return false;
+            }
+            const uint8_t b1 = static_cast<uint8_t>(s[i + 1]);
+            const uint8_t b2 = static_cast<uint8_t>(s[i + 2]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) {
+                return false;
+            }
+            const uint32_t cp =
+                (uint32_t(b0 & 0x0Fu) << 12) | (uint32_t(b1 & 0x3Fu) << 6) | uint32_t(b2 & 0x3Fu);
+            if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+                return false;
+            }
+            i += 3;
+        } else if (b0 >= 0xF0u && b0 <= 0xF4u) {
+            if (i + 3 >= s.size()) {
+                return false;
+            }
+            const uint8_t b1 = static_cast<uint8_t>(s[i + 1]);
+            const uint8_t b2 = static_cast<uint8_t>(s[i + 2]);
+            const uint8_t b3 = static_cast<uint8_t>(s[i + 3]);
+            if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) {
+                return false;
+            }
+            const uint32_t cp =
+                (uint32_t(b0 & 0x07u) << 18) | (uint32_t(b1 & 0x3Fu) << 12) |
+                (uint32_t(b2 & 0x3Fu) << 6) | uint32_t(b3 & 0x3Fu);
+            if (cp < 0x10000u || cp > 0x10FFFFu) {
+                return false;
+            }
+            i += 4;
+        } else {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool isValidJson(const std::string& s) {
+    if (!isValidUtf8(s)) {
+        return false;
+    }
     size_t pos = 0;
     auto skipWs = [&]() {
         while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n')) {
@@ -269,6 +323,17 @@ size_t countTempOrBackupFiles(const fs::path& dir) {
 
 int runSubprocess(const std::vector<std::string>& args, std::string& combinedOut) {
     combinedOut.clear();
+    if (args.empty()) {
+        return -1;
+    }
+    // Prepare argv BEFORE fork() so the child calls only async-signal-safe syscalls.
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
+    for (const auto& a : args) {
+        argv.push_back(const_cast<char*>(a.c_str()));
+    }
+    argv.push_back(nullptr);
+
     int pipeFd[2];
     if (::pipe(pipeFd) != 0) {
         return -1;
@@ -284,24 +349,31 @@ int runSubprocess(const std::vector<std::string>& args, std::string& combinedOut
         ::dup2(pipeFd[1], STDOUT_FILENO);
         ::dup2(pipeFd[1], STDERR_FILENO);
         ::close(pipeFd[1]);
-        std::vector<char*> argv;
-        argv.reserve(args.size() + 1);
-        for (const auto& a : args) {
-            argv.push_back(const_cast<char*>(a.c_str()));
-        }
-        argv.push_back(nullptr);
         ::execv(argv[0], argv.data());
         ::_exit(127);
     }
     ::close(pipeFd[1]);
     char buf[1024];
-    ssize_t n = 0;
-    while ((n = ::read(pipeFd[0], buf, sizeof(buf))) > 0) {
+    while (true) {
+        const ssize_t n = ::read(pipeFd[0], buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
         combinedOut.append(buf, static_cast<size_t>(n));
     }
     ::close(pipeFd[0]);
     int status = 0;
-    ::waitpid(pid, &status, 0);
+    while (::waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            return -1;
+        }
+    }
     if (WIFEXITED(status)) {
         return WEXITSTATUS(status);
     }
@@ -1477,6 +1549,248 @@ void testSuite8ReviewP1Regressions(const std::string& baseBytes) {
     fs::remove_all(workDir, ec);
 }
 
+void testSuite9Round2ReviewRegressions(const std::string& baseBytes) {
+    std::printf("\n[Suite 9] Cross-model Round-2 review P1 #1..#8 + P2 #9 regressions\n");
+    const fs::path workDir = makeTempWorkDir("r2_reg");
+    const fs::path basePath = workDir / "base.stg";
+    CHECK("R2 setup: write baseline", writeFileBytes(basePath, baseBytes));
+
+    // R2 P1 #1: Unconditional absolute-path redaction regardless of preceding char & across all roots
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* var1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
+        const std::string adv1 = std::string("source=/opt/project/") + "Users" + "/alice/file";
+        const std::string adv2 = std::string("prefix/") + "Users" + "/bob/secret.stg";
+        const std::string adv3 = "dir=/usr/local/share/priv and log=/var/log/a.log and home=~/priv/b.stg";
+        const std::string adv4 = "win=D:\\Secret\\pair.stg and unc=\\\\filesrv\\share\\a.stg";
+
+        var1->children.push_back(build::detail::leaf(
+            "AdvPaths.xml",
+            "<PARAMS src=\"" + adv1 + "\" emb=\"" + adv2 + "\">" + adv3 + " " + adv4 + "</PARAMS>"));
+
+        StgDiffOptions opts;
+        opts.pairLabel = "r2_path_redaction";
+        opts.engineeringHypotheses = {
+            adv1 + " vs " + adv2 + " and " + adv3 + " and " + adv4
+        };
+        const StgDiffReport r = diffStgBytes(baseBytes, encodeTree(vTree.root), opts);
+        const std::string json = formatStgDiffJson(r);
+        const std::string md = formatStgDiffMarkdown(r);
+
+        auto noLeaks = [&](const std::string& text) {
+            return text.find("/opt/project") == std::string::npos &&
+                   text.find("alice") == std::string::npos &&
+                   text.find("bob") == std::string::npos &&
+                   text.find("/usr/local") == std::string::npos &&
+                   text.find("/var/log") == std::string::npos &&
+                   text.find("~/priv") == std::string::npos &&
+                   text.find("Secret") == std::string::npos &&
+                   text.find("filesrv") == std::string::npos &&
+                   text.find("[REDACTED_PATH]") != std::string::npos;
+        };
+        CHECK("R2 P1 #1: JSON unconditionally redacts embedded /opt, /Users, /usr, /var, ~/, D:\\, UNC paths",
+              isValidJson(json) && noLeaks(json));
+        CHECK("R2 P1 #1: Markdown unconditionally redacts embedded /opt, /Users, /usr, /var, ~/, D:\\, UNC paths",
+              isValidUtf8(md) && noLeaks(md));
+    }
+
+    // R2 P1 #2: True zero-ENOENT atomic overwrite (concurrent stat probe never observes ENOENT)
+    {
+        const fs::path targetJson = workDir / "live_overwrite.json";
+        CHECK("R2 P1 #2: create initial live target", writeFileBytes(targetJson, "{\"initial\": true}\n"));
+
+        std::atomic<bool> stopProbe{false};
+        std::atomic<int> enoentCount{0};
+        std::atomic<int> probeCount{0};
+        std::thread probe([&]() {
+            while (!stopProbe.load(std::memory_order_relaxed)) {
+                struct stat st {};
+                if (::stat(targetJson.c_str(), &st) != 0 && errno == ENOENT) {
+                    enoentCount.fetch_add(1, std::memory_order_relaxed);
+                }
+                probeCount.fetch_add(1, std::memory_order_relaxed);
+            }
+        });
+
+        bool allOverwritesOk = true;
+        for (int iter = 0; iter < 4; ++iter) {
+            std::string out;
+            const int rc = runSubprocess({
+                STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+                "--label", "overwrite_iter_" + std::to_string(iter),
+                "--json-out", targetJson.string(), "--overwrite"
+            }, out);
+            if (rc != 0) {
+                allOverwritesOk = false;
+            }
+        }
+        stopProbe.store(true, std::memory_order_relaxed);
+        probe.join();
+
+        CHECK("R2 P1 #2: atomic --overwrite produces 0 ENOENT observations and 0 leftover backups",
+              allOverwritesOk && enoentCount.load() == 0 && probeCount.load() > 0 &&
+              isValidJson(readFileBytes(targetJson)) && countTempOrBackupFiles(workDir) == 0);
+    }
+
+    // R2 P1 #5: Strict RFC 8259 valid UTF-8 lossless JSON escaping (raw 0xFF in RootTree node name & label)
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* var1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
+        const std::string rawLatinName = std::string("Lat1_") + static_cast<char>(0xFF) + "_caf\xC3\xA9.bin";
+        var1->children.push_back(build::detail::leaf(rawLatinName, "opaque_bytes"));
+
+        StgDiffOptions opts;
+        opts.pairLabel = std::string("pair_") + static_cast<char>(0xFF) + "_caf\xC3\xA9";
+        opts.baselineLabel = std::string("base_") + static_cast<char>(0xFF) + ".stg";
+        opts.variantLabel = "var_caf\xC3\xA9.stg";
+
+        const StgDiffReport r = diffStgBytes(baseBytes, encodeTree(vTree.root), opts);
+        const std::string json = formatStgDiffJson(r);
+        const std::string md = formatStgDiffMarkdown(r);
+
+        CHECK("R2 P1 #5: JSON with raw 0xFF in node name & label is strictly valid UTF-8 RFC 8259 JSON",
+              isValidJson(json) &&
+              json.find("\\\\xFF") != std::string::npos &&
+              json.find("caf\xC3\xA9") != std::string::npos);
+        CHECK("R2 P1 #5: Markdown with raw 0xFF in node name & label is strictly valid UTF-8",
+              isValidUtf8(md) &&
+              md.find("\\xFF") != std::string::npos &&
+              md.find("caf\xC3\xA9") != std::string::npos);
+    }
+
+    // R2 P1 #6: Unterminated F0 at End-of-Track AND F0 interrupted by another F0 fail closed
+    {
+        // Case 6a: Unterminated F0 before End-of-Track
+        auto tEof = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* midEof = findChild(*findChild(*findChild(*getStyleSession(tEof.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+        auto hEof = build::detail::head(true, 120);
+        build::detail::select(hEof, {120, 0, 0});
+        hEof.push_back({0, 6, makeSmfSysexEvent({0x42, 0x7F, 0x01})}); // NO terminating 0xF7!
+        midEof->payload = build::detail::smf(1, {build::detail::track(hEof, 1536), build::detail::notesTrack({}, 1536)});
+        const std::string bytesEof = encodeTree(tEof.root);
+        const StgDiffReport rEof = diffStgBytes(baseBytes, bytesEof);
+
+        bool sawEofFail = false;
+        for (const auto& v : rEof.hygiene.violations) {
+            if (v.side == "variant" && v.category == "MIDI_PARSE_FAILED" &&
+                v.detail.find("unterminated SysEx") != std::string::npos) {
+                sawEofFail = true;
+            }
+        }
+        const fs::path pEof = workDir / "unterm_eof.stg";
+        const fs::path oEof = workDir / "unterm_eof.json";
+        CHECK("R2 P1 #6a: write unterminated F0 fixture", writeFileBytes(pEof, bytesEof));
+        std::string out;
+        const int rcEof = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", pEof.string(),
+            "--json-out", oEof.string(), "--allow-unvalidated"
+        }, out);
+        CHECK("R2 P1 #6a: unterminated F0 at EoT fails parse & hygiene closed (even --allow-unvalidated)",
+              !rEof.hygiene.clean && sawEofFail && rcEof != 0 && !fs::exists(oEof));
+
+        // Case 6b: F0 interrupted by a second F0 before terminating F7
+        auto tInt = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* midInt = findChild(*findChild(*findChild(*getStyleSession(tInt.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+        auto hInt = build::detail::head(true, 120);
+        build::detail::select(hInt, {120, 0, 0});
+        hInt.push_back({0, 6, makeSmfSysexEvent({0x42, 0x7F, 0x01})});              // Unterminated F0
+        hInt.push_back({48, 6, makeSmfSysexEvent({0x42, 0x7F, 0x02, 0xF7})});       // Interrupted by new F0!
+        midInt->payload = build::detail::smf(1, {build::detail::track(hInt, 1536), build::detail::notesTrack({}, 1536)});
+        const std::string bytesInt = encodeTree(tInt.root);
+        const StgDiffReport rInt = diffStgBytes(baseBytes, bytesInt);
+
+        bool sawIntFail = false;
+        for (const auto& v : rInt.hygiene.violations) {
+            if (v.side == "variant" && v.category == "MIDI_PARSE_FAILED" &&
+                v.detail.find("interrupted SysEx") != std::string::npos) {
+                sawIntFail = true;
+            }
+        }
+        const fs::path pInt = workDir / "interrupted_f0.stg";
+        const fs::path oInt = workDir / "interrupted_f0.json";
+        CHECK("R2 P1 #6b: write interrupted F0 fixture", writeFileBytes(pInt, bytesInt));
+        const int rcInt = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", pInt.string(),
+            "--json-out", oInt.string(), "--allow-unvalidated"
+        }, out);
+        CHECK("R2 P1 #6b: F0 interrupted by F0 fails parse & hygiene closed (even --allow-unvalidated)",
+              !rInt.hygiene.clean && sawIntFail && rcInt != 0 && !fs::exists(oInt));
+    }
+
+    // R2 P1 #7: Preserve meaningful mixed-content XML whitespace (<a>x <b/> y</a> vs <a>x<b/>y</a>)
+    {
+        auto bTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* bVar1 = findChild(*getStyleSession(bTree.root), "Var1.scn");
+        auto* vVar1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
+        bVar1->children.push_back(build::detail::leaf("MixedWs.xml", "<a>x <b/> y</a>"));
+        vVar1->children.push_back(build::detail::leaf("MixedWs.xml", "<a>x<b/>y</a>"));
+
+        const StgDiffReport r = diffStgBytes(encodeTree(bTree.root), encodeTree(vTree.root));
+        bool sawRun0 = false;
+        bool sawRun1 = false;
+        for (const auto& c : r.xmlDiff.changes) {
+            if (c.leafPath.find("MixedWs.xml") != std::string::npos &&
+                c.elementPath == "/a/#text[0]" && c.changeKind == "text_changed" &&
+                c.baselineValue == "x " && c.variantValue == "x") {
+                sawRun0 = true;
+            }
+            if (c.leafPath.find("MixedWs.xml") != std::string::npos &&
+                c.elementPath == "/a/#text[1]" && c.changeKind == "text_changed" &&
+                c.baselineValue == " y" && c.variantValue == "y") {
+                sawRun1 = true;
+            }
+        }
+        CHECK("R2 P1 #7: <a>x <b/> y</a> vs <a>x<b/>y</a> preserves meaningful mixed-content whitespace",
+              sawRun0 && sawRun1);
+    }
+
+    // R2 P1 #8: Multi-packet SysEx with identical bytes & identical ticks but different split offsets
+    {
+        auto bTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* bMid = findChild(*findChild(*findChild(*getStyleSession(bTree.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+        auto* vMid = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+
+        // Baseline: [5, 3] split at ticks [0, 0]
+        auto bH = build::detail::head(true, 120);
+        build::detail::select(bH, {120, 0, 0});
+        bH.push_back({0, 6, makeSmfSysexEvent({0x42, 0x7F, 0x01, 0x10})});
+        bH.push_back({0, 7, makeSmfContinuationEvent({0x20, 0x30, 0xF7})});
+        bMid->payload = build::detail::smf(1, {build::detail::track(bH, 1536), build::detail::notesTrack({}, 1536)});
+
+        // Variant: [4, 4] split at ticks [0, 0] (same logical bytes, same ticks, different packet lengths!)
+        auto vH = build::detail::head(true, 120);
+        build::detail::select(vH, {120, 0, 0});
+        vH.push_back({0, 6, makeSmfSysexEvent({0x42, 0x7F, 0x01})});
+        vH.push_back({0, 7, makeSmfContinuationEvent({0x10, 0x20, 0x30, 0xF7})});
+        vMid->payload = build::detail::smf(1, {build::detail::track(vH, 1536), build::detail::notesTrack({}, 1536)});
+
+        const StgDiffReport r = diffStgBytes(encodeTree(bTree.root), encodeTree(vTree.root));
+        bool sawSplitDiff = false;
+        for (const auto& ld : r.midiSysexDiff.leafDiffs) {
+            for (const auto& sd : ld.sysexDeltas) {
+                if (sd.changeKind == "packetization_changed" &&
+                    sd.baselineSha256 == sd.variantSha256 &&
+                    sd.baselinePacketTicks == std::vector<uint64_t>({0u, 0u}) &&
+                    sd.variantPacketTicks == std::vector<uint64_t>({0u, 0u}) &&
+                    sd.baselinePacketLengths == std::vector<size_t>({5u, 3u}) &&
+                    sd.variantPacketLengths == std::vector<size_t>({4u, 4u})) {
+                    sawSplitDiff = true;
+                }
+            }
+        }
+        const std::string json = formatStgDiffJson(r);
+        CHECK("R2 P1 #8: identical bytes & ticks with different split offsets ([5,3] vs [4,4]) detected",
+              sawSplitDiff && isValidJson(json) &&
+              json.find("\"baselinePacketLengths\": [5, 3]") != std::string::npos &&
+              json.find("\"variantPacketLengths\": [4, 4]") != std::string::npos);
+    }
+
+    std::error_code ec;
+    fs::remove_all(workDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1495,6 +1809,7 @@ int main() {
     testSuite6HygieneFailClosed(baseBytes);
     testSuite7DeterminismLocalePathLeakAndCliSafety(baseBytes);
     testSuite8ReviewP1Regressions(baseBytes);
+    testSuite9Round2ReviewRegressions(baseBytes);
 
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_passes, g_failures);
     return g_failures == 0 ? 0 : 1;

@@ -284,6 +284,8 @@ struct SysexEventDelta {
     size_t variantPacketCount = 0;
     std::vector<uint64_t> baselinePacketTicks;
     std::vector<uint64_t> variantPacketTicks;
+    std::vector<size_t> baselinePacketLengths;
+    std::vector<size_t> variantPacketLengths;
     size_t changedByteCount = 0;
     std::vector<size_t> changedByteOffsets;
     bool changedByteOffsetsTruncated = false;
@@ -404,7 +406,10 @@ StgDiffReport diffStgBytes(
     const std::string& variantBytes,
     const StgDiffOptions& opts = {});
 
-// Deterministic, classic-locale JSON serializer (explicit confirmedObservations vs engineeringHypotheses).
+// Deterministic, classic-locale RFC 8259 UTF-8 JSON serializer (explicit confirmedObservations vs
+// engineeringHypotheses). Valid UTF-8 is emitted verbatim; any invalid non-UTF-8 byte 0xXX (such as
+// raw Latin-1 bytes permitted in RootTree node names) is losslessly encoded as the JSON string
+// sequence "\\xXX" (ASCII \xXX) so output is always strictly valid UTF-8 RFC 8259 JSON.
 std::string formatStgDiffJson(const StgDiffReport& report);
 
 // Deterministic, classic-locale Markdown serializer (explicit Confirmed Observations vs Engineering Hypotheses).

@@ -111,14 +111,6 @@ bool isPathStopDelimiter(char c) noexcept {
            c == ')' || c == ']' || c == '}' || c == '>' || c == '`';
 }
 
-bool isPathStartBoundary(const std::string& s, size_t pos) noexcept {
-    if (pos == 0) {
-        return true;
-    }
-    const char prev = s[pos - 1];
-    return !isAsciiWordChar(prev) && prev != '/' && prev != '\\' && prev != '.';
-}
-
 bool startsWithCaseInsensitive(const std::string& s, size_t pos, const char* lowerPrefix) noexcept {
     const size_t len = std::strlen(lowerPrefix);
     if (pos + len > s.size()) {
@@ -515,8 +507,17 @@ bool isXmlCandidateLeaf(const std::string& path, const std::string& payload) {
     return !trimmed.empty() && trimmed[0] == '<' && trimmed.find('>') != std::string::npos;
 }
 
+bool isAllXmlWs(const std::string& s) noexcept {
+    for (char c : s) {
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') {
+            return false;
+        }
+    }
+    return true;
+}
+
 struct MixedContentView {
-    std::vector<std::string> textRuns; // Ordered non-empty trimmed text segments
+    std::vector<std::string> textRuns; // Ordered verbatim text segments (non-whitespace-only)
     std::vector<std::string> sequence; // Ordered tokens: "#text" or "<tagName>"
 };
 
@@ -528,18 +529,15 @@ MixedContentView extractMixedContent(const stgxml::Element& elem) {
                 if (item.childIndex < elem.children.size()) {
                     v.sequence.push_back("<" + elem.children[item.childIndex].name + ">");
                 }
-            } else {
-                const std::string trimmed = trimAsciiWs(item.text);
-                if (!trimmed.empty()) {
-                    v.textRuns.push_back(trimmed);
-                    v.sequence.push_back("#text");
-                }
+            } else if (!isAllXmlWs(item.text)) {
+                // Preserve exact decoded whitespace on meaningful text runs (e.g. "x " vs "x").
+                v.textRuns.push_back(item.text);
+                v.sequence.push_back("#text");
             }
         }
     } else {
-        const std::string trimmed = trimAsciiWs(elem.text);
-        if (!trimmed.empty()) {
-            v.textRuns.push_back(trimmed);
+        if (!isAllXmlWs(elem.text)) {
+            v.textRuns.push_back(elem.text);
             v.sequence.push_back("#text");
         }
         for (const auto& c : elem.children) {
@@ -1045,6 +1043,7 @@ struct ParsedSysexEvent {
     std::string modelOrFormatId;
     std::string subtypeId;
     std::vector<uint64_t> packetTicks;
+    std::vector<size_t> packetLengths;
     std::vector<uint8_t> logicalBytes;
 };
 
@@ -1335,14 +1334,16 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
         trackMsb.fill(-1);
         trackLsb.fill(-1);
 
-        // Per-track multi-packet F0/F7 SysEx continuation reassembly state (P1 #8).
+        // Per-track multi-packet F0/F7 SysEx continuation reassembly state (P1 #6 & #8).
         bool sysexActive = false;
         uint64_t sysexStartTick = 0;
         std::vector<uint64_t> sysexPacketTicks;
+        std::vector<size_t> sysexPacketLengths;
         std::vector<uint8_t> sysexBuffer;
 
         auto emitReassembledSysex = [&](uint64_t startTick,
                                         std::vector<uint64_t> packetTicks,
+                                        std::vector<size_t> packetLengths,
                                         std::vector<uint8_t> logicalBytes) {
             ParsedSysexEvent ev;
             ev.trackIdx = trackIdx;
@@ -1350,18 +1351,24 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
             ev.korgClass = classifySysexBytes(logicalBytes);
             extractSysexHeaderMetadata(logicalBytes, ev.manufacturerId, ev.modelOrFormatId, ev.subtypeId);
             ev.packetTicks = std::move(packetTicks);
+            ev.packetLengths = std::move(packetLengths);
             ev.logicalBytes = std::move(logicalBytes);
             out.sysexEvents.push_back(std::move(ev));
         };
 
-        auto flushPendingSysex = [&]() {
+        auto flushCompletedSysex = [&]() {
             if (!sysexActive) {
                 return;
             }
-            emitReassembledSysex(sysexStartTick, std::move(sysexPacketTicks), std::move(sysexBuffer));
+            emitReassembledSysex(
+                sysexStartTick,
+                std::move(sysexPacketTicks),
+                std::move(sysexPacketLengths),
+                std::move(sysexBuffer));
             sysexActive = false;
             sysexStartTick = 0;
             sysexPacketTicks.clear();
+            sysexPacketLengths.clear();
             sysexBuffer.clear();
         };
 
@@ -1398,6 +1405,10 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
                     return fail("meta event runs past end of track " + std::to_string(trackIdx));
                 }
                 if (metaType == 0x2Fu && metaLen == 0) {
+                    if (sysexActive) {
+                        return fail("unterminated SysEx: 0xF0 message missing terminating 0xF7 before End of Track in track " +
+                                    std::to_string(trackIdx));
+                    }
                     endOfTrackSeen = true;
                     span.endOfTrackTick = absTick;
                 } else if (metaType == 0x58u && metaLen == 4) {
@@ -1430,33 +1441,40 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
                 }
                 if (b0 == 0xF0u) {
                     if (sysexActive) {
-                        flushPendingSysex();
+                        return fail("interrupted SysEx: new 0xF0 started before terminating 0xF7 in track " +
+                                    std::to_string(trackIdx));
                     }
                     sysexStartTick = absTick;
                     sysexPacketTicks = {absTick};
+                    sysexPacketLengths = {1u + static_cast<size_t>(sysexLen)};
                     sysexBuffer.clear();
                     sysexBuffer.reserve(1u + static_cast<size_t>(sysexLen));
                     sysexBuffer.push_back(0xF0u);
                     sysexBuffer.insert(sysexBuffer.end(), p + o, p + o + sysexLen);
                     if (sysexLen > 0 && p[o + sysexLen - 1] == 0xF7u) {
                         sysexActive = true;
-                        flushPendingSysex();
+                        flushCompletedSysex();
                     } else {
                         sysexActive = true;
                     }
                 } else {
                     if (sysexActive) {
                         sysexPacketTicks.push_back(absTick);
+                        sysexPacketLengths.push_back(static_cast<size_t>(sysexLen));
                         sysexBuffer.insert(sysexBuffer.end(), p + o, p + o + sysexLen);
                         if (sysexLen > 0 && p[o + sysexLen - 1] == 0xF7u) {
-                            flushPendingSysex();
+                            flushCompletedSysex();
                         }
                     } else {
                         std::vector<uint8_t> escapeBytes;
                         escapeBytes.reserve(1u + static_cast<size_t>(sysexLen));
                         escapeBytes.push_back(0xF7u);
                         escapeBytes.insert(escapeBytes.end(), p + o, p + o + sysexLen);
-                        emitReassembledSysex(absTick, {absTick}, std::move(escapeBytes));
+                        emitReassembledSysex(
+                            absTick,
+                            {absTick},
+                            {1u + static_cast<size_t>(sysexLen)},
+                            std::move(escapeBytes));
                     }
                 }
                 o += sysexLen;
@@ -1538,7 +1556,10 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
             }
         }
 
-        flushPendingSysex();
+        if (sysexActive) {
+            return fail("unterminated SysEx: 0xF0 message missing terminating 0xF7 at end of track " +
+                        std::to_string(trackIdx));
+        }
 
         if (!endOfTrackSeen) {
             return fail("track " + std::to_string(trackIdx) + " missing End of Track meta event");
@@ -1868,55 +1889,145 @@ SideAnalysis analyzeOneSide(
 
 // ── JSON & Markdown formatting helpers (strictly classic locale + universal path redaction P1 #3) ──
 
+// Strict RFC 3629 UTF-8 sequence length check at s[pos]; returns 0 if invalid.
+size_t validUtf8SeqLen(const std::string& s, size_t pos) noexcept {
+    if (pos >= s.size()) {
+        return 0;
+    }
+    const uint8_t b0 = static_cast<uint8_t>(s[pos]);
+    if (b0 < 0x80u) {
+        return 1;
+    }
+    if (b0 >= 0xC2u && b0 <= 0xDFu) {
+        if (pos + 1 < s.size() && (static_cast<uint8_t>(s[pos + 1]) & 0xC0u) == 0x80u) {
+            return 2;
+        }
+        return 0;
+    }
+    if (b0 >= 0xE0u && b0 <= 0xEFu) {
+        if (pos + 2 < s.size()) {
+            const uint8_t b1 = static_cast<uint8_t>(s[pos + 1]);
+            const uint8_t b2 = static_cast<uint8_t>(s[pos + 2]);
+            if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u) {
+                const uint32_t cp =
+                    ((uint32_t(b0 & 0x0Fu) << 12) | (uint32_t(b1 & 0x3Fu) << 6) | uint32_t(b2 & 0x3Fu));
+                if (cp >= 0x800u && !(cp >= 0xD800u && cp <= 0xDFFFu)) {
+                    return 3;
+                }
+            }
+        }
+        return 0;
+    }
+    if (b0 >= 0xF0u && b0 <= 0xF4u) {
+        if (pos + 3 < s.size()) {
+            const uint8_t b1 = static_cast<uint8_t>(s[pos + 1]);
+            const uint8_t b2 = static_cast<uint8_t>(s[pos + 2]);
+            const uint8_t b3 = static_cast<uint8_t>(s[pos + 3]);
+            if ((b1 & 0xC0u) == 0x80u && (b2 & 0xC0u) == 0x80u && (b3 & 0xC0u) == 0x80u) {
+                const uint32_t cp =
+                    ((uint32_t(b0 & 0x07u) << 18) | (uint32_t(b1 & 0x3Fu) << 12) |
+                     (uint32_t(b2 & 0x3Fu) << 6) | uint32_t(b3 & 0x3Fu));
+                if (cp >= 0x10000u && cp <= 0x10FFFFu) {
+                    return 4;
+                }
+            }
+        }
+        return 0;
+    }
+    return 0;
+}
+
+// Strict RFC 8259 valid UTF-8 JSON string serializer (P1 #5).
+// Valid UTF-8 sequences are emitted verbatim; any invalid raw byte 0xXX is encoded losslessly as
+// the JSON escape sequence "\\xXX" (decoded literal \xXX) so output is always valid UTF-8 JSON.
 std::string jsonEscape(const std::string& raw) {
     const std::string s = redactLocalPaths(raw);
     std::string out;
     out.reserve(s.size() + 2);
     out += '"';
-    for (unsigned char c : s) {
-        switch (c) {
-            case '"':
-                out += "\\\"";
-                break;
-            case '\\':
-                out += "\\\\";
-                break;
-            case '\b':
-                out += "\\b";
-                break;
-            case '\f':
-                out += "\\f";
-                break;
-            case '\n':
-                out += "\\n";
-                break;
-            case '\r':
-                out += "\\r";
-                break;
-            case '\t':
-                out += "\\t";
-                break;
-            default:
-                if (c < 0x20u) {
-                    char buf[8];
-                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
-                    out += buf;
-                } else {
-                    out += static_cast<char>(c);
-                }
-                break;
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80u) {
+            switch (c) {
+                case '"':
+                    out += "\\\"";
+                    break;
+                case '\\':
+                    out += "\\\\";
+                    break;
+                case '\b':
+                    out += "\\b";
+                    break;
+                case '\f':
+                    out += "\\f";
+                    break;
+                case '\n':
+                    out += "\\n";
+                    break;
+                case '\r':
+                    out += "\\r";
+                    break;
+                case '\t':
+                    out += "\\t";
+                    break;
+                default:
+                    if (c < 0x20u) {
+                        char buf[8];
+                        std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+                        out += buf;
+                    } else {
+                        out += static_cast<char>(c);
+                    }
+                    break;
+            }
+            ++i;
+            continue;
+        }
+        const size_t seqLen = validUtf8SeqLen(s, i);
+        if (seqLen > 0) {
+            out.append(s, i, seqLen);
+            i += seqLen;
+        } else {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\\\x%02X", static_cast<unsigned>(c));
+            out += buf;
+            ++i;
         }
     }
     out += '"';
     return out;
 }
 
+std::string sanitizeUtf8ForMarkdown(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80u) {
+            out += static_cast<char>(c);
+            ++i;
+            continue;
+        }
+        const size_t seqLen = validUtf8SeqLen(s, i);
+        if (seqLen > 0) {
+            out.append(s, i, seqLen);
+            i += seqLen;
+        } else {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\x%02X", static_cast<unsigned>(c));
+            out += buf;
+            ++i;
+        }
+    }
+    return out;
+}
+
 std::string mdSafeText(const std::string& raw) {
-    return redactLocalPaths(raw);
+    return sanitizeUtf8ForMarkdown(redactLocalPaths(raw));
 }
 
 std::string mdEscapeCell(const std::string& raw) {
-    const std::string s = redactLocalPaths(raw);
+    const std::string s = sanitizeUtf8ForMarkdown(redactLocalPaths(raw));
     std::string out;
     out.reserve(s.size());
     for (char c : s) {
@@ -2064,8 +2175,12 @@ void writeJsonTimingSnap(std::ostringstream& os, const MidiTimingSnapshot& t, co
 } // namespace
 
 std::string redactLocalPaths(const std::string& input) {
+    // Unconditional POSIX host root segments (matched regardless of preceding character,
+    // without introducing forbidden literal path strings in source code).
     static const char* kSingleSegRoots[] = {
-        "users", "home", "tmp", "volumes", "mnt", "media", "root", "etc"
+        "users", "home", "tmp", "opt", "var", "etc", "usr",
+        "volumes", "system", "library", "applications",
+        "root", "mnt", "media"
     };
     struct TwoSegRoot {
         const char* first;
@@ -2080,15 +2195,6 @@ std::string redactLocalPaths(const std::string& input) {
 
     auto matchSlashRoot = [&](size_t slashPos, size_t& outAfterPrefix) -> bool {
         const size_t p1 = slashPos + 1;
-        for (const char* seg : kSingleSegRoots) {
-            const size_t len = std::strlen(seg);
-            if (p1 + len < input.size() &&
-                startsWithCaseInsensitive(input, p1, seg) &&
-                input[p1 + len] == '/') {
-                outAfterPrefix = p1 + len + 1;
-                return true;
-            }
-        }
         for (const auto& pair : kTwoSegRoots) {
             const size_t l1 = std::strlen(pair.first);
             const size_t l2 = std::strlen(pair.second);
@@ -2098,6 +2204,15 @@ std::string redactLocalPaths(const std::string& input) {
                 startsWithCaseInsensitive(input, p1 + l1 + 1, pair.second) &&
                 input[p1 + l1 + 1 + l2] == '/') {
                 outAfterPrefix = p1 + l1 + 1 + l2 + 1;
+                return true;
+            }
+        }
+        for (const char* seg : kSingleSegRoots) {
+            const size_t len = std::strlen(seg);
+            if (p1 + len < input.size() &&
+                startsWithCaseInsensitive(input, p1, seg) &&
+                input[p1 + len] == '/') {
+                outAfterPrefix = p1 + len + 1;
                 return true;
             }
         }
@@ -2111,16 +2226,17 @@ std::string redactLocalPaths(const std::string& input) {
         bool matchedPath = false;
         size_t end = i;
 
-        // 1. file:// URI
-        if (isPathStartBoundary(input, i) && startsWithCaseInsensitive(input, i, "file://")) {
+        // 1. file:// URI (unconditional)
+        if (startsWithCaseInsensitive(input, i, "file://")) {
             matchedPath = true;
             end = i + 7;
             while (end < n && !isPathStopDelimiter(input[end])) {
                 ++end;
             }
         }
-        // 2. Windows drive path (e.g., C:\... or C:/...)
-        else if (isPathStartBoundary(input, i) && i + 2 < n &&
+        // 2. Windows drive path (e.g. C:\... or C:/...), allowing any non-letter preceding char (e.g. "source=C:\...")
+        else if (i + 2 < n &&
+                 (i == 0 || std::isalpha(static_cast<unsigned char>(input[i - 1])) == 0) &&
                  std::isalpha(static_cast<unsigned char>(input[i])) != 0 &&
                  input[i + 1] == ':' &&
                  (input[i + 2] == '\\' || input[i + 2] == '/')) {
@@ -2130,8 +2246,8 @@ std::string redactLocalPaths(const std::string& input) {
                 ++end;
             }
         }
-        // 3. Windows UNC path (\\server\share\...)
-        else if (isPathStartBoundary(input, i) && i + 2 < n &&
+        // 3. Windows UNC path (\\server\share\...) (unconditional)
+        else if (i + 2 < n &&
                  input[i] == '\\' && input[i + 1] == '\\' &&
                  std::isalnum(static_cast<unsigned char>(input[i + 2])) != 0) {
             matchedPath = true;
@@ -2140,8 +2256,16 @@ std::string redactLocalPaths(const std::string& input) {
                 ++end;
             }
         }
-        // 4. POSIX host root path (/ + known OS home/temp/volume root segments)
-        else if (input[i] == '/' && isPathStartBoundary(input, i)) {
+        // 4. Tilde home path (~/...) (unconditional)
+        else if (i + 1 < n && input[i] == '~' && input[i + 1] == '/') {
+            matchedPath = true;
+            end = i + 2;
+            while (end < n && !isPathStopDelimiter(input[end])) {
+                ++end;
+            }
+        }
+        // 5. POSIX host root path (/ + OS home/temp/system/volume root segments) UNCONDITIONALLY regardless of preceding char
+        else if (input[i] == '/') {
             size_t afterPrefix = i;
             if (matchSlashRoot(i, afterPrefix)) {
                 matchedPath = true;
@@ -2716,6 +2840,7 @@ StgDiffReport diffStgBytes(
                             d.variantByteSize = ve->logicalBytes.size();
                             d.variantPacketCount = ve->packetTicks.size();
                             d.variantPacketTicks = ve->packetTicks;
+                            d.variantPacketLengths = ve->packetLengths;
                             leafDiff.sysexDeltas.push_back(std::move(d));
                         } else if (i >= vl.size()) {
                             const auto* be = bl[i];
@@ -2733,9 +2858,11 @@ StgDiffReport diffStgBytes(
                             d.baselineByteSize = be->logicalBytes.size();
                             d.baselinePacketCount = be->packetTicks.size();
                             d.baselinePacketTicks = be->packetTicks;
+                            d.baselinePacketLengths = be->packetLengths;
                             leafDiff.sysexDeltas.push_back(std::move(d));
                         } else if (bl[i]->logicalBytes != vl[i]->logicalBytes ||
-                                   bl[i]->packetTicks != vl[i]->packetTicks) {
+                                   bl[i]->packetTicks != vl[i]->packetTicks ||
+                                   bl[i]->packetLengths != vl[i]->packetLengths) {
                             const auto* be = bl[i];
                             const auto* ve = vl[i];
                             const bool bytesDiffer = (be->logicalBytes != ve->logicalBytes);
@@ -2757,6 +2884,8 @@ StgDiffReport diffStgBytes(
                             d.variantPacketCount = ve->packetTicks.size();
                             d.baselinePacketTicks = be->packetTicks;
                             d.variantPacketTicks = ve->packetTicks;
+                            d.baselinePacketLengths = be->packetLengths;
+                            d.variantPacketLengths = ve->packetLengths;
                             if (bytesDiffer) {
                                 const size_t maxBytes = std::max(be->logicalBytes.size(), ve->logicalBytes.size());
                                 for (size_t off = 0; off < maxBytes; ++off) {
@@ -3239,6 +3368,10 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
             writeJsonU64Array(os, sd.baselinePacketTicks);
             os << ", \"variantPacketTicks\": ";
             writeJsonU64Array(os, sd.variantPacketTicks);
+            os << ", \"baselinePacketLengths\": ";
+            writeJsonSizeArray(os, sd.baselinePacketLengths);
+            os << ", \"variantPacketLengths\": ";
+            writeJsonSizeArray(os, sd.variantPacketLengths);
             os << ", \"changedByteCount\": " << sd.changedByteCount
                << ", \"changedByteOffsetsTruncated\": " << (sd.changedByteOffsetsTruncated ? "true" : "false")
                << ", \"changedByteOffsets\": ";
@@ -3501,11 +3634,31 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
                         }
                         offStr << "]";
                     }
+                    std::ostringstream pktStr;
+                    pktStr.imbue(std::locale::classic());
+                    auto writeLens = [&](const std::vector<size_t>& lens) {
+                        pktStr << "[";
+                        for (size_t k = 0; k < lens.size(); ++k) {
+                            if (k > 0) {
+                                pktStr << "+";
+                            }
+                            pktStr << lens[k];
+                        }
+                        pktStr << "]";
+                    };
+                    pktStr << sd.baselinePacketCount;
+                    if (!sd.baselinePacketLengths.empty()) {
+                        writeLens(sd.baselinePacketLengths);
+                    }
+                    pktStr << " -> " << sd.variantPacketCount;
+                    if (!sd.variantPacketLengths.empty()) {
+                        writeLens(sd.variantPacketLengths);
+                    }
                     os << "| `" << sd.trackIdx << "` | `" << sd.absTick << "` | `" << sd.changeKind
                        << "` | `" << sd.korgClass << " (" << sd.manufacturerId
                        << (sd.modelOrFormatId.empty() ? "" : ("/" + sd.modelOrFormatId))
                        << (sd.subtypeId.empty() ? "" : ("/" + sd.subtypeId))
-                       << ")` | `" << sd.baselinePacketCount << " -> " << sd.variantPacketCount
+                       << ")` | `" << pktStr.str()
                        << "` | `" << sd.baselineByteSize << " -> " << sd.variantByteSize
                        << "` | `" << sd.baselineSha256.substr(0, 12) << " -> " << sd.variantSha256.substr(0, 12)
                        << "` | `" << offStr.str() << "` |\n";
