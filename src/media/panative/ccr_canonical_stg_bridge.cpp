@@ -864,16 +864,21 @@ NativeStgBridgeResult exportCanonicalStyleToNativeStg(
     }
     out.canonicalStyle = resolvedStyle;
 
+    StgBuildResult buildRes;
+    StgValidationResult validation;
+    bool postEmitValidated = false;
+
     if (!options.templateBytes.empty()) {
-        const StgValidationResult preVal = validateStgBytes(options.templateBytes);
-        out.templateCompatibility = auditStgTemplateCompatibility(options.templateBytes, resolvedStyle);
+        auto audited = detail::validateAndAuditStgTemplate(options.templateBytes, resolvedStyle);
+        out.templateCompatibility = audited.compatibility;
         out.templateCompatibilityJson = formatTemplateCompatibilityJson(out.templateCompatibility);
         out.templateCompatibilityText = formatTemplateCompatibilityText(out.templateCompatibility);
         out.resourceManifestJson =
             embedTemplateCompatibilityInManifestJson(out.resourceManifestJson, out.templateCompatibilityJson);
         out.resourceManifestText = out.resourceManifestJson + "\n";
 
-        if (!preVal.ok()) {
+        if (!audited.baseValidation.ok()) {
+            const StgValidationResult& preVal = audited.baseValidation;
             BridgeError tmplErr = BridgeError::StgBuildFailed;
             if (preVal.code == StgValidationCode::UserBankRejected) {
                 tmplErr = (preVal.error.find("forbidden native sound artifact") != std::string::npos)
@@ -894,21 +899,16 @@ NativeStgBridgeResult exportCanonicalStyleToNativeStg(
             }
             return fail(tmplErr, std::move(tmplMsg), tmplValCode);
         }
+
+        // Reuse the single validated+audited RootTree with strict fail-closed patching and
+        // unconditional post-emission validation (eliminates redundant re-parse/re-scan passes).
+        buildRes = detail::patchAuditedStgTemplate(
+            options.templateBytes, std::move(audited), resolvedStyle, validation, postEmitValidated);
+    } else {
+        buildRes = detail::buildStructuralStgValidated(resolvedStyle, validation, postEmitValidated);
     }
 
-    // Always invoke patchStgTemplate with strict=true (never silently omit authored tracks/elements).
-    StgBuildResult buildRes = options.templateBytes.empty()
-                                  ? buildStructuralStg(resolvedStyle)
-                                  : patchStgTemplate(options.templateBytes, resolvedStyle, /*strict=*/true);
-
-    if (!buildRes.ok()) {
-        return fail(mapStgBuildError(buildRes.error),
-                    buildRes.message.empty() ? "native .stg emission failed" : buildRes.message);
-    }
-
-    // Mandatory independent post-emission NF-07 + unconditional HOLD validation before returning ok=true.
-    const StgValidationResult validation = validateStgBytes(buildRes.bytes);
-    if (!validation.ok()) {
+    if (postEmitValidated && !validation.ok()) {
         BridgeError err = BridgeError::StgValidationFailed;
         if (validation.code == StgValidationCode::UserBankRejected) {
             err = (validation.error.find("forbidden native sound artifact") != std::string::npos)
@@ -916,6 +916,25 @@ NativeStgBridgeResult exportCanonicalStyleToNativeStg(
                       : BridgeError::UserBankRejected;
         }
         return fail(err, validation.error, validation.code);
+    }
+
+    if (!buildRes.ok()) {
+        return fail(mapStgBuildError(buildRes.error),
+                    buildRes.message.empty() ? "native .stg emission failed" : buildRes.message);
+    }
+
+    // Mandatory independent post-emission NF-07 + unconditional HOLD validation before returning ok=true.
+    if (!postEmitValidated) {
+        validation = validateStgBytes(buildRes.bytes);
+        if (!validation.ok()) {
+            BridgeError err = BridgeError::StgValidationFailed;
+            if (validation.code == StgValidationCode::UserBankRejected) {
+                err = (validation.error.find("forbidden native sound artifact") != std::string::npos)
+                          ? BridgeError::ForbiddenSoundArtifactDetected
+                          : BridgeError::UserBankRejected;
+            }
+            return fail(err, validation.error, validation.code);
+        }
     }
 
     out.error = BridgeError::None;

@@ -249,13 +249,25 @@ bool midiFor(const CanonicalStyle& style,
     return true;
 }
 
-StgBuildResult finish(Node& root) {
+StgBuildResult finish(
+    Node& root,
+    StgValidationResult* postEmitValidationOut = nullptr,
+    bool* postEmitValidatedOut = nullptr) {
+    if (postEmitValidatedOut != nullptr) {
+        *postEmitValidatedOut = false;
+    }
     StgBuildResult r;
     std::string error;
     if (!roottree::write(root, r.bytes, error)) {
         return fail(StgBuildError::ValidationFailed, error);
     }
     const auto validation = validateNativeStg(r.bytes, /*enforceNativeSoundWriteHold=*/true);
+    if (postEmitValidationOut != nullptr) {
+        *postEmitValidationOut = validation;
+    }
+    if (postEmitValidatedOut != nullptr) {
+        *postEmitValidatedOut = true;
+    }
     if (!validation.ok()) {
         return fail(StgBuildError::ValidationFailed, validation.error);
     }
@@ -295,7 +307,14 @@ StgBuildError classifyCompatibilityFailure(const StgTemplateCompatibilityReport&
 
 } // namespace
 
-StgBuildResult buildStructuralStg(const CanonicalStyle& s) {
+namespace detail {
+
+StgBuildResult buildStructuralStgValidated(
+    const CanonicalStyle& s,
+    StgValidationResult& postEmitValidationOut,
+    bool& postEmitValidatedOut) {
+    postEmitValidationOut = {};
+    postEmitValidatedOut = false;
     const auto check = preflight(s);
     if (!check.ok()) {
         return check;
@@ -459,32 +478,35 @@ StgBuildResult buildStructuralStg(const CanonicalStyle& s) {
         xml.kids.push_back({"PARAMS", {}, {meter, build::detail::tuning0()}});
         scene->children.push_back(build::detail::leaf("SceneDescription.xml", build::detail::xml(xml)));
     }
-    return finish(root);
+    return finish(root, &postEmitValidationOut, &postEmitValidatedOut);
 }
 
-StgBuildResult patchStgTemplate(const std::string& input, const CanonicalStyle& s, bool strict) {
-    // NF-12A Family 10 hardening: strict fail-closed compatibility and NATIVE_SOUND_WRITE_HOLD
-    // cannot be silently bypassed by passing strict=false.
-    (void)strict;
+StgBuildResult patchAuditedStgTemplate(
+    const std::string& input,
+    ValidatedTemplateAudit&& audited,
+    const CanonicalStyle& s,
+    StgValidationResult& postEmitValidationOut,
+    bool& postEmitValidatedOut) {
+    postEmitValidationOut = {};
+    postEmitValidatedOut = false;
 
     const auto check = preflight(s);
     if (!check.ok()) {
         return check;
     }
 
-    const auto valid = validateNativeStg(input, /*enforceNativeSoundWriteHold=*/true);
-    if (!valid.ok()) {
+    if (!audited.baseValidation.ok()) {
         StgBuildResult r = fail(
-            valid.code == StgValidationCode::UserBankRejected
+            audited.baseValidation.code == StgValidationCode::UserBankRejected
                 ? StgBuildError::UserBankRejected
                 : StgBuildError::InvalidTemplate,
-            valid.error);
-        r.templateCompatibility = auditStgTemplateCompatibility(input, s);
+            audited.baseValidation.error);
+        r.templateCompatibility = std::move(audited.compatibility);
         return r;
     }
 
-    StgTemplateCompatibilityReport compat = auditStgTemplateCompatibility(input, s);
-    if (!compat.compatible) {
+    StgTemplateCompatibilityReport compat = std::move(audited.compatibility);
+    if (!compat.compatible || !audited.hasParsedRoot) {
         StgBuildResult r;
         r.error = classifyCompatibilityFailure(compat);
         r.message = "template compatibility audit blocked patching: " +
@@ -498,9 +520,9 @@ StgBuildResult patchStgTemplate(const std::string& input, const CanonicalStyle& 
         return r;
     }
 
-    auto tree = roottree::parse(reinterpret_cast<const uint8_t*>(input.data()), input.size());
+    Node treeRoot = std::move(audited.parsedRoot);
     std::string base;
-    Node* session = styleSession(tree.root, base);
+    Node* session = styleSession(treeRoot, base);
     if (!session) {
         StgBuildResult r = fail(StgBuildError::InvalidTemplate, "missing style session");
         r.templateCompatibility = std::move(compat);
@@ -605,7 +627,7 @@ StgBuildResult patchStgTemplate(const std::string& input, const CanonicalStyle& 
         }
     }
 
-    auto result = finish(tree.root);
+    auto result = finish(treeRoot, &postEmitValidationOut, &postEmitValidatedOut);
     if (!result.ok()) {
         result.templateCompatibility = std::move(compat);
         return result;
@@ -618,6 +640,31 @@ StgBuildResult patchStgTemplate(const std::string& input, const CanonicalStyle& 
     }
     result.templateCompatibility = std::move(compat);
     return result;
+}
+
+} // namespace detail
+
+StgBuildResult buildStructuralStg(const CanonicalStyle& s) {
+    StgValidationResult ignoredValidation;
+    bool ignoredValidated = false;
+    return panative::detail::buildStructuralStgValidated(s, ignoredValidation, ignoredValidated);
+}
+
+StgBuildResult patchStgTemplate(const std::string& input, const CanonicalStyle& s, bool strict) {
+    // NF-12A Family 10 hardening: strict fail-closed compatibility and NATIVE_SOUND_WRITE_HOLD
+    // cannot be silently bypassed by passing strict=false.
+    (void)strict;
+
+    const auto check = preflight(s);
+    if (!check.ok()) {
+        return check;
+    }
+
+    auto audited = panative::detail::validateAndAuditStgTemplate(input, s);
+    StgValidationResult ignoredValidation;
+    bool ignoredValidated = false;
+    return panative::detail::patchAuditedStgTemplate(
+        input, std::move(audited), s, ignoredValidation, ignoredValidated);
 }
 
 } // namespace ai_arranger::media::panative

@@ -36,4 +36,24 @@ StgBuildResult buildStructuralStg(const CanonicalStyle& style);
 // NF-12A Section 4: Strict fail-closed template compatibility enforcement and
 // NATIVE_SOUND_WRITE_HOLD are always enforced regardless of the legacy `strict` parameter.
 StgBuildResult patchStgTemplate(const std::string& templateBytes, const CanonicalStyle& style, bool strict = true);
+
+namespace detail {
+
+// Builds a structural .stg and reports the single mandatory post-emit validateNativeStg() result.
+StgBuildResult buildStructuralStgValidated(
+    const CanonicalStyle& style,
+    StgValidationResult& postEmitValidationOut,
+    bool& postEmitValidatedOut);
+
+// Patches a template already validated+audited via detail::validateAndAuditStgTemplate().
+// Fails closed if audited did not pass both structural/HOLD validation and NF-12A compatibility,
+// and unconditionally runs post-emit validateNativeStg(..., true) + verifyOpaqueLeavesPreserved().
+StgBuildResult patchAuditedStgTemplate(
+    const std::string& templateBytes,
+    ValidatedTemplateAudit&& audited,
+    const CanonicalStyle& style,
+    StgValidationResult& postEmitValidationOut,
+    bool& postEmitValidatedOut);
+
+} // namespace detail
 }
