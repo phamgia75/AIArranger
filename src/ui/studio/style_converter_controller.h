@@ -178,11 +178,13 @@ inline std::filesystem::path makeUniqueSiblingPath(const std::filesystem::path& 
     return parent.empty() ? std::filesystem::path(name) : (parent / name);
 }
 
-inline bool writeExclusiveStagingFile(const std::filesystem::path& dest,
-                                      const uint8_t* data,
-                                      size_t size,
-                                      std::filesystem::path& outStagePath,
-                                      std::string& err) {
+inline bool writeExclusiveStagingFile(
+    const std::filesystem::path& dest,
+    const uint8_t* data,
+    size_t size,
+    std::filesystem::path& outStagePath,
+    std::string& err,
+    const std::function<std::string(const std::filesystem::path& stagedPath)>& injectWriteError = {}) {
     namespace fs = std::filesystem;
     outStagePath.clear();
     if (dest.filename().empty()) {
@@ -221,6 +223,39 @@ inline bool writeExclusiveStagingFile(const std::filesystem::path& dest,
         return false;
     }
 
+    // Immediately record the created staging path so callers and error handling never lose track of it.
+    outStagePath = candidate;
+
+    auto failAfterCreate = [&](std::string baseErr) -> bool {
+        err = std::move(baseErr);
+        std::error_code rmEc;
+        fs::remove(candidate, rmEc);
+        std::error_code exEc;
+        const auto st = fs::symlink_status(candidate, exEc);
+        const bool stillExists = (!exEc && st.type() != fs::file_type::not_found);
+        if (rmEc || stillExists) {
+            outStagePath = candidate;
+            err += " [ROLLBACK_INCOMPLETE: partial or temporary files may remain; retained temp(s): " +
+                   candidate.string() + "; details: remove staged temp " + candidate.string() +
+                   " failed (" + (rmEc ? rmEc.message() : std::string("file still exists after remove")) + ")]";
+        } else {
+            outStagePath.clear();
+        }
+        return false;
+    };
+
+    if (injectWriteError) {
+        const std::string injected = injectWriteError(candidate);
+        if (!injected.empty()) {
+#ifdef _WIN32
+            (void)::_close(fd);
+#else
+            (void)::close(fd);
+#endif
+            return failAfterCreate(injected);
+        }
+    }
+
     size_t written = 0;
     while (written < size) {
 #ifdef _WIN32
@@ -237,10 +272,7 @@ inline bool writeExclusiveStagingFile(const std::filesystem::path& dest,
 #else
             (void)::close(fd);
 #endif
-            std::error_code rc;
-            fs::remove(candidate, rc);
-            err = "Failed while writing staging file: " + std::string(std::strerror(werr));
-            return false;
+            return failAfterCreate("Failed while writing staging file: " + std::string(std::strerror(werr)));
         }
         if (n == 0) {
 #ifdef _WIN32
@@ -248,10 +280,7 @@ inline bool writeExclusiveStagingFile(const std::filesystem::path& dest,
 #else
             (void)::close(fd);
 #endif
-            std::error_code rc;
-            fs::remove(candidate, rc);
-            err = "Unexpected zero-byte write while writing staging file";
-            return false;
+            return failAfterCreate("Unexpected zero-byte write while writing staging file");
         }
         written += static_cast<size_t>(n);
     }
@@ -263,13 +292,9 @@ inline bool writeExclusiveStagingFile(const std::filesystem::path& dest,
 #endif
     if (closeRc != 0) {
         const int cerr = errno;
-        std::error_code rc;
-        fs::remove(candidate, rc);
-        err = "Failed while closing staging file: " + std::string(std::strerror(cerr));
-        return false;
+        return failAfterCreate("Failed while closing staging file: " + std::string(std::strerror(cerr)));
     }
 
-    outStagePath = std::move(candidate);
     return true;
 }
 
@@ -297,9 +322,18 @@ inline bool moveExistingToExclusiveBackup(const std::filesystem::path& dest,
             std::error_code rmEc;
             fs::remove(dest, rmEc);
             if (rmEc) {
+                err = "Cannot detach original file for rollback backup: " + rmEc.message();
                 std::error_code clEc;
                 fs::remove(bak, clEc);
-                err = "Cannot detach original file for rollback backup: " + rmEc.message();
+                std::error_code exEc;
+                const auto exSt = fs::symlink_status(bak, exEc);
+                const bool bakStillExists = (!exEc && exSt.type() != fs::file_type::not_found);
+                if (clEc || bakStillExists) {
+                    outBackupPath = bak;
+                    err += " [ROLLBACK_INCOMPLETE: partial or temporary files may remain; retained backup(s): " +
+                           bak.string() + "; details: remove backup link failed (" +
+                           (clEc ? clEc.message() : std::string("file still exists after remove")) + ")]";
+                }
                 return false;
             }
             outBackupPath = bak;
@@ -485,6 +519,9 @@ struct TransactionalPublishHooks {
     // Optional test hook: if set and returns non-empty error string, Phase-1 staging fails for `index`
     // before staging `dest` (exercising Phase-1 cleanup of earlier staged temp files 0..index-1).
     std::function<std::string(size_t index, const std::filesystem::path& dest)> injectStageError;
+    // Optional test hook: if set and returns non-empty error string, writeExclusiveStagingFile fails right
+    // after exclusive temp file creation for `index` (exercising cleanup/retention of the currently-written temp).
+    std::function<std::string(size_t index, const std::filesystem::path& dest, const std::filesystem::path& stagedPath)> injectStageWriteError;
     // Optional test hook: if set and returns non-empty error string, Phase-2 commit fails for `index`
     // before publishing `dest` (exercising real post-publish rollback of earlier items 0..index-1).
     std::function<std::string(size_t index, const std::filesystem::path& dest)> injectCommitError;
@@ -594,9 +631,12 @@ inline bool publishFilesTransactional(
 
     // ── Phase 1b: Create parent directories and stage ALL files into exclusive temp files ──
     std::vector<fs::path> stagePaths(specs.size());
-    auto cleanupStaged = [&](std::vector<std::string>& retainedTemps,
-                             std::vector<std::string>& cleanupFailures) {
-        for (auto& sp : stagePaths) {
+    auto cleanupStagedRange = [&](size_t count,
+                                  std::vector<std::string>& retainedTemps,
+                                  std::vector<std::string>& cleanupFailures) {
+        const size_t limit = std::min(count, stagePaths.size());
+        for (size_t k = 0; k < limit; ++k) {
+            auto& sp = stagePaths[k];
             if (sp.empty()) continue;
             std::error_code rc;
             fs::remove(sp, rc);
@@ -651,7 +691,7 @@ inline bool publishFilesTransactional(
                 err = injected;
                 std::vector<std::string> retainedTemps;
                 std::vector<std::string> cleanupFailures;
-                cleanupStaged(retainedTemps, cleanupFailures);
+                cleanupStagedRange(i, retainedTemps, cleanupFailures);
                 appendRollbackIncomplete({}, retainedTemps, cleanupFailures);
                 return false;
             }
@@ -664,15 +704,25 @@ inline bool publishFilesTransactional(
                 err = "Cannot create output directory " + parent.string() + ": " + pec.message();
                 std::vector<std::string> retainedTemps;
                 std::vector<std::string> cleanupFailures;
-                cleanupStaged(retainedTemps, cleanupFailures);
+                cleanupStagedRange(i, retainedTemps, cleanupFailures);
                 appendRollbackIncomplete({}, retainedTemps, cleanupFailures);
                 return false;
             }
         }
-        if (!writeExclusiveStagingFile(specs[i].dest, specs[i].bytes.data(), specs[i].bytes.size(), stagePaths[i], err)) {
+        std::function<std::string(const fs::path&)> writeHook;
+        if (hooks.injectStageWriteError) {
+            writeHook = [&, i](const fs::path& stagedPath) -> std::string {
+                return hooks.injectStageWriteError(i, specs[i].dest, stagedPath);
+            };
+        }
+        if (!writeExclusiveStagingFile(specs[i].dest, specs[i].bytes.data(), specs[i].bytes.size(),
+                                       stagePaths[i], err, writeHook)) {
+            // Note: writeExclusiveStagingFile already attempted removal of stagePaths[i], kept
+            // stagePaths[i] non-empty if it survived, and appended ROLLBACK_INCOMPLETE + its path.
+            // Clean up any earlier staged temp files 0..i-1 as well.
             std::vector<std::string> retainedTemps;
             std::vector<std::string> cleanupFailures;
-            cleanupStaged(retainedTemps, cleanupFailures);
+            cleanupStagedRange(i, retainedTemps, cleanupFailures);
             appendRollbackIncomplete({}, retainedTemps, cleanupFailures);
             return false;
         }
@@ -732,7 +782,7 @@ inline bool publishFilesTransactional(
                 }
             }
         }
-        cleanupStaged(retainedTemps, rollbackFailures);
+        cleanupStagedRange(stagePaths.size(), retainedTemps, rollbackFailures);
         appendRollbackIncomplete(retainedBackups, retainedTemps, rollbackFailures);
     };
 

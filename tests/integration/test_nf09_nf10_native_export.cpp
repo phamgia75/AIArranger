@@ -1248,6 +1248,108 @@ void testRound2AuditRegressions() {
                       err.find("retained temp(s):") != std::string::npos &&
                       err.find(survivingTemp.string()) != std::string::npos);
         }
+
+        // Case C (Round-4 P2): Direct writeExclusiveStagingFile failure on writable dir cleans up temp without ROLLBACK_INCOMPLETE
+        {
+            const fs::path dirClean = work / "r4_direct_write_fail_clean";
+            fs::create_directories(dirClean);
+            const fs::path dest = dirClean / "DirectClean.stg";
+            fs::path stagedOut;
+            std::string err;
+            fs::path createdPath;
+            const bool ok = conv_detail::writeExclusiveStagingFile(
+                dest,
+                validStgVec.data(),
+                validStgVec.size(),
+                stagedOut,
+                err,
+                [&](const fs::path& sp) -> std::string {
+                    createdPath = sp;
+                    return "injected write error on writable dir";
+                });
+            CHECK("R4-P2a (direct writable): writeExclusiveStagingFile removes temp cleanly without ROLLBACK_INCOMPLETE",
+                  !ok &&
+                      !createdPath.empty() &&
+                      stagedOut.empty() &&
+                      !fs::exists(createdPath) &&
+                      countDirEntries(dirClean) == 0 &&
+                      err.find("ROLLBACK_INCOMPLETE") == std::string::npos);
+        }
+
+        // Case D (Round-4 P2): Direct writeExclusiveStagingFile failure after dir becomes read-only retains outStagePath + ROLLBACK_INCOMPLETE
+        {
+            const fs::path dirRo = work / "r4_direct_write_fail_ro";
+            fs::create_directories(dirRo);
+            PermRestoreGuard guardRo{dirRo};
+            const fs::path dest = dirRo / "DirectRo.stg";
+            fs::path stagedOut;
+            std::string err;
+            fs::path createdPath;
+            const bool ok = conv_detail::writeExclusiveStagingFile(
+                dest,
+                validStgVec.data(),
+                validStgVec.size(),
+                stagedOut,
+                err,
+                [&](const fs::path& sp) -> std::string {
+                    createdPath = sp;
+                    std::error_code pec;
+                    fs::permissions(dirRo, fs::perms::owner_read | fs::perms::owner_exec,
+                                    fs::perm_options::replace, pec);
+                    return "injected write error during writeExclusiveStagingFile";
+                });
+            CHECK("R4-P2b (direct read-only): writeExclusiveStagingFile retains outStagePath and reports ROLLBACK_INCOMPLETE + exact temp path",
+                  !ok &&
+                      !createdPath.empty() &&
+                      stagedOut == createdPath &&
+                      fs::is_regular_file(stagedOut) &&
+                      err.find("ROLLBACK_INCOMPLETE") != std::string::npos &&
+                      err.find("retained temp(s):") != std::string::npos &&
+                      err.find(stagedOut.string()) != std::string::npos);
+        }
+
+        // Case E (Round-4 P2): publishFilesTransactional Phase-1 write failure on current file in read-only dir cleans earlier temp AND surfaces ROLLBACK_INCOMPLETE + exact surviving temp
+        {
+            const fs::path dirA = work / "r4_tx_write_fail_a";
+            const fs::path dirB = work / "r4_tx_write_fail_b";
+            fs::create_directories(dirA);
+            fs::create_directories(dirB);
+            PermRestoreGuard guardB{dirB};
+
+            const fs::path stgDest = dirA / "CurWriteFail.stg";
+            const fs::path midDest = dirB / "CurWriteFail.diagnostic.mid";
+            std::vector<conv_detail::PublishFileSpec> specs = {
+                {stgDest, validStgVec, conv_detail::PublishFileKind::NativeStg},
+                {midDest, {'M', 'T', 'h', 'd', 0, 0, 0, 6}, conv_detail::PublishFileKind::SmfMidi}
+            };
+
+            fs::path capturedStagedPath;
+            conv_detail::TransactionalPublishHooks hooks;
+            hooks.injectStageWriteError = [&](size_t idx, const fs::path&, const fs::path& sp) -> std::string {
+                if (idx == 1u) {
+                    capturedStagedPath = sp;
+                    std::error_code pec;
+                    fs::permissions(dirB, fs::perms::owner_read | fs::perms::owner_exec,
+                                    fs::perm_options::replace, pec);
+                    return "injected write error on second staged file";
+                }
+                return {};
+            };
+
+            std::string err;
+            const bool ok = conv_detail::publishFilesTransactional(specs, false, err, {}, hooks);
+
+            CHECK("R4-P2c (Phase-1 current-file write fail in read-only dir): cleans earlier temp AND reports ROLLBACK_INCOMPLETE + exact surviving temp path",
+                  !ok &&
+                      !fs::exists(stgDest) &&
+                      !fs::exists(midDest) &&
+                      countDirEntries(dirA) == 0 &&
+                      !capturedStagedPath.empty() &&
+                      fs::is_regular_file(capturedStagedPath) &&
+                      err.find("ROLLBACK_INCOMPLETE") != std::string::npos &&
+                      err.find("retained temp(s):") != std::string::npos &&
+                      err.find(capturedStagedPath.string()) != std::string::npos);
+        }
     }
 
     std::error_code ec;
