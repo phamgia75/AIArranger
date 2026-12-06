@@ -1140,6 +1140,116 @@ void testRound2AuditRegressions() {
                   allAdvertisedOutputsExist);
     }
 
+    // ── R3-P2: Phase-1 and Phase-2 staged-temp cleanup failures must surface ROLLBACK_INCOMPLETE + exact temp path ──
+    if (::geteuid() != 0) {
+        struct PermRestoreGuard {
+            fs::path dir;
+            ~PermRestoreGuard() {
+                if (!dir.empty()) {
+                    std::error_code rec;
+                    fs::permissions(dir, fs::perms::owner_all, fs::perm_options::replace, rec);
+                }
+            }
+        };
+
+        const KorgStyle minStyle = makeSyntheticKorgStyle(121, 0, 33, 120, 0, 0);
+        const auto validStg = exportKorgStyleToNativeStg(minStyle, MapReport{});
+        const std::vector<uint8_t> validStgVec(
+            reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()),
+            reinterpret_cast<const uint8_t*>(validStg.stgBytes.data()) + validStg.stgBytes.size());
+
+        // Case A: Phase-1 failure after staged dir becomes read-only -> surviving .tmp. file reported with ROLLBACK_INCOMPLETE
+        {
+            const fs::path dirA = work / "r3_p1_ro_a";
+            const fs::path dirB = work / "r3_p1_ro_b";
+            fs::create_directories(dirA);
+            fs::create_directories(dirB);
+            PermRestoreGuard guardA{dirA};
+
+            const fs::path stgDest = dirA / "Phase1Fail.stg";
+            const fs::path midDest = dirB / "Phase1Fail.diagnostic.mid";
+            std::vector<conv_detail::PublishFileSpec> specs = {
+                {stgDest, validStgVec, conv_detail::PublishFileKind::NativeStg},
+                {midDest, {'M', 'T', 'h', 'd', 0, 0, 0, 6}, conv_detail::PublishFileKind::SmfMidi}
+            };
+
+            conv_detail::TransactionalPublishHooks hooks;
+            hooks.injectStageError = [&](size_t idx, const fs::path&) -> std::string {
+                if (idx == 1u) {
+                    std::error_code pec;
+                    fs::permissions(dirA, fs::perms::owner_read | fs::perms::owner_exec,
+                                    fs::perm_options::replace, pec);
+                    return "injected Phase-1 staging error on second file";
+                }
+                return {};
+            };
+
+            std::string err;
+            const bool ok = conv_detail::publishFilesTransactional(specs, false, err, {}, hooks);
+
+            fs::path survivingTemp;
+            for (const auto& entry : fs::directory_iterator(dirA)) {
+                if (entry.path().filename().string().find(".tmp.") != std::string::npos) {
+                    survivingTemp = entry.path();
+                }
+            }
+            CHECK("R3-P2a (Phase-1): read-only staged dir cleanup failure reports ROLLBACK_INCOMPLETE + exact surviving temp path",
+                  !ok &&
+                      !fs::exists(stgDest) &&
+                      !survivingTemp.empty() &&
+                      fs::is_regular_file(survivingTemp) &&
+                      err.find("ROLLBACK_INCOMPLETE") != std::string::npos &&
+                      err.find("retained temp(s):") != std::string::npos &&
+                      err.find(survivingTemp.string()) != std::string::npos);
+        }
+
+        // Case B: Phase-2 failure after 2nd file's staged dir becomes read-only -> surviving .tmp. file reported with ROLLBACK_INCOMPLETE
+        {
+            const fs::path dirA = work / "r3_p2_ro_a";
+            const fs::path dirB = work / "r3_p2_ro_b";
+            fs::create_directories(dirA);
+            fs::create_directories(dirB);
+            PermRestoreGuard guardB{dirB};
+
+            const fs::path stgDest = dirA / "Phase2Fail.stg";
+            const fs::path midDest = dirB / "Phase2Fail.diagnostic.mid";
+            std::vector<conv_detail::PublishFileSpec> specs = {
+                {stgDest, validStgVec, conv_detail::PublishFileKind::NativeStg},
+                {midDest, {'M', 'T', 'h', 'd', 0, 0, 0, 6}, conv_detail::PublishFileKind::SmfMidi}
+            };
+
+            conv_detail::TransactionalPublishHooks hooks;
+            hooks.injectCommitError = [&](size_t idx, const fs::path&) -> std::string {
+                if (idx == 1u) {
+                    std::error_code pec;
+                    fs::permissions(dirB, fs::perms::owner_read | fs::perms::owner_exec,
+                                    fs::perm_options::replace, pec);
+                    return "injected Phase-2 commit error on second file";
+                }
+                return {};
+            };
+
+            std::string err;
+            const bool ok = conv_detail::publishFilesTransactional(specs, false, err, {}, hooks);
+
+            fs::path survivingTemp;
+            for (const auto& entry : fs::directory_iterator(dirB)) {
+                if (entry.path().filename().string().find(".tmp.") != std::string::npos) {
+                    survivingTemp = entry.path();
+                }
+            }
+            CHECK("R3-P2b (Phase-2): read-only staged dir cleanup failure rolls back 1st file AND reports ROLLBACK_INCOMPLETE + exact surviving temp path",
+                  !ok &&
+                      !fs::exists(stgDest) &&
+                      !fs::exists(midDest) &&
+                      !survivingTemp.empty() &&
+                      fs::is_regular_file(survivingTemp) &&
+                      err.find("ROLLBACK_INCOMPLETE") != std::string::npos &&
+                      err.find("retained temp(s):") != std::string::npos &&
+                      err.find(survivingTemp.string()) != std::string::npos);
+        }
+    }
+
     std::error_code ec;
     fs::remove_all(work, ec);
 }

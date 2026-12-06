@@ -415,6 +415,14 @@ inline bool publishFileAtomic(const std::filesystem::path& dest, const std::vect
     if (!publishStagedFile(tmp, dest, allowOverwrite, err)) {
         std::error_code rc;
         fs::remove(tmp, rc);
+        std::error_code exEc;
+        const auto exSt = fs::symlink_status(tmp, exEc);
+        const bool stillExists = (!exEc && exSt.type() != fs::file_type::not_found);
+        if (rc || stillExists) {
+            err += " [ROLLBACK_INCOMPLETE: partial or temporary files may remain; retained temp(s): " +
+                   tmp.string() + "; details: remove staged temp failed (" +
+                   (rc ? rc.message() : std::string("file still exists after remove")) + ")]";
+        }
         return false;
     }
     return true;
@@ -474,6 +482,9 @@ struct PublishFileSpec {
 };
 
 struct TransactionalPublishHooks {
+    // Optional test hook: if set and returns non-empty error string, Phase-1 staging fails for `index`
+    // before staging `dest` (exercising Phase-1 cleanup of earlier staged temp files 0..index-1).
+    std::function<std::string(size_t index, const std::filesystem::path& dest)> injectStageError;
     // Optional test hook: if set and returns non-empty error string, Phase-2 commit fails for `index`
     // before publishing `dest` (exercising real post-publish rollback of earlier items 0..index-1).
     std::function<std::string(size_t index, const std::filesystem::path& dest)> injectCommitError;
@@ -487,7 +498,8 @@ inline bool publishFilesTransactional(
     bool allowOverwrite,
     std::string& err,
     const std::vector<std::filesystem::path>& forbiddenOverwritePaths = {},
-    const TransactionalPublishHooks& hooks = {}) {
+    const TransactionalPublishHooks& hooks = {},
+    std::vector<std::string>* postCommitWarnings = nullptr) {
     namespace fs = std::filesystem;
     if (specs.empty()) {
         err = "Refused: empty transactional publish list";
@@ -582,29 +594,86 @@ inline bool publishFilesTransactional(
 
     // ── Phase 1b: Create parent directories and stage ALL files into exclusive temp files ──
     std::vector<fs::path> stagePaths(specs.size());
-    auto cleanupStaged = [&]() {
+    auto cleanupStaged = [&](std::vector<std::string>& retainedTemps,
+                             std::vector<std::string>& cleanupFailures) {
         for (auto& sp : stagePaths) {
-            if (!sp.empty()) {
-                std::error_code rc;
-                fs::remove(sp, rc);
+            if (sp.empty()) continue;
+            std::error_code rc;
+            fs::remove(sp, rc);
+            std::error_code exEc;
+            const auto st = fs::symlink_status(sp, exEc);
+            const bool stillExists = (!exEc && st.type() != fs::file_type::not_found);
+            if (rc || stillExists) {
+                // Retain the path (do not clear sp) and report the surviving temp file honestly.
+                retainedTemps.push_back(sp.string());
+                cleanupFailures.push_back(
+                    "remove staged temp " + sp.string() + " failed (" +
+                    (rc ? rc.message() : std::string("file still exists after remove")) + ")");
+            } else {
                 sp.clear();
             }
         }
     };
+    auto appendRollbackIncomplete = [&](const std::vector<std::string>& retainedBackups,
+                                        const std::vector<std::string>& retainedTemps,
+                                        const std::vector<std::string>& failures) {
+        if (failures.empty() && retainedBackups.empty() && retainedTemps.empty()) return;
+        std::string rbReport = " [ROLLBACK_INCOMPLETE: partial or temporary files may remain";
+        if (!retainedBackups.empty()) {
+            rbReport += "; retained backup(s): ";
+            for (size_t bi = 0; bi < retainedBackups.size(); ++bi) {
+                if (bi > 0u) rbReport += ", ";
+                rbReport += retainedBackups[bi];
+            }
+        }
+        if (!retainedTemps.empty()) {
+            rbReport += "; retained temp(s): ";
+            for (size_t ti = 0; ti < retainedTemps.size(); ++ti) {
+                if (ti > 0u) rbReport += ", ";
+                rbReport += retainedTemps[ti];
+            }
+        }
+        if (!failures.empty()) {
+            rbReport += "; details: ";
+            for (size_t fi = 0; fi < failures.size(); ++fi) {
+                if (fi > 0u) rbReport += "; ";
+                rbReport += failures[fi];
+            }
+        }
+        rbReport += "]";
+        err += rbReport;
+    };
 
     for (size_t i = 0; i < specs.size(); ++i) {
+        if (hooks.injectStageError) {
+            const std::string injected = hooks.injectStageError(i, specs[i].dest);
+            if (!injected.empty()) {
+                err = injected;
+                std::vector<std::string> retainedTemps;
+                std::vector<std::string> cleanupFailures;
+                cleanupStaged(retainedTemps, cleanupFailures);
+                appendRollbackIncomplete({}, retainedTemps, cleanupFailures);
+                return false;
+            }
+        }
         const auto parent = specs[i].dest.parent_path();
         if (!parent.empty()) {
             std::error_code pec;
             fs::create_directories(parent, pec);
             if (pec) {
-                cleanupStaged();
                 err = "Cannot create output directory " + parent.string() + ": " + pec.message();
+                std::vector<std::string> retainedTemps;
+                std::vector<std::string> cleanupFailures;
+                cleanupStaged(retainedTemps, cleanupFailures);
+                appendRollbackIncomplete({}, retainedTemps, cleanupFailures);
                 return false;
             }
         }
         if (!writeExclusiveStagingFile(specs[i].dest, specs[i].bytes.data(), specs[i].bytes.size(), stagePaths[i], err)) {
-            cleanupStaged();
+            std::vector<std::string> retainedTemps;
+            std::vector<std::string> cleanupFailures;
+            cleanupStaged(retainedTemps, cleanupFailures);
+            appendRollbackIncomplete({}, retainedTemps, cleanupFailures);
             return false;
         }
     }
@@ -624,6 +693,7 @@ inline bool publishFilesTransactional(
     auto rollbackAll = [&]() {
         std::vector<std::string> rollbackFailures;
         std::vector<std::string> retainedBackups;
+        std::vector<std::string> retainedTemps;
         for (size_t idx = records.size(); idx > 0u; --idx) {
             auto& rec = records[idx - 1u];
             if (rec.hadPreExisting && !rec.backup.empty()) {
@@ -662,24 +732,8 @@ inline bool publishFilesTransactional(
                 }
             }
         }
-        cleanupStaged();
-        if (!rollbackFailures.empty()) {
-            std::string rbReport = " [ROLLBACK_INCOMPLETE: partial files may remain";
-            if (!retainedBackups.empty()) {
-                rbReport += "; retained backup(s): ";
-                for (size_t bi = 0; bi < retainedBackups.size(); ++bi) {
-                    if (bi > 0u) rbReport += ", ";
-                    rbReport += retainedBackups[bi];
-                }
-            }
-            rbReport += "; details: ";
-            for (size_t fi = 0; fi < rollbackFailures.size(); ++fi) {
-                if (fi > 0u) rbReport += "; ";
-                rbReport += rollbackFailures[fi];
-            }
-            rbReport += "]";
-            err += rbReport;
-        }
+        cleanupStaged(retainedTemps, rollbackFailures);
+        appendRollbackIncomplete(retainedBackups, retainedTemps, rollbackFailures);
     };
 
     for (size_t i = 0; i < specs.size(); ++i) {
@@ -717,11 +771,21 @@ inline bool publishFilesTransactional(
         records[i].published = true;
     }
 
-    // All files committed cleanly: now remove backups.
+    // All files committed cleanly: remove pre-existing backups (non-fatal warning if a backup cannot be unlinked).
     for (auto& rec : records) {
-        if (!rec.backup.empty()) {
-            std::error_code rc;
-            fs::remove(rec.backup, rc);
+        if (rec.backup.empty()) continue;
+        std::error_code rc;
+        fs::remove(rec.backup, rc);
+        std::error_code exEc;
+        const auto exSt = fs::symlink_status(rec.backup, exEc);
+        const bool stillExists = (!exEc && exSt.type() != fs::file_type::not_found);
+        if (rc || stillExists) {
+            if (postCommitWarnings != nullptr) {
+                postCommitWarnings->push_back(
+                    "Post-commit backup cleanup left " + rec.backup.string() + " (" +
+                    (rc ? rc.message() : std::string("file still exists after remove")) + ")");
+            }
+        } else {
             rec.backup.clear();
         }
     }
@@ -1577,7 +1641,8 @@ private:
             }
 
             std::string pubErr;
-            if (!conv_detail::publishFilesTransactional(txFiles, req.allow_overwrite, pubErr, protectedInputs)) {
+            std::vector<std::string> postCommitWarnings;
+            if (!conv_detail::publishFilesTransactional(txFiles, req.allow_overwrite, pubErr, protectedInputs, {}, &postCommitWarnings)) {
                 out.ok = false;
                 out.status = ExportStatus::Rejected;
                 out.error = pubErr.empty() ? "Transactional native .stg publish failed" : pubErr;
@@ -1590,6 +1655,9 @@ private:
                 out.manifest.ok = false;
                 out.manifest.error = out.error;
                 return out;
+            }
+            for (const auto& w : postCommitWarnings) {
+                out.warnings.push_back(w);
             }
 
             out.stg_path = stgTarget;

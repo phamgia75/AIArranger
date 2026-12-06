@@ -1373,7 +1373,8 @@ static int runNativeStgExportCli(
     }
 
     std::string pubErr;
-    if (!cd::publishFilesTransactional(txFiles, allowOverwrite, pubErr, protectedInputs)) {
+    std::vector<std::string> postCommitWarnings;
+    if (!cd::publishFilesTransactional(txFiles, allowOverwrite, pubErr, protectedInputs, {}, &postCommitWarnings)) {
         if (pubErr.find("ROLLBACK_INCOMPLETE") != std::string::npos) {
             std::cerr << "cannot publish native .stg outputs (ROLLBACK INCOMPLETE — manual recovery required): "
                       << pubErr << "\n";
@@ -1382,6 +1383,9 @@ static int runNativeStgExportCli(
                       << pubErr << "\n";
         }
         return 1;
+    }
+    for (const auto& w : postCommitWarnings) {
+        std::cerr << "warning: " << w << "\n";
     }
 
     const fs::path writtenDiagMid = plannedDiagMid;
