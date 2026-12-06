@@ -398,9 +398,11 @@ std::string sanitizeReportLabel(const std::string& raw, const std::string& fallb
 //   Layer A (unconditional, even with nothing after the trailing slash and regardless of preceding char):
 //     sensitive host roots (users, home, tmp, private-tmp, var-folders), ~/, file://, Windows drive
 //     prefixes [A-Za-z]:\ or [A-Za-z]:/, and UNC \\host\share.
-//   Layer B (arbitrary POSIX host paths /<alpha_seg>/<seg2>... preceded by start-of-string or a
-//     non-alphanumeric delimiter): redacts paths like /srv/private/style.stg while preserving
-//     ordinary slash-separated ratios/values like 1/2/3 and 4/4.
+//   Layer B (fail-closed arbitrary multi-segment slash paths /<seg1>/<seg2>... regardless of
+//     preceding character or leading digit): preserves strictly pure numeric ratios matching
+//     ^[0-9]+(/[0-9]+)+$ (e.g. 1/2/3, 4/4, 12/8, 1/16) and single-slash tokens (e.g. C/G),
+//     redacting all other multi-segment slash paths (e.g. sourceX/srv/private/style.stg,
+//     /123/private/style.stg, /srv/private/style.stg, /data/private/style.stg).
 // Structured RootTree/XML paths use non-slash "::" delimiters with "%2F"/"%3A" segment escaping
 // and are never passed through host-path redaction.
 std::string redactLocalPaths(const std::string& input);

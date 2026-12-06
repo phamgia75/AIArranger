@@ -2166,7 +2166,7 @@ void testSuite11Round4ReviewRegressions(const std::string& baseBytes) {
               isValidUtf8(md) && noBareLeaks(md));
     }
 
-    // R4 P1 #3: Ordinary slash-separated values (1/2/3, 4/4, 12/8, 1/16, /2/3) are preserved verbatim
+    // R4 P1 #3: Ordinary slash-separated values (1/2/3, 4/4, 12/8, 1/16, C/G, Major) are preserved verbatim
     // while /srv/private/style.stg, /data/private/style.stg, embedded opt+users paths,
     // abcC:\secret, and bare sensitive roots are ALL redacted.
     {
@@ -2179,10 +2179,10 @@ void testSuite11Round4ReviewRegressions(const std::string& baseBytes) {
 
         var1->children.push_back(build::detail::leaf(
             "ValuesAndPaths.xml",
-            "<PARAMS ratio=\"1/2/3\" meter=\"4/4\" sub=\"12/8\" div=\"1/16\" num=\"/2/3\" "
+            "<PARAMS ratio=\"1/2/3\" meter=\"4/4\" sub=\"12/8\" div=\"1/16\" chord=\"C/G\" quality=\"Major\" "
                 "srv=\"" + srvPath + "\" data=\"" + dataPath + "\" emb=\"" + embOptUsers +
                 "\" win=\"" + gluedWin + "\" bu=\"" + usersPrefix + "\" bt=\"" + tmpPrefix + "\">" +
-                "ratio=1/2/3 meter=4/4 leak=" + srvPath + " " + dataPath + " " + gluedWin + "</PARAMS>"));
+                "ratio=1/2/3 meter=4/4 chord=C/G leak=" + srvPath + " " + dataPath + " " + gluedWin + "</PARAMS>"));
 
         const StgDiffReport r = diffStgBytes(baseBytes, encodeTree(vTree.root));
         const std::string json = formatStgDiffJson(r);
@@ -2200,22 +2200,24 @@ void testSuite11Round4ReviewRegressions(const std::string& baseBytes) {
                    text.find("[REDACTED_PATH]") != std::string::npos;
         };
 
-        CHECK("R4 P1 #3: JSON preserves 1/2/3, 4/4, 12/8, 1/16, /2/3 while redacting all host paths",
+        CHECK("R4 P1 #3: JSON preserves 1/2/3, 4/4, 12/8, 1/16, C/G, Major while redacting all host paths",
               isValidJson(json) && noHostLeaks(json) &&
               json.find("\"1/2/3\"") != std::string::npos &&
               json.find("\"4/4\"") != std::string::npos &&
               json.find("\"12/8\"") != std::string::npos &&
               json.find("\"1/16\"") != std::string::npos &&
-              json.find("\"/2/3\"") != std::string::npos &&
-              json.find("ratio=1/2/3 meter=4/4") != std::string::npos);
+              json.find("\"C/G\"") != std::string::npos &&
+              json.find("\"Major\"") != std::string::npos &&
+              json.find("ratio=1/2/3 meter=4/4 chord=C/G") != std::string::npos);
 
-        CHECK("R4 P1 #3: Markdown preserves 1/2/3, 4/4, 12/8, 1/16, /2/3 while redacting all host paths",
+        CHECK("R4 P1 #3: Markdown preserves 1/2/3, 4/4, 12/8, 1/16, C/G, Major while redacting all host paths",
               isValidUtf8(md) && noHostLeaks(md) &&
               md.find("`1/2/3`") != std::string::npos &&
               md.find("`4/4`") != std::string::npos &&
               md.find("`12/8`") != std::string::npos &&
               md.find("`1/16`") != std::string::npos &&
-              md.find("`/2/3`") != std::string::npos);
+              md.find("`C/G`") != std::string::npos &&
+              md.find("`Major`") != std::string::npos);
     }
 
     // R4 P2 #1: Multi-output atomic --overwrite failure preserves existing first target's exact
@@ -2248,6 +2250,110 @@ void testSuite11Round4ReviewRegressions(const std::string& baseBytes) {
     fs::remove_all(workDir, ec);
 }
 
+void testSuite12Round5ReviewRegressions(const std::string& baseBytes) {
+    std::printf("\n[Suite 12] Cross-model Round-5 review P1 #1 + P2 #1 regressions\n");
+    const fs::path workDir = makeTempWorkDir("r5_reg");
+    const fs::path basePath = workDir / "base.stg";
+    CHECK("R5 setup: write baseline", writeFileBytes(basePath, baseBytes));
+
+    // R5 P1 #1: Fail-closed arbitrary multi-segment slash redaction catches glued paths
+    // (sourceX/srv/private/style.stg) and digit-leading paths (/123/private/style.stg, /123/456)
+    // in BOTH caller hypotheses and XML values while preserving pure numeric ratios (1/2/3, 4/4)
+    // and single-slash / musical tokens (C/G, Major) verbatim.
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* var1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
+        const std::string gluedSrv = "sourceX/srv/private/style.stg";
+        const std::string digitLeadPath = "/123/private/style.stg";
+        const std::string digitOnlyAbs = "/123/987654321";
+
+        var1->children.push_back(build::detail::leaf(
+            "R5Paths.xml",
+            "<PARAMS glued=\"" + gluedSrv + "\" dpath=\"" + digitLeadPath + "\" dabs=\"" + digitOnlyAbs +
+                "\" ratio=\"1/2/3\" meter=\"4/4\" chord=\"C/G\" mode=\"Major\">" +
+                "Check " + gluedSrv + " and " + digitLeadPath + " and " + digitOnlyAbs +
+                " keeping 1/2/3, 4/4, C/G, Major</PARAMS>"));
+
+        StgDiffOptions opts;
+        opts.pairLabel = "r5_fail_closed_layer_b";
+        opts.engineeringHypotheses = {
+            "Compare " + gluedSrv + " vs " + digitLeadPath + " and " + digitOnlyAbs +
+                " with 1/2/3, 4/4, C/G, Major"
+        };
+        const StgDiffReport r = diffStgBytes(baseBytes, encodeTree(vTree.root), opts);
+        const std::string json = formatStgDiffJson(r);
+        const std::string md = formatStgDiffMarkdown(r);
+
+        auto noR5Leaks = [](const std::string& text) {
+            return text.find("/srv/") == std::string::npos &&
+                   text.find("private") == std::string::npos &&
+                   text.find("style.stg") == std::string::npos &&
+                   text.find("/123/") == std::string::npos &&
+                   text.find("987654321") == std::string::npos &&
+                   text.find("[REDACTED_PATH]") != std::string::npos;
+        };
+
+        CHECK("R5 P1 #1a: JSON redacts sourceX/srv/private/style.stg, /123/private/style.stg, /123/987654321 across hypotheses & XML while preserving 1/2/3, 4/4, C/G, Major",
+              isValidJson(json) && noR5Leaks(json) &&
+              json.find("\"1/2/3\"") != std::string::npos &&
+              json.find("\"4/4\"") != std::string::npos &&
+              json.find("\"C/G\"") != std::string::npos &&
+              json.find("\"Major\"") != std::string::npos &&
+              json.find("with 1/2/3, 4/4, C/G, Major") != std::string::npos);
+
+        CHECK("R5 P1 #1b: Markdown redacts sourceX/srv/private/style.stg, /123/private/style.stg, /123/987654321 across hypotheses & XML while preserving 1/2/3, 4/4, C/G, Major",
+              isValidUtf8(md) && noR5Leaks(md) &&
+              md.find("`1/2/3`") != std::string::npos &&
+              md.find("`4/4`") != std::string::npos &&
+              md.find("`C/G`") != std::string::npos &&
+              md.find("`Major`") != std::string::npos &&
+              md.find("with 1/2/3, 4/4, C/G, Major") != std::string::npos);
+    }
+
+    // R5 P2 #1: Verify hard-link-only pre-publish backup preserves exact inode & metadata on failure
+    // and replaces atomically with 0 leftover temp/backup files on success.
+    {
+        const fs::path targetJson = workDir / "r5_target.json";
+        const fs::path targetMd = workDir / "r5_target.md";
+        CHECK("R5 P2 #1: write initial targets",
+              writeFileBytes(targetJson, "{\"v\": 1}\n") && writeFileBytes(targetMd, "# v1\n"));
+        struct stat beforeSt {};
+        CHECK("R5 P2 #1: stat initial targetJson", ::stat(targetJson.c_str(), &beforeSt) == 0);
+
+        // Failing multi-output overwrite (second target is a symlink) must leave first target's
+        // exact (st_dev, st_ino) and content untouched with zero leftovers.
+        const fs::path symSecond = workDir / "r5_sym_second.md";
+        fs::create_symlink(targetMd, symSecond);
+        std::string out;
+        int rc = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+            "--json-out", targetJson.string(), "--md-out", symSecond.string(), "--overwrite"
+        }, out);
+        struct stat afterFailSt {};
+        const bool afterFailOk = (::stat(targetJson.c_str(), &afterFailSt) == 0);
+        CHECK("R5 P2 #1a: failed multi-output --overwrite leaves existing target inode & content untouched",
+              rc != 0 && afterFailOk &&
+              afterFailSt.st_dev == beforeSt.st_dev && afterFailSt.st_ino == beforeSt.st_ino &&
+              readFileBytes(targetJson) == "{\"v\": 1}\n" && countTempOrBackupFiles(workDir) == 0);
+        fs::remove(symSecond);
+
+        // Clean hard-link-backed --overwrite replaces both files atomically with 0 leftovers.
+        rc = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+            "--label", "r5_overwrite_ok",
+            "--json-out", targetJson.string(), "--md-out", targetMd.string(), "--overwrite"
+        }, out);
+        const std::string replaced = readFileBytes(targetJson);
+        CHECK("R5 P2 #1b: hard-link-backed --overwrite publishes both files atomically with 0 leftovers",
+              rc == 0 && isValidJson(replaced) &&
+              replaced.find("\"pairLabel\": \"r5_overwrite_ok\"") != std::string::npos &&
+              countTempOrBackupFiles(workDir) == 0);
+    }
+
+    std::error_code ec;
+    fs::remove_all(workDir, ec);
+}
+
 } // namespace
 
 int main() {
@@ -2269,6 +2375,7 @@ int main() {
     testSuite9Round2ReviewRegressions(baseBytes);
     testSuite10Round3ReviewRegressions(baseBytes);
     testSuite11Round4ReviewRegressions(baseBytes);
+    testSuite12Round5ReviewRegressions(baseBytes);
 
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_passes, g_failures);
     return g_failures == 0 ? 0 : 1;

@@ -24,7 +24,6 @@
 #include <fcntl.h>
 #include <string_view>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <stdio.h> // renameatx_np, RENAME_EXCL
@@ -317,25 +316,23 @@ bool unlinkAtChecked(int dirFd, const std::string& name, std::string& err) {
     return false;
 }
 
-// P1 #2: True zero-ENOENT in-place backup creation.
-// Keeps the live destination untouched while creating an exclusive backup via linkat()
-// (or, if hard links are unsupported, copying from openat(O_RDONLY|O_NOFOLLOW) into an
-// exclusive backup file + fsync + (st_dev, st_ino) invariance verification).
+// True zero-ENOENT, metadata-preserving in-place backup creation via hard link only.
+// Keeps the live destination untouched while creating an exclusive hard-link backup via linkat()
+// and verifying (st_dev, st_ino) identity + fsync(dirfd). Fails closed BEFORE modifying or
+// publishing any output if the destination filesystem does not support hard links (no lossy copy fallback).
 bool createBackupInPlaceAt(
     int dirFd,
     const std::string& destFileName,
     const FileIdentity& expectedDestId,
-    const std::vector<FileIdentity>& protectedInputIds,
     std::string& outBakName,
     std::string& err) {
     outBakName.clear();
     constexpr int kMaxAttempts = 64;
 
-    bool useCopyFallback = false;
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
         const std::string bak = makeUniqueSiblingName(destFileName, "bak");
         if (::linkat(dirFd, destFileName.c_str(), dirFd, bak.c_str(), 0) == 0) {
-            // P2 #7: Verify the hard-linked backup is a regular file with the exact expected (st_dev, st_ino).
+            // Verify the hard-linked backup is a regular file with the exact expected (st_dev, st_ino).
             struct stat bakSt {};
             if (::fstatat(dirFd, bak.c_str(), &bakSt, AT_SYMLINK_NOFOLLOW) != 0 ||
                 !S_ISREG(bakSt.st_mode) ||
@@ -370,167 +367,17 @@ bool createBackupInPlaceAt(
             || linkErr == EOPNOTSUPP
 #endif
         ) {
-            useCopyFallback = true;
-            break;
-        }
-        err = "Cannot create in-place backup link for " + destFileName + ": " + std::string(std::strerror(linkErr));
-        return false;
-    }
-
-    if (!useCopyFallback) {
-        err = "Exhausted unique backup link attempts for " + destFileName;
-        return false;
-    }
-
-    // Filesystem lacks hard-link support: stream-copy live destination into an exclusive backup file
-    // while keeping the live destination untouched, verifying (st_dev, st_ino) stays invariant.
-    int rdFlags = O_RDONLY | O_NOFOLLOW;
-#ifdef O_CLOEXEC
-    rdFlags |= O_CLOEXEC;
-#endif
-    ScopedFd srcFd(::openat(dirFd, destFileName.c_str(), rdFlags));
-    if (!srcFd.valid()) {
-        err = "Cannot open existing target for backup copy (" + destFileName + "): " + std::string(std::strerror(errno));
-        return false;
-    }
-    struct stat srcSt {};
-    if (::fstat(srcFd.get(), &srcSt) != 0 || !S_ISREG(srcSt.st_mode)) {
-        err = "Existing target is not a regular file for backup copy: " + destFileName;
-        return false;
-    }
-    const FileIdentity srcId{true, srcSt.st_dev, srcSt.st_ino};
-    if (!srcId.matches(expectedDestId)) {
-        err = "Refused: existing target identity changed before backup copy (" + destFileName + ")";
-        return false;
-    }
-    for (const auto& prot : protectedInputIds) {
-        if (srcId.matches(prot)) {
-            err = "Refused: existing target aliases protected input (" + destFileName + ")";
+            err = "Refused: faithful atomic --overwrite rollback requires hard-link support on the "
+                  "destination filesystem (" + destFileName + ": " + std::string(std::strerror(linkErr)) +
+                  "; zero outputs published)";
             return false;
         }
-    }
-
-    int wrFlags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW;
-#ifdef O_CLOEXEC
-    wrFlags |= O_CLOEXEC;
-#endif
-    std::string bak;
-    int rawBakFd = -1;
-    int lastErrno = 0;
-    for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
-        bak = makeUniqueSiblingName(destFileName, "bak");
-        rawBakFd = ::openat(dirFd, bak.c_str(), wrFlags, static_cast<mode_t>(0600));
-        if (rawBakFd >= 0) {
-            break;
-        }
-        lastErrno = errno;
-        if (lastErrno == EEXIST || lastErrno == ELOOP) {
-            continue;
-        }
-        err = "Cannot create exclusive backup copy for " + destFileName + ": " + std::string(std::strerror(lastErrno));
-        return false;
-    }
-    if (rawBakFd < 0) {
-        err = "Exhausted exclusive backup copy attempts for " + destFileName + ": " + std::string(std::strerror(lastErrno));
+        err = "Cannot create in-place hard-link backup for " + destFileName + ": " + std::string(std::strerror(linkErr));
         return false;
     }
 
-    auto failBackupCopy = [&](std::string cause) -> bool {
-        err = std::move(cause);
-        std::string ulErr;
-        if (!unlinkAtChecked(dirFd, bak, ulErr)) {
-            err += " [CLEANUP_INCOMPLETE: " + ulErr + "]";
-        }
-        return false;
-    };
-
-    uint8_t buf[16384];
-    while (true) {
-        const ssize_t r = ::read(srcFd.get(), buf, sizeof(buf));
-        if (r < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            const int rerr = errno;
-            (void)::close(rawBakFd);
-            return failBackupCopy("Read failed during backup copy: " + std::string(std::strerror(rerr)));
-        }
-        if (r == 0) {
-            break;
-        }
-        size_t off = 0;
-        const size_t total = static_cast<size_t>(r);
-        while (off < total) {
-            const ssize_t w = ::write(rawBakFd, buf + off, total - off);
-            if (w < 0) {
-                if (errno == EINTR) {
-                    continue;
-                }
-                const int werr = errno;
-                (void)::close(rawBakFd);
-                return failBackupCopy("Write failed during backup copy: " + std::string(std::strerror(werr)));
-            }
-            if (w == 0) {
-                (void)::close(rawBakFd);
-                return failBackupCopy("Zero-byte write during backup copy");
-            }
-            off += static_cast<size_t>(w);
-        }
-    }
-
-    // P2 #1: Preserve exact permissions and timestamps on the fallback copy backup BEFORE
-    // publishing any file, failing closed if metadata cannot be faithfully reproduced.
-    const mode_t origMode = srcSt.st_mode & static_cast<mode_t>(07777);
-    if (::fchmod(rawBakFd, origMode) != 0) {
-        const int cherr = errno;
-        (void)::close(rawBakFd);
-        return failBackupCopy("Failed preserving backup permissions (fchmod): " + std::string(std::strerror(cherr)));
-    }
-    struct stat bakSt {};
-    if (::fstat(rawBakFd, &bakSt) != 0 || (bakSt.st_mode & static_cast<mode_t>(07777)) != origMode) {
-        (void)::close(rawBakFd);
-        return failBackupCopy("Refused: backup copy permissions could not be verified before publication (" +
-                              destFileName + ")");
-    }
-    struct timespec origTimes[2] {};
-#ifdef __APPLE__
-    origTimes[0] = srcSt.st_atimespec;
-    origTimes[1] = srcSt.st_mtimespec;
-#else
-    origTimes[0] = srcSt.st_atim;
-    origTimes[1] = srcSt.st_mtim;
-#endif
-    if (::futimens(rawBakFd, origTimes) != 0) {
-        const int uterr = errno;
-        (void)::close(rawBakFd);
-        return failBackupCopy("Failed preserving backup timestamps (futimens): " + std::string(std::strerror(uterr)));
-    }
-
-    std::string syncErr;
-    if (!fsyncFdChecked(rawBakFd, syncErr, "backup copy file")) {
-        (void)::close(rawBakFd);
-        return failBackupCopy(syncErr);
-    }
-    if (::close(rawBakFd) != 0) {
-        const int cerr = errno;
-        return failBackupCopy("Close failed on backup copy: " + std::string(std::strerror(cerr)));
-    }
-    srcFd.reset();
-
-    // Verify live destination was not swapped (nor had mode changed) during backup copy.
-    struct stat afterSt {};
-    if (::fstatat(dirFd, destFileName.c_str(), &afterSt, AT_SYMLINK_NOFOLLOW) != 0 ||
-        !S_ISREG(afterSt.st_mode) ||
-        !FileIdentity{true, afterSt.st_dev, afterSt.st_ino}.matches(expectedDestId) ||
-        (afterSt.st_mode & static_cast<mode_t>(07777)) != origMode) {
-        return failBackupCopy("Refused: destination target changed during backup copy (" + destFileName + ")");
-    }
-    if (!fsyncFdChecked(dirFd, syncErr, "destination directory after backup copy")) {
-        return failBackupCopy(syncErr);
-    }
-
-    outBakName = bak;
-    return true;
+    err = "Exhausted unique backup link attempts for " + destFileName;
+    return false;
 }
 
 bool publishStagedAt(
@@ -590,6 +437,7 @@ struct PendingOutput {
     std::string content;
     ScopedFd dirFd;
     FileIdentity dirId;
+    FileIdentity backedUpDestId;
     std::string fileName;
     std::string stageName;
     std::string backupName;
@@ -765,9 +613,10 @@ bool publishOutputsTransactional(
         return false;
     };
 
-    for (auto& o : outputs) {
-        FileIdentity backedUpDestId;
-        if (allowOverwrite) {
+    // Phase 2a: For --overwrite, create verified hard-link backups for ALL existing targets BEFORE
+    // publishing any output so unsupported filesystems fail closed without touching any live target.
+    if (allowOverwrite) {
+        for (auto& o : outputs) {
             struct stat curSt {};
             if (::fstatat(o.dirFd.get(), o.fileName.c_str(), &curSt, AT_SYMLINK_NOFOLLOW) == 0) {
                 if (S_ISLNK(curSt.st_mode)) {
@@ -786,22 +635,24 @@ bool publishOutputsTransactional(
                     }
                 }
                 std::string bakErr;
-                if (!createBackupInPlaceAt(o.dirFd.get(), o.fileName, curId, protectedInputIds, o.backupName, bakErr)) {
+                if (!createBackupInPlaceAt(o.dirFd.get(), o.fileName, curId, o.backupName, bakErr)) {
                     return rollback(bakErr);
                 }
-                backedUpDestId = curId;
+                o.backedUpDestId = curId;
             } else if (errno != ENOENT) {
                 return rollback("Cannot re-verify output target " + o.fileName + ": " +
                                 std::string(std::strerror(errno)));
             }
         }
+    }
 
-        // P2 #7: Re-verify live destination identity immediately before atomic renameat replacement.
-        if (backedUpDestId.valid) {
+    // Phase 2b: Re-verify backed-up target identities immediately before atomic publication + fsync(dirfd).
+    for (auto& o : outputs) {
+        if (o.backedUpDestId.valid) {
             struct stat prePubSt {};
             if (::fstatat(o.dirFd.get(), o.fileName.c_str(), &prePubSt, AT_SYMLINK_NOFOLLOW) != 0 ||
                 !S_ISREG(prePubSt.st_mode) ||
-                !FileIdentity{true, prePubSt.st_dev, prePubSt.st_ino}.matches(backedUpDestId)) {
+                !FileIdentity{true, prePubSt.st_dev, prePubSt.st_ino}.matches(o.backedUpDestId)) {
                 return rollback("Refused: output target changed before atomic replacement (" + o.fileName + ")");
             }
         }

@@ -111,10 +111,33 @@ bool isPathStopDelimiter(char c) noexcept {
            c == ')' || c == ']' || c == '}' || c == '>' || c == '`';
 }
 
-bool isPathStartDelimiter(char c) noexcept {
-    return c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
-           c == '=' || c == ':' || c == '(' || c == '[' || c == '{' ||
-           c == '"' || c == '\'' || c == ',' || c == ';' || c == '<' || c == '>';
+bool isTokenBoundaryChar(char c) noexcept {
+    return isPathStopDelimiter(c) ||
+           c == '=' || c == ':' || c == '(' || c == '[' || c == '{' || c == '<';
+}
+
+// Strictly matches ^[0-9]+(/[0-9]+)+$ over s[start..end).
+bool isPureNumericRatio(const std::string& s, size_t start, size_t end) noexcept {
+    if (start >= end) {
+        return false;
+    }
+    size_t slashCount = 0;
+    size_t curDigits = 0;
+    for (size_t k = start; k < end; ++k) {
+        const unsigned char c = static_cast<unsigned char>(s[k]);
+        if (c >= '0' && c <= '9') {
+            ++curDigits;
+        } else if (c == '/') {
+            if (curDigits == 0) {
+                return false;
+            }
+            ++slashCount;
+            curDigits = 0;
+        } else {
+            return false;
+        }
+    }
+    return slashCount >= 1 && curDigits > 0;
 }
 
 bool startsWithCaseInsensitive(const std::string& s, size_t pos, const char* lowerPrefix) noexcept {
@@ -2211,9 +2234,10 @@ void writeJsonTimingSnap(std::ostringstream& os, const MidiTimingSnapshot& t, co
 //     3. Windows UNC paths \\<server>\<share>...
 //     4. Home-relative tilde prefix ~/
 //     5. Sensitive POSIX roots (users, tmp, home, private/tmp, private/var, var/folders, var/tmp)
-//   Layer B (arbitrary POSIX host paths /<alpha_seg>/<seg2>... preceded by start-of-string or a
-//     non-alphanumeric delimiter): catches /srv/private/style.stg, /data/private/style.stg,
-//     source=/opt/app/file while preserving ordinary slash-separated values like 1/2/3 and 4/4.
+//   Layer B (fail-closed arbitrary multi-segment slash paths /<seg1>/<seg2>... regardless of
+//     preceding character or leading digit): preserves strictly pure numeric ratios matching
+//     ^[0-9]+(/[0-9]+)+$ (e.g. 1/2/3, 4/4, 12/8, 1/16) and single-slash tokens (e.g. C/G),
+//     redacting sourceX/srv/private/style.stg, /123/private/style.stg, /srv/private/style.stg, etc.
 std::string redactLocalPaths(const std::string& input) {
     static const char* kSensitiveSingleSegRoots[] = {
         "users", "tmp", "home"
@@ -2322,11 +2346,11 @@ std::string redactLocalPaths(const std::string& input) {
                     ++end;
                 }
             }
-            // Layer B: General arbitrary POSIX host paths /<alpha_seg>/<seg2>... preceded by start or delimiter
-            // (never triggered on alnum-preceded values like 1/2/3 or digit-leading segments like /2/3).
-            else if ((i == 0 || isPathStartDelimiter(input[i - 1])) &&
-                     i + 1 < n &&
-                     (std::isalpha(static_cast<unsigned char>(input[i + 1])) != 0 || input[i + 1] == '_')) {
+            // Layer B: Fail-closed arbitrary multi-segment slash path (/<seg1>/<seg2>...) regardless of
+            // preceding character or leading digit. Preserves ONLY strictly pure numeric ratios
+            // matching ^[0-9]+(/[0-9]+)+$ (e.g. 1/2/3, 4/4, 12/8, 1/16); single-slash values (e.g. C/G)
+            // never enter this branch.
+            else {
                 size_t p = i + 1;
                 while (p < n && input[p] != '/' && !isPathStopDelimiter(input[p])) {
                     ++p;
@@ -2337,11 +2361,21 @@ std::string redactLocalPaths(const std::string& input) {
                         ++q;
                     }
                     if (q > p + 1) {
-                        matchedPath = true;
-                        end = q;
-                        while (end < n && !isPathStopDelimiter(input[end])) {
-                            ++end;
+                        size_t spanEnd = q;
+                        while (spanEnd < n && !isPathStopDelimiter(input[spanEnd])) {
+                            ++spanEnd;
                         }
+                        size_t tokStart = i;
+                        while (tokStart > 0 && !isTokenBoundaryChar(input[tokStart - 1])) {
+                            --tokStart;
+                        }
+                        if (isPureNumericRatio(input, tokStart, spanEnd)) {
+                            out.append(input, i, spanEnd - i);
+                            i = spanEnd;
+                            continue;
+                        }
+                        matchedPath = true;
+                        end = spanEnd;
                     }
                 }
             }
