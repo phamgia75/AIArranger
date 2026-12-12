@@ -548,6 +548,11 @@ if(AIARR_ENABLE_AIMT)
     target_include_directories(aimt-dsp PUBLIC src/aimt)
     target_compile_options(aimt-dsp PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+    # GCC 15 diagnoses the analyzer's bounded middle-envelope slice after vector inlining.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 15
+       AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
+        set_property(SOURCE src/aimt/dsp/audio_analyzer.cpp APPEND PROPERTY COMPILE_OPTIONS -Wno-free-nonheap-object)
+    endif()
     # AIMT-M2 ingest seam: one-way dependency aimt-ingest -> exporter-korg (never the reverse).
     add_library(aimt-ingest STATIC src/aimt/ingest/transcription_parser.cpp src/aimt/ingest/style_ingester.cpp
         src/aimt/ingest/reliability_calibrator.cpp src/aimt/ingest/groove_extractor.cpp)

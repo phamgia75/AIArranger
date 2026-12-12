@@ -155,7 +155,9 @@ int main(int argc, char** argv) {
         std::fputs(kUsage, stderr);
         return 2;
     }
-    if (!publish::hasStgExtension(output)) return reject("--out-stg destination must end with .stg");
+    if (!publish::hasStgExtension(output)) {
+        return reject("--out-stg destination must end with .stg without trailing whitespace or dots");
+    }
 
     dsp::WavAudio audio;
     std::string error;

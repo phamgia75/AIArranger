@@ -707,7 +707,8 @@ static void cliTests(const std::string& cli) {
     CHECK(sh(c + " " + q(in) + " --out-mid " + q(out2) + " > " + q(dir / "s2.json")) == 0);
     CHECK(slurp(dir / "s2.json") == s1 && slurp(out2) == mid1);
 
-    for (const char* filename : {"out.stg", "out.STG", "out.StG", ".stg"}) {
+    for (const char* filename : {"out.stg", "out.STG", "out.StG", ".stg",
+                                 "z.stg ", "z.stg.", "z.STG .", "z.stg\t"}) {
         const fs::path disguised = dir / filename;
         const fs::path error = dir / "disguise-error.txt";
         const std::string cmd = c + " " + q(in) + " --out-mid " + q(disguised) + " > /dev/null 2> " + q(error);
@@ -719,6 +720,7 @@ static void cliTests(const std::string& cli) {
         CHECK(slurp(disguised) == "existing bytes");
         fs::remove(disguised);
     }
+    CHECK(!fs::exists(dir / "z.stg"));
 
     // No clobber: second publish to an existing file fails with exit 2 and leaves it untouched.
     CHECK(sh(c + " " + q(in) + " --out-mid " + q(out) + " > /dev/null 2>&1") == 2);

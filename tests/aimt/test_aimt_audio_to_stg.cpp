@@ -274,6 +274,9 @@ int main(int argc, char** argv) {
     writeWav(ambiguous, clicks(1, 24));
     writeWav(unsupported, clicks(5, 30));
     rejected(wav4, dir / "wrong.mid", "must end with .stg");
+    for (const char* filename : {"z.stg ", "z.stg.", "z.STG .", "z.stg\t"}) {
+        rejected(wav4, dir / filename, "must end with .stg");
+    }
     rejected(invalid, absent, "RIFF");
     rejected(unsupportedEncoding, absent, "unsupported format tag");
     rejected(silent, absent, "unusable WAV quality");
