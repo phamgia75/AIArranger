@@ -2713,6 +2713,862 @@ void testSuite14Round7ReviewRegressions(const std::string& baseBytes) {
     fs::remove_all(workDir, ec);
 }
 
+std::string makeSmfMetaEvent(uint8_t metaType, const std::string& payload) {
+    std::string out;
+    out += static_cast<char>(0xFFu);
+    out += static_cast<char>(metaType);
+    build::detail::vlq(out, static_cast<uint32_t>(payload.size()));
+    out += payload;
+    return out;
+}
+
+std::string buildRealPa5xStructureSyntheticStgBytes() {
+    const std::string baseBytes = buildValidSyntheticStgBytes();
+    if (baseBytes.empty()) {
+        return {};
+    }
+    auto tree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+    if (!tree.ok) {
+        return {};
+    }
+
+    // Real Pa5X STAGE v2 r0
+    if (auto* stageDesc = findChild(tree.root, "StageDescription.xml")) {
+        const size_t pos = stageDesc->payload.find("<STAGE");
+        if (pos != std::string::npos) {
+            const size_t gt = stageDesc->payload.find('>', pos);
+            if (gt != std::string::npos) {
+                stageDesc->payload.replace(pos, gt - pos + 1, "<STAGE version=\"2\" release=\"0\">");
+            }
+        }
+    }
+
+    // Add embedded KbdSet1.scn/Upper1.ksc/ClipDescription.xml for NF-12A.3 Bass Inversion
+    if (auto* mainSsn = findChild(tree.root, "Main.ssn")) {
+        roottree::Node upperKsc;
+        upperKsc.kind = roottree::Node::Branch;
+        upperKsc.name = "Upper1.ksc";
+        upperKsc.children.push_back(build::detail::leaf(
+            "ClipDescription.xml",
+            "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+            "<CLIP version=\"0\" release=\"1\">\n"
+            "  <PARAMS>\n"
+            "    <KeyboardProcessing bassinversion=\"0\" />\n"
+            "  </PARAMS>\n"
+            "</CLIP>\n"));
+        if (auto* existingKbd = findChild(*mainSsn, "KbdSet1.scn")) {
+            existingKbd->children.push_back(std::move(upperKsc));
+        } else {
+            roottree::Node kbdScn;
+            kbdScn.kind = roottree::Node::Branch;
+            kbdScn.name = "KbdSet1.scn";
+            kbdScn.children.push_back(std::move(upperKsc));
+            mainSsn->children.push_back(std::move(kbdScn));
+        }
+    }
+
+    // Add StyleClip ClipDescription.xml params + embedded .csc leaf under Synthetic.stc
+    auto* mainSsn = findChild(tree.root, "Main.ssn");
+    auto* songScn = mainSsn ? findChild(*mainSsn, "SongStyle1.scn") : nullptr;
+    auto* stc = songScn ? findChild(*songScn, "Synthetic.stc") : nullptr;
+    if (stc != nullptr) {
+        const std::string stcClipXml =
+            "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+            "<CLIP version=\"0\" release=\"6\">\n"
+            "  <PARAMS>\n"
+            "    <Tempo value=\"120\" />\n"
+            "    <Signature numerator=\"4\" denominator=\"2\" />\n"
+            "    <ChordFollow value=\"0\" />\n"
+            "    <LimitKeyRange acc1=\"0\" />\n"
+            "  </PARAMS>\n"
+            "</CLIP>\n";
+        if (auto* stcDesc = findChild(*stc, "ClipDescription.xml")) {
+            stcDesc->payload = stcClipXml;
+        } else {
+            stc->children.push_back(build::detail::leaf("ClipDescription.xml", stcClipXml));
+        }
+        roottree::Node cscBranch;
+        cscBranch.kind = roottree::Node::Branch;
+        cscBranch.name = "ChordSeq.csc";
+        cscBranch.children.push_back(build::detail::leaf(
+            "ClipDescription.xml",
+            "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+            "<CLIP version=\"0\" release=\"1\">\n"
+            "  <PARAMS>\n"
+            "    <OriginalKey value=\"C\" />\n"
+            "  </PARAMS>\n"
+            "</CLIP>\n"));
+        stc->children.push_back(std::move(cscBranch));
+    }
+
+    // Real Pa5X Acc1.pdc in Var1.scn: PadClip r3, real PARAMS tags, tick-24 selects/CC7/10/11,
+    // tick-0 42 7F 78 02 20 block (88 B logical) & tick-24 42 7F 78 06 01 block (9 B logical).
+    auto* styleSess = getStyleSession(tree.root);
+    auto* var1 = styleSess ? findChild(*styleSess, "Var1.scn") : nullptr;
+    if (var1 == nullptr) {
+        return {};
+    }
+
+    roottree::Node acc1;
+    acc1.kind = roottree::Node::Branch;
+    acc1.name = "Acc1.pdc";
+    acc1.children.push_back(build::detail::leaf(
+        "ClipDescription.xml",
+        "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+        "<CLIP version=\"0\" release=\"3\">\n"
+        "  <PARAMS>\n"
+        "    <Loop length=\"1536\" number=\"1\" />\n"
+        "    <Pattern type=\"Accompaniment\" />\n"
+        "    <NTR value=\"0\" />\n"
+        "    <NTT value=\"1\" />\n"
+        "    <WrapAroundDegree value=\"8\" />\n"
+        "    <KeyLow value=\"21\" />\n"
+        "    <KeyHigh value=\"108\" />\n"
+        "    <ORIGINAL_CHORD>\n"
+        "      <CV1 root=\"0\" chord=\"Maj\" />\n"
+        "    </ORIGINAL_CHORD>\n"
+        "    <CHORD_TABLE>\n"
+        "      <Maj cv=\"1\" />\n"
+        "      <Min cv=\"1\" />\n"
+        "    </CHORD_TABLE>\n"
+        "  </PARAMS>\n"
+        "</CLIP>\n"));
+
+    std::vector<uint8_t> block0220(87, 0x00u); // + leading 0xF0 = 88 logical bytes
+    block0220[0] = 0x42u;
+    block0220[1] = 0x7Fu;
+    block0220[2] = 0x78u;
+    block0220[3] = 0x02u;
+    block0220[4] = 0x20u;
+    block0220.back() = 0xF7u;
+
+    std::vector<build::detail::Ev> accHead = build::detail::head(true, 120);
+    accHead.push_back({0, 5, makeSmfSysexEvent(block0220)});
+    // Real Pa5X tick-24 factory select + volume/pan/expression + 42 7F 78 06 01 (9 B logical)
+    accHead.push_back({24, 1, {char(0xB0), char(0), char(121)}});
+    accHead.push_back({24, 2, {char(0xB0), char(32), char(0)}});
+    accHead.push_back({24, 3, {char(0xC0), char(0)}});
+    accHead.push_back({24, 4, {char(0xB0), char(7), char(100)}});
+    accHead.push_back({24, 5, {char(0xB0), char(10), char(64)}});
+    accHead.push_back({24, 6, {char(0xB0), char(11), char(95)}});
+    accHead.push_back({24, 7, makeSmfSysexEvent({0x42, 0x7F, 0x78, 0x06, 0x01, 0x00, 0x40, 0xF7})});
+
+    std::vector<build::detail::Ev> cv1Notes = {
+        {0, 1, {char(0x90), char(60), char(100)}},
+        {384, 0, {char(0x80), char(60), char(64)}}
+    };
+    acc1.children.push_back(build::detail::leaf(
+        "Main.mid",
+        build::detail::smf(1, {build::detail::track(accHead, 1536), build::detail::track(cv1Notes, 1536)})));
+    var1->children.push_back(std::move(acc1));
+
+    if (auto* var1Desc = findChild(*var1, "SceneDescription.xml")) {
+        const std::string needle = "<RESOURCE name=\"Drum.pdc\" track=\"2\" type=\"PadClip\" />";
+        const size_t at = var1Desc->payload.find(needle);
+        if (at != std::string::npos) {
+            var1Desc->payload.replace(
+                at, needle.size(),
+                needle + "\n  <RESOURCE name=\"Acc1.pdc\" track=\"4\" type=\"PadClip\" />");
+        }
+    }
+
+    return encodeTree(tree.root);
+}
+
+void testSuite15RealPa5xStructureAndFeatures() {
+    std::printf("\n[Suite 15] Real-Pa5X synthetic structure: F1, F2, F3, F4, F7, F8 coverage\n");
+    const std::string pa5xBase = buildRealPa5xStructureSyntheticStgBytes();
+    CHECK("built real-structure Pa5X synthetic baseline (0 private bytes)", !pa5xBase.empty());
+    if (pa5xBase.empty()) {
+        return;
+    }
+
+    const fs::path workDir = makeTempWorkDir("real_pa5x");
+    const fs::path basePath = workDir / "NF12A_00_BASE.stg";
+    CHECK("F1 setup: write real-structure baseline", writeFileBytes(basePath, pa5xBase));
+
+    // F1: --help documents --allow-unvalidated requirement for real Pa5X .stg files
+    {
+        std::string helpOut;
+        const int rcHelp = runSubprocess({STG_DIFF_BIN, "--help"}, helpOut);
+        CHECK("F1: CLI --help documents --allow-unvalidated for real Pa5X .stg (tick-0 & STAGE v1 r2)",
+              rcHelp == 0 &&
+              helpOut.find("--allow-unvalidated") != std::string::npos &&
+              helpOut.find("STAGE v1 r2") != std::string::npos &&
+              helpOut.find("tick-0") != std::string::npos &&
+              helpOut.find("NATIVE_SOUND_WRITE_HOLD") != std::string::npos);
+
+        const fs::path strictJson = workDir / "strict.json";
+        std::string strictOut;
+        const int rcStrict = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+            "--json-out", strictJson.string()
+        }, strictOut);
+        CHECK("F1: strict CLI exits 5 on real-structure Pa5X .stg and writes 0 output files",
+              rcStrict == 5 && !fs::exists(strictJson));
+
+        const fs::path allowJson = workDir / "allow.json";
+        const fs::path allowMd = workDir / "allow.md";
+        std::string allowOut;
+        const int rcAllow = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", basePath.string(),
+            "--json-out", allowJson.string(), "--md-out", allowMd.string(), "--allow-unvalidated"
+        }, allowOut);
+        const std::string j = readFileBytes(allowJson);
+        CHECK("F1: --allow-unvalidated exits 0 on clean-hygiene real-structure .stg with roundTripByteExact=true",
+              rcAllow == 0 && isValidJson(j) &&
+              j.find("\"validateStgOk\": false") != std::string::npos &&
+              j.find("\"roundTripByteExact\": true") != std::string::npos &&
+              j.find("\"hygieneClean\": true") != std::string::npos);
+    }
+
+    // F3: NF-12A.2 SMF-track CV2/CV3 & sparse CV6 (empty Track 5 placeholder) + CHORD_TABLE ref separation
+    {
+        // Variant 1: Add SMF Track 2 (CV2) with note C4 & Track 3 (CV3) on Var1 Acc1, plus CV2 on Intro1 Drum
+        auto vCvTree = roottree::parse(reinterpret_cast<const uint8_t*>(pa5xBase.data()), pa5xBase.size());
+        auto* vAcc1Mid = findChild(*findChild(*findChild(*getStyleSession(vCvTree.root), "Var1.scn"), "Acc1.pdc"), "Main.mid");
+        auto* vIntroMid = findChild(*findChild(*findChild(*getStyleSession(vCvTree.root), "Intro1.scn"), "Drum.pdc"), "Main.mid");
+        CHECK("F3 setup: located Var1 Acc1 & Intro1 Drum Main.mid", vAcc1Mid != nullptr && vIntroMid != nullptr);
+
+        std::vector<build::detail::Ev> h = build::detail::head(true, 120);
+        h.push_back({24, 1, {char(0xB0), char(0), char(121)}});
+        h.push_back({24, 2, {char(0xB0), char(32), char(0)}});
+        h.push_back({24, 3, {char(0xC0), char(0)}});
+        std::vector<build::detail::Ev> n1 = {{0, 1, {char(0x90), char(60), char(100)}}, {384, 0, {char(0x80), char(60), char(64)}}};
+        std::vector<build::detail::Ev> n2 = {{0, 1, {char(0x90), char(63), char(100)}}, {384, 0, {char(0x80), char(63), char(64)}}};
+        std::vector<build::detail::Ev> n3 = {{0, 1, {char(0x90), char(67), char(100)}}, {384, 0, {char(0x80), char(67), char(64)}}};
+        vAcc1Mid->payload = build::detail::smf(1, {
+            build::detail::track(h, 1536),
+            build::detail::track(n1, 1536),
+            build::detail::track(n2, 1536),
+            build::detail::track(n3, 1536)
+        });
+        auto ih = build::detail::head(true, 120);
+        build::detail::select(ih, {120, 0, 0});
+        vIntroMid->payload = build::detail::smf(1, {
+            build::detail::track(ih, 1536),
+            build::detail::track(n1, 1536),
+            build::detail::track(n2, 1536)
+        });
+
+        const StgDiffReport rCv = diffStgBytes(pa5xBase, encodeTree(vCvTree.root));
+        bool sawVar1Cv2 = false;
+        bool sawVar1Cv3 = false;
+        bool sawIntroCv2 = false;
+        for (const auto& d : rCv.cvDiff.deltas) {
+            if (d.elementName == "Var1" && d.cvIndex == 2 && d.changeKind == "added" &&
+                d.source == "smf_track" && !d.variantEmptyPlaceholder && !d.isReferenceOnly) {
+                sawVar1Cv2 = true;
+            }
+            if (d.elementName == "Var1" && d.cvIndex == 3 && d.changeKind == "added" &&
+                d.source == "smf_track" && !d.variantEmptyPlaceholder && !d.isReferenceOnly) {
+                sawVar1Cv3 = true;
+            }
+            if (d.elementName == "Intro1" && d.cvIndex == 2 && d.changeKind == "added" &&
+                d.source == "smf_track" && !d.variantEmptyPlaceholder) {
+                sawIntroCv2 = true;
+            }
+        }
+        bool var1PerElemOk = false;
+        for (const auto& pe : rCv.cvDiff.perElement) {
+            if (pe.elementName == "Var1" && pe.changed &&
+                pe.baselineCvIndices == std::vector<int>({1}) &&
+                pe.variantCvIndices == std::vector<int>({1, 2, 3})) {
+                var1PerElemOk = true;
+            }
+        }
+        CHECK("F3 (NF-12A.2): SMF tracks 2/3 in Var1 & track 2 in Intro1 detected as smf_track CVs",
+              sawVar1Cv2 && sawVar1Cv3 && sawIntroCv2 && var1PerElemOk && isValidJson(formatStgDiffJson(rCv)));
+
+        // Variant 2: Sparse CV6 with empty placeholder tracks 2..5 (Track 5 empty!) and recorded notes on Track 6
+        auto vSparseTree = roottree::parse(reinterpret_cast<const uint8_t*>(pa5xBase.data()), pa5xBase.size());
+        auto* vSparseMid = findChild(*findChild(*findChild(*getStyleSession(vSparseTree.root), "Var1.scn"), "Acc1.pdc"), "Main.mid");
+        vSparseMid->payload = build::detail::smf(1, {
+            build::detail::track(h, 1536),
+            build::detail::track(n1, 1536),
+            build::detail::notesTrack({}, 1536), // Track 2 empty placeholder
+            build::detail::notesTrack({}, 1536), // Track 3 empty placeholder
+            build::detail::notesTrack({}, 1536), // Track 4 empty placeholder
+            build::detail::notesTrack({}, 1536), // Track 5 empty placeholder
+            build::detail::track(n2, 1536)       // Track 6 recorded CV6
+        });
+        const StgDiffReport rSparse = diffStgBytes(pa5xBase, encodeTree(vSparseTree.root));
+        bool sawTrack5Empty = false;
+        bool sawTrack6Recorded = false;
+        for (const auto& d : rSparse.cvDiff.deltas) {
+            if (d.elementName == "Var1" && d.cvIndex == 5 && d.source == "smf_track" &&
+                d.changeKind == "added" && d.variantEmptyPlaceholder) {
+                sawTrack5Empty = true;
+            }
+            if (d.elementName == "Var1" && d.cvIndex == 6 && d.source == "smf_track" &&
+                d.changeKind == "added" && !d.variantEmptyPlaceholder) {
+                sawTrack6Recorded = true;
+            }
+        }
+        bool sparsePerElemOk = false;
+        for (const auto& pe : rSparse.cvDiff.perElement) {
+            if (pe.elementName == "Var1" && pe.changed &&
+                pe.baselineCvIndices == std::vector<int>({1}) &&
+                pe.variantCvIndices == std::vector<int>({1, 6})) {
+                sparsePerElemOk = true;
+            }
+        }
+        const std::string sparseJson = formatStgDiffJson(rSparse);
+        CHECK("F3 (sparse CV6): empty Track 5 flagged emptyPlaceholder=true, Track 6 recorded, perElement=[1,6]",
+              sawTrack5Empty && sawTrack6Recorded && sparsePerElemOk && isValidJson(sparseJson) &&
+              sparseJson.find("\"variantEmptyPlaceholder\": true") != std::string::npos);
+
+        // Variant 3 (NF-12A.1): CHORD_TABLE/Min@cv "1" -> "2" without recording a CV2 SMF track
+        auto vCtTree = roottree::parse(reinterpret_cast<const uint8_t*>(pa5xBase.data()), pa5xBase.size());
+        auto* vAcc1Desc = findChild(*findChild(*findChild(*getStyleSession(vCtTree.root), "Var1.scn"), "Acc1.pdc"), "ClipDescription.xml");
+        const size_t minPos = vAcc1Desc->payload.find("<Min cv=\"1\" />");
+        CHECK("F3/F7 setup: found CHORD_TABLE Min@cv", minPos != std::string::npos);
+        vAcc1Desc->payload.replace(minPos, 14, "<Min cv=\"2\" />");
+
+        const StgDiffReport rCt = diffStgBytes(pa5xBase, encodeTree(vCtTree.root));
+        bool sawTrackedChordTableParam = false;
+        for (const auto& d : rCt.parameterDiff.deltas) {
+            if (d.elementPath == "CLIP::PARAMS::CHORD_TABLE::Min::@cv" &&
+                d.baselineValue == "1" && d.variantValue == "2" && d.isTrackedNativeParam) {
+                sawTrackedChordTableParam = true;
+            }
+        }
+        bool sawChordTableRefCv = false;
+        for (const auto& d : rCt.cvDiff.deltas) {
+            if (d.elementName == "Var1" && d.cvIndex == 2 && d.source == "chord_table_ref" && d.isReferenceOnly) {
+                sawChordTableRefCv = true;
+            }
+        }
+        bool var1CvCountUnchanged = false;
+        for (const auto& el : rCt.elementDiff.elements) {
+            if (el.name == "Var1" && el.baseline.cvCount == 1u && el.variant.cvCount == 1u) {
+                var1CvCountUnchanged = true;
+            }
+        }
+        CHECK("F3/F7 (NF-12A.1): CHORD_TABLE/Min@cv tracked=true, source=chord_table_ref, recorded cvCount stays 1",
+              sawTrackedChordTableParam && sawChordTableRefCv && var1CvCountUnchanged);
+    }
+
+    // F7: NF-12A.3 real Pa5X tag tracking across Acc1, StyleClip, ChordSeq.csc, and KbdSet1.ksc
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(pa5xBase.data()), pa5xBase.size());
+        auto* accDesc = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Var1.scn"), "Acc1.pdc"), "ClipDescription.xml");
+        accDesc->payload =
+            "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+            "<CLIP version=\"0\" release=\"3\">\n"
+            "  <PARAMS>\n"
+            "    <Loop length=\"1536\" number=\"0\" />\n"
+            "    <Pattern type=\"Guitar\" />\n"
+            "    <NTR value=\"1\" />\n"
+            "    <NTT value=\"2\" />\n"
+            "    <WrapAroundDegree value=\"1\" />\n"
+            "    <KeyLow value=\"48\" />\n"
+            "    <KeyHigh value=\"72\" />\n"
+            "    <KeyRange enabled=\"1\" />\n"
+            "    <Capo value=\"2\" />\n"
+            "    <StringLow value=\"40\" />\n"
+            "    <StringHigh value=\"76\" />\n"
+            "    <HumanizeGuitar value=\"1\" />\n"
+            "    <ORIGINAL_CHORD>\n"
+            "      <CV1 root=\"0\" chord=\"Maj7\" />\n"
+            "    </ORIGINAL_CHORD>\n"
+            "    <CHORD_TABLE>\n"
+            "      <Maj cv=\"1\" />\n"
+            "      <Min cv=\"1\" />\n"
+            "    </CHORD_TABLE>\n"
+            "  </PARAMS>\n"
+            "</CLIP>\n";
+
+        auto* mainSsn = findChild(vTree.root, "Main.ssn");
+        auto* kbdDesc = findChild(*findChild(*findChild(*mainSsn, "KbdSet1.scn"), "Upper1.ksc"), "ClipDescription.xml");
+        const size_t biPos = kbdDesc->payload.find("bassinversion=\"0\"");
+        CHECK("F7 setup: found KbdSet1 KeyboardProcessing@bassinversion", biPos != std::string::npos);
+        kbdDesc->payload.replace(biPos, 17, "bassinversion=\"1\"");
+
+        auto* stc = findChild(*findChild(*mainSsn, "SongStyle1.scn"), "Synthetic.stc");
+        auto* stcDesc = stc ? findChild(*stc, "ClipDescription.xml") : nullptr;
+        CHECK("F7 setup: found StyleClip ClipDescription.xml", stcDesc != nullptr);
+        if (stcDesc != nullptr) {
+            stcDesc->payload =
+                "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+                "<CLIP version=\"0\" release=\"6\">\n"
+                "  <PARAMS>\n"
+                "    <Tempo value=\"128\" />\n"
+                "    <Signature numerator=\"3\" denominator=\"2\" />\n"
+                "    <ChordFollow value=\"1\" />\n"
+                "    <LimitKeyRange acc1=\"1\" />\n"
+                "  </PARAMS>\n"
+                "</CLIP>\n";
+        }
+        auto* cscDesc = findChild(*findChild(*stc, "ChordSeq.csc"), "ClipDescription.xml");
+        cscDesc->payload =
+            "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n"
+            "<CLIP version=\"0\" release=\"1\">\n"
+            "  <PARAMS>\n"
+            "    <OriginalKey value=\"G\" />\n"
+            "  </PARAMS>\n"
+            "</CLIP>\n";
+
+        const StgDiffReport r = diffStgBytes(pa5xBase, encodeTree(vTree.root));
+        const std::vector<std::string> expectedTrackedPaths = {
+            "CLIP::PARAMS::Loop::@number",
+            "CLIP::PARAMS::Pattern::@type",
+            "CLIP::PARAMS::NTR::@value",
+            "CLIP::PARAMS::NTT::@value",
+            "CLIP::PARAMS::WrapAroundDegree::@value",
+            "CLIP::PARAMS::KeyLow::@value",
+            "CLIP::PARAMS::KeyHigh::@value",
+            "CLIP::PARAMS::KeyRange::@enabled",
+            "CLIP::PARAMS::Capo::@value",
+            "CLIP::PARAMS::StringLow::@value",
+            "CLIP::PARAMS::StringHigh::@value",
+            "CLIP::PARAMS::HumanizeGuitar::@value",
+            "CLIP::PARAMS::ORIGINAL_CHORD::CV1::@chord",
+            "CLIP::PARAMS::KeyboardProcessing::@bassinversion",
+            "CLIP::PARAMS::ChordFollow::@value",
+            "CLIP::PARAMS::LimitKeyRange::@acc1",
+            "CLIP::PARAMS::Tempo::@value",
+            "CLIP::PARAMS::Signature::@numerator",
+            "CLIP::PARAMS::OriginalKey::@value"
+        };
+        bool allTrackedFound = true;
+        for (const auto& ep : expectedTrackedPaths) {
+            bool matched = false;
+            for (const auto& d : r.parameterDiff.deltas) {
+                if (d.elementPath == ep && d.isTrackedNativeParam) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                std::fprintf(stderr, "    missing tracked param path: %s\n", ep.c_str());
+                allTrackedFound = false;
+            }
+        }
+        CHECK("F7 (NF-12A.3): all 19 real Pa5X native params (incl. ancestors ORIGINAL_CHORD/CHORD_TABLE & KbdSet .ksc) tracked=true",
+              allTrackedFound && isValidJson(formatStgDiffJson(r)));
+    }
+
+    // F4 (NF-12A.4): tick-24 CC7/CC10/CC11 + PC paired deltas with sysex=0, visible in BOTH JSON & Markdown
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(pa5xBase.data()), pa5xBase.size());
+        auto* accMid = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Var1.scn"), "Acc1.pdc"), "Main.mid");
+
+        std::vector<uint8_t> block0220(87, 0x00u);
+        block0220[0] = 0x42u; block0220[1] = 0x7Fu; block0220[2] = 0x78u; block0220[3] = 0x02u; block0220[4] = 0x20u;
+        block0220.back() = 0xF7u;
+
+        std::vector<build::detail::Ev> accHead = build::detail::head(true, 120);
+        accHead.push_back({0, 5, makeSmfSysexEvent(block0220)});
+        accHead.push_back({24, 1, {char(0xB0), char(0), char(121)}});
+        accHead.push_back({24, 2, {char(0xB0), char(32), char(0)}});
+        accHead.push_back({24, 3, {char(0xC0), char(5)}});           // PC 0 -> 5
+        accHead.push_back({24, 4, {char(0xB0), char(7), char(80)}}); // CC7 100 -> 80
+        accHead.push_back({24, 5, {char(0xB0), char(10), char(96)}});// CC10 64 -> 96
+        accHead.push_back({24, 6, {char(0xB0), char(11), char(64)}});// CC11 95 -> 64
+        accHead.push_back({24, 7, makeSmfSysexEvent({0x42, 0x7F, 0x78, 0x06, 0x01, 0x00, 0x40, 0xF7})});
+
+        std::vector<build::detail::Ev> cv1Notes = {
+            {0, 1, {char(0x90), char(60), char(100)}},
+            {384, 0, {char(0x80), char(60), char(64)}}
+        };
+        accMid->payload = build::detail::smf(1, {build::detail::track(accHead, 1536), build::detail::track(cv1Notes, 1536)});
+
+        const StgDiffReport r = diffStgBytes(pa5xBase, encodeTree(vTree.root));
+        bool sawCc7 = false, sawCc10 = false, sawCc11 = false, sawPc = false, sawRawChannelDeltas = false;
+        for (const auto& ld : r.midiSysexDiff.leafDiffs) {
+            if (ld.leafPath.find("Acc1.pdc::Main.mid") != std::string::npos) {
+                sawRawChannelDeltas = (ld.ccAdded == 3u && ld.ccRemoved == 3u && ld.pcAdded == 1u && ld.pcRemoved == 1u);
+                for (const auto& pd : ld.pairedControllerDeltas) {
+                    if (pd.changeKind == "cc_changed" && pd.trackIdx == 0 && pd.absTick == 24 && pd.channel == 1) {
+                        if (pd.controller == 7 && pd.baselineValue == 100 && pd.variantValue == 80) { sawCc7 = true; }
+                        if (pd.controller == 10 && pd.baselineValue == 64 && pd.variantValue == 96) { sawCc10 = true; }
+                        if (pd.controller == 11 && pd.baselineValue == 95 && pd.variantValue == 64) { sawCc11 = true; }
+                    }
+                    if (pd.changeKind == "pc_changed" && pd.trackIdx == 0 && pd.absTick == 24 &&
+                        pd.channel == 1 && pd.controller == -1 && pd.baselineValue == 0 && pd.variantValue == 5) {
+                        sawPc = true;
+                    }
+                }
+            }
+        }
+        const std::string json = formatStgDiffJson(r);
+        const std::string md = formatStgDiffMarkdown(r);
+        CHECK("F4 (NF-12A.4): tick-24 CC7/CC10/CC11 cc_changed + pc_changed with sysex=0 in JSON & Markdown",
+              r.midiSysexDiff.totalSysexDeltas == 0u &&
+              sawCc7 && sawCc10 && sawCc11 && sawPc && sawRawChannelDeltas &&
+              isValidJson(json) &&
+              json.find("\"pairedControllerDeltas\"") != std::string::npos &&
+              md.find("`cc_changed`") != std::string::npos &&
+              md.find("`CC7`") != std::string::npos &&
+              md.find("`100 -> 80`") != std::string::npos &&
+              md.find("`CC10`") != std::string::npos &&
+              md.find("`64 -> 96`") != std::string::npos &&
+              md.find("`CC11`") != std::string::npos &&
+              md.find("`95 -> 64`") != std::string::npos &&
+              md.find("`pc_changed`") != std::string::npos);
+    }
+
+    // F2: Korg SysEx family headers (42 7F 78 06 01 / 02 20 / 02 10 / 02 30 / 42 3F 78 01 00/01) + offset base "F0"
+    // + deterministic cascade on insertion inside 22 tick-0 78 02 20 blocks
+    {
+        auto bTree = roottree::parse(reinterpret_cast<const uint8_t*>(pa5xBase.data()), pa5xBase.size());
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(pa5xBase.data()), pa5xBase.size());
+        auto* bMid = findChild(*findChild(*findChild(*getStyleSession(bTree.root), "Var1.scn"), "Acc1.pdc"), "Main.mid");
+        auto* vMid = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Var1.scn"), "Acc1.pdc"), "Main.mid");
+
+        auto makeKorgBlock = [](uint8_t fmt, uint8_t b4, uint8_t b5, size_t totalLogicalLen, uint8_t payloadTag) {
+            std::vector<uint8_t> body(totalLogicalLen - 1u, 0x00u);
+            body[0] = 0x42u;
+            body[1] = fmt;
+            body[2] = 0x78u;
+            body[3] = b4;
+            body[4] = b5;
+            if (body.size() > 6u) {
+                body[5] = payloadTag;
+            }
+            body.back() = 0xF7u;
+            return makeSmfSysexEvent(body);
+        };
+
+        std::vector<build::detail::Ev> bHead = build::detail::head(true, 120);
+        std::vector<build::detail::Ev> vHead = build::detail::head(true, 120);
+        // 22 tick-0 42 7F 78 02 20 blocks in baseline; insert 1 extra at front in variant (23 blocks -> cascade)
+        vHead.push_back({0, 1, makeKorgBlock(0x7Fu, 0x02u, 0x20u, 88u, 0x7Eu)});
+        for (int idx = 0; idx < 22; ++idx) {
+            const std::string blk = makeKorgBlock(0x7Fu, 0x02u, 0x20u, 88u, static_cast<uint8_t>(idx + 1));
+            bHead.push_back({0, 2 + idx, blk});
+            vHead.push_back({0, 2 + idx, blk});
+        }
+        // Tick-24 42 7F 78 06 01 modified at logical offset 7 (base F0): 0x40 -> 0x41
+        bHead.push_back({24, 1, makeSmfSysexEvent({0x42, 0x7F, 0x78, 0x06, 0x01, 0x00, 0x40, 0xF7})});
+        vHead.push_back({24, 1, makeSmfSysexEvent({0x42, 0x7F, 0x78, 0x06, 0x01, 0x00, 0x41, 0xF7})});
+        // Add remaining corpus families at distinct ticks to verify header recognition
+        vHead.push_back({48, 1, makeKorgBlock(0x7Fu, 0x02u, 0x10u, 88u, 0x11u)});
+        vHead.push_back({72, 1, makeKorgBlock(0x7Fu, 0x02u, 0x30u, 85u, 0x22u)});
+        vHead.push_back({96, 1, makeKorgBlock(0x3Fu, 0x01u, 0x00u, 10u, 0x33u)});
+        vHead.push_back({120, 1, makeKorgBlock(0x3Fu, 0x01u, 0x01u, 10u, 0x44u)});
+
+        std::vector<build::detail::Ev> cv1Notes = {{0, 1, {char(0x90), char(60), char(100)}}, {384, 0, {char(0x80), char(60), char(64)}}};
+        bMid->payload = build::detail::smf(1, {build::detail::track(bHead, 1536), build::detail::track(cv1Notes, 1536)});
+        vMid->payload = build::detail::smf(1, {build::detail::track(vHead, 1536), build::detail::track(cv1Notes, 1536)});
+
+        const StgDiffReport r = diffStgBytes(encodeTree(bTree.root), encodeTree(vTree.root));
+        bool saw0601 = false, saw0210 = false, saw0230 = false, saw0100 = false, saw0101 = false;
+        size_t cascade0220Mod = 0;
+        size_t cascade0220Add = 0;
+        for (const auto& ld : r.midiSysexDiff.leafDiffs) {
+            if (ld.leafPath.find("Acc1.pdc::Main.mid") == std::string::npos) {
+                continue;
+            }
+            for (const auto& sd : ld.sysexDeltas) {
+                if (sd.absTick == 24 && sd.changeKind == "modified" &&
+                    sd.subtypeId == "0x78" &&
+                    sd.korgHeader == "42 7F 78 06 01" &&
+                    sd.changedByteOffsetBase == "F0" &&
+                    sd.changedByteOffsets == std::vector<size_t>{7u}) {
+                    saw0601 = true;
+                }
+                if (sd.absTick == 0 && sd.korgHeader == "42 7F 78 02 20" && sd.changedByteOffsetBase == "F0") {
+                    if (sd.changeKind == "modified") { ++cascade0220Mod; }
+                    if (sd.changeKind == "added") { ++cascade0220Add; }
+                }
+                if (sd.absTick == 48 && sd.korgHeader == "42 7F 78 02 10" && sd.changeKind == "added") { saw0210 = true; }
+                if (sd.absTick == 72 && sd.korgHeader == "42 7F 78 02 30" && sd.changeKind == "added") { saw0230 = true; }
+                if (sd.absTick == 96 && sd.korgHeader == "42 3F 78 01 00" && sd.changeKind == "added") { saw0100 = true; }
+                if (sd.absTick == 120 && sd.korgHeader == "42 3F 78 01 01" && sd.changeKind == "added") { saw0101 = true; }
+            }
+        }
+        const std::string json = formatStgDiffJson(r);
+        const std::string md = formatStgDiffMarkdown(r);
+        CHECK("F2: Korg family korgHeader + subtypeId=0x78 + changedByteOffsetBase=F0 + offset 7 & 22-block cascade",
+              saw0601 && saw0210 && saw0230 && saw0100 && saw0101 &&
+              cascade0220Mod == 22u && cascade0220Add == 1u &&
+              isValidJson(json) &&
+              json.find("\"korgHeader\": \"42 7F 78 06 01\"") != std::string::npos &&
+              json.find("\"changedByteOffsetBase\": \"F0\"") != std::string::npos &&
+              md.find("`42 7F 78 06 01`") != std::string::npos &&
+              md.find("base=F0") != std::string::npos);
+    }
+
+    // F8: poly_aftertouch (0xA0), channel_pressure (0xD0), and non-tempo/non-timesig SMF meta events (ZERO raw text!)
+    {
+        auto bTree = roottree::parse(reinterpret_cast<const uint8_t*>(pa5xBase.data()), pa5xBase.size());
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(pa5xBase.data()), pa5xBase.size());
+        auto* vMid = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Var1.scn"), "Acc1.pdc"), "Main.mid");
+
+        const std::string secretMetaText = "SECRET_PRIVATE_META_NAME_NEVER_LEAK";
+        std::vector<build::detail::Ev> h = build::detail::head(true, 120);
+        h.push_back({0, 4, makeSmfMetaEvent(0x03u, secretMetaText)});
+        h.push_back({0, 5, makeSmfMetaEvent(0x59u, std::string("\x02\x00", 2))}); // Key Signature: D major
+        std::vector<build::detail::Ev> n1 = {
+            {0, 1, {char(0x90), char(60), char(100)}},
+            {120, 1, {char(0xA0), char(60), char(77)}}, // Poly Aftertouch
+            {240, 1, {char(0xD0), char(88)}},           // Channel Pressure
+            {384, 0, {char(0x80), char(60), char(64)}}
+        };
+        vMid->payload = build::detail::smf(1, {build::detail::track(h, 1536), build::detail::track(n1, 1536)});
+
+        const StgDiffReport r = diffStgBytes(encodeTree(bTree.root), encodeTree(vTree.root));
+        bool sawPolyAt = false, sawChPress = false, sawMeta03 = false, sawMeta59 = false;
+        for (const auto& ld : r.midiSysexDiff.leafDiffs) {
+            if (ld.leafPath.find("Acc1.pdc::Main.mid") == std::string::npos) {
+                continue;
+            }
+            for (const auto& cd : ld.channelEventDeltas) {
+                if (cd.kind == "poly_aftertouch" && cd.changeKind == "added" &&
+                    cd.absTick == 120 && cd.data1 == 60 && cd.data2 == 77) {
+                    sawPolyAt = true;
+                }
+                if (cd.kind == "channel_pressure" && cd.changeKind == "added" &&
+                    cd.absTick == 240 && cd.data1 == 88 && cd.data2 == 0) {
+                    sawChPress = true;
+                }
+            }
+            for (const auto& mdEv : ld.metaEventDeltas) {
+                if (mdEv.changeKind == "added" && mdEv.metaType == 0x03u && mdEv.metaTypeHex == "0x03" &&
+                    mdEv.payloadLength == secretMetaText.size() && mdEv.payloadSha256Prefix.size() == 16u) {
+                    sawMeta03 = true;
+                }
+                if (mdEv.changeKind == "added" && mdEv.metaType == 0x59u && mdEv.metaTypeHex == "0x59" &&
+                    mdEv.payloadLength == 2u && mdEv.payloadSha256Prefix.size() == 16u) {
+                    sawMeta59 = true;
+                }
+            }
+        }
+        const std::string json = formatStgDiffJson(r);
+        const std::string md = formatStgDiffMarkdown(r);
+        CHECK("F8: poly_aftertouch (0xA0), channel_pressure (0xD0), and structural meta events (0x03/0x59) with ZERO raw meta text leak",
+              sawPolyAt && sawChPress && sawMeta03 && sawMeta59 &&
+              isValidJson(json) && isValidUtf8(md) &&
+              json.find(secretMetaText) == std::string::npos &&
+              md.find(secretMetaText) == std::string::npos &&
+              json.find("\"polyAftertouchAdded\": 1") != std::string::npos &&
+              json.find("\"channelPressureAdded\": 1") != std::string::npos &&
+              json.find("\"metaEventDiffCount\": 2") != std::string::npos);
+    }
+
+    std::error_code ec;
+    fs::remove_all(workDir, ec);
+}
+
+void testSuite16AdversarialBoundsAndPerformance(const std::string& baseBytes) {
+    std::printf("\n[Suite 16] Adversarial bounds: R1 dense MIDI leaf cap & R2 40k User-bank O(N) performance\n");
+    const fs::path workDir = makeTempWorkDir("adv_bounds");
+    const fs::path basePath = workDir / "base.stg";
+    CHECK("Bounds setup: write baseline", writeFileBytes(basePath, baseBytes));
+
+    // R1: Dense running-status CC leaf exceeding kMaxChannelEventsPerLeaf fails closed cleanly via MIDI_PARSE_FAILED
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* vMid = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Var1.scn"), "Drum.pdc"), "Main.mid");
+
+        const size_t eventCount = kMaxChannelEventsPerLeaf + 64u;
+        std::string trackPayload;
+        trackPayload.reserve(eventCount * 3u + 16u);
+        // First CC establishes running status 0xB0
+        trackPayload.push_back(static_cast<char>(0x00u));
+        trackPayload.push_back(static_cast<char>(0xB0u));
+        trackPayload.push_back(static_cast<char>(74));
+        trackPayload.push_back(static_cast<char>(64));
+        // Remaining events use 3-byte running status (delta=0, cc=74, val)
+        for (size_t i = 1; i < eventCount; ++i) {
+            trackPayload.push_back(static_cast<char>(0x00u));
+            trackPayload.push_back(static_cast<char>(74));
+            trackPayload.push_back(static_cast<char>(i & 0x7Fu));
+        }
+        // End of Track
+        trackPayload.push_back(static_cast<char>(0x00u));
+        trackPayload.push_back(static_cast<char>(0xFFu));
+        trackPayload.push_back(static_cast<char>(0x2Fu));
+        trackPayload.push_back(static_cast<char>(0x00u));
+
+        std::string smf;
+        smf.reserve(14u + 8u + trackPayload.size());
+        smf.append("MThd", 4);
+        smf.append("\x00\x00\x00\x06\x00\x00\x00\x01\x01\x80", 10);
+        smf.append("MTrk", 4);
+        const uint32_t trkLen = static_cast<uint32_t>(trackPayload.size());
+        smf.push_back(static_cast<char>((trkLen >> 24) & 0xFFu));
+        smf.push_back(static_cast<char>((trkLen >> 16) & 0xFFu));
+        smf.push_back(static_cast<char>((trkLen >> 8) & 0xFFu));
+        smf.push_back(static_cast<char>(trkLen & 0xFFu));
+        smf.append(trackPayload);
+
+        vMid->payload = std::move(smf);
+        const std::string denseBytes = encodeTree(vTree.root);
+
+        const StgDiffReport r = diffStgBytes(baseBytes, denseBytes);
+        bool sawCapFail = false;
+        for (const auto& v : r.hygiene.violations) {
+            if (v.side == "variant" && v.category == "MIDI_PARSE_FAILED" &&
+                v.detail.find("per-leaf limit") != std::string::npos) {
+                sawCapFail = true;
+            }
+        }
+        CHECK("R1: dense CC leaf exceeding kMaxChannelEventsPerLeaf fails closed via MIDI_PARSE_FAILED (zero OOM)",
+              !r.hygiene.clean && sawCapFail && isValidJson(formatStgDiffJson(r)));
+
+        const fs::path densePath = workDir / "dense_cc.stg";
+        const fs::path denseJson = workDir / "dense_cc.json";
+        CHECK("R1: write dense CC .stg", writeFileBytes(densePath, denseBytes));
+        std::string out;
+        const int rc = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", densePath.string(),
+            "--json-out", denseJson.string(), "--allow-unvalidated"
+        }, out);
+        CHECK("R1: CLI fails closed (exit 4, 0 outputs) on dense CC leaf even with --allow-unvalidated",
+              rc == 4 && !fs::exists(denseJson));
+    }
+
+    // R2: 40,000 unique User-bank events complete in < 1000 ms with capped details (256) & accurate totalViolationCount
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* vMid = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Var1.scn"), "Drum.pdc"), "Main.mid");
+
+        constexpr size_t kUbEvents = 40000u;
+        std::string trackPayload;
+        trackPayload.reserve(kUbEvents * 3u + 32u);
+        // Tick 0: CC0 = 121 (User-bank MSB)
+        trackPayload.push_back(static_cast<char>(0x00u));
+        trackPayload.push_back(static_cast<char>(0xB0u));
+        trackPayload.push_back(static_cast<char>(0));
+        trackPayload.push_back(static_cast<char>(121));
+        // 40,000 unique ticks of CC32 = 64 (User-bank LSB, running status 0xB0)
+        for (size_t i = 0; i < kUbEvents; ++i) {
+            trackPayload.push_back(static_cast<char>(0x01u)); // delta = 1 tick -> unique tick per event
+            trackPayload.push_back(static_cast<char>(32));
+            trackPayload.push_back(static_cast<char>(64));
+        }
+        // End of Track
+        trackPayload.push_back(static_cast<char>(0x00u));
+        trackPayload.push_back(static_cast<char>(0xFFu));
+        trackPayload.push_back(static_cast<char>(0x2Fu));
+        trackPayload.push_back(static_cast<char>(0x00u));
+
+        std::string smf;
+        smf.reserve(14u + 8u + trackPayload.size());
+        smf.append("MThd", 4);
+        smf.append("\x00\x00\x00\x06\x00\x00\x00\x01\x01\x80", 10);
+        smf.append("MTrk", 4);
+        const uint32_t trkLen = static_cast<uint32_t>(trackPayload.size());
+        smf.push_back(static_cast<char>((trkLen >> 24) & 0xFFu));
+        smf.push_back(static_cast<char>((trkLen >> 16) & 0xFFu));
+        smf.push_back(static_cast<char>((trkLen >> 8) & 0xFFu));
+        smf.push_back(static_cast<char>(trkLen & 0xFFu));
+        smf.append(trackPayload);
+
+        vMid->payload = std::move(smf);
+        const std::string ubFloodBytes = encodeTree(vTree.root);
+
+        const auto t0 = std::chrono::steady_clock::now();
+        const StgDiffReport r = diffStgBytes(baseBytes, ubFloodBytes);
+        const auto t1 = std::chrono::steady_clock::now();
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+        std::printf("  INFO: R2 40,000 User-bank events analyzed in %lld ms (totalViolations=%zu, stored=%zu)\n",
+                    static_cast<long long>(elapsedMs), r.hygiene.totalViolationCount, r.hygiene.violations.size());
+
+        const std::string json = formatStgDiffJson(r);
+        CHECK("R2: 40,000 User-bank events complete in < 1000 ms with capped details (256) & exact total count",
+              !r.hygiene.clean &&
+              elapsedMs < 1000 &&
+              r.hygiene.violations.size() == kMaxHygieneViolationsStored &&
+              r.hygiene.violationsTruncated &&
+              r.hygiene.totalViolationCount == kUbEvents &&
+              isValidJson(json) &&
+              json.find("\"totalViolationCount\": 40000") != std::string::npos &&
+              json.find("\"violationsTruncated\": true") != std::string::npos &&
+              json.find("\"hygieneViolationCount\": 40000") != std::string::npos);
+
+        const fs::path ubPath = workDir / "ub_flood_40k.stg";
+        const fs::path ubJson = workDir / "ub_flood_40k.json";
+        CHECK("R2: write 40k User-bank .stg", writeFileBytes(ubPath, ubFloodBytes));
+        std::string out;
+        const auto c0 = std::chrono::steady_clock::now();
+        const int rc = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", ubPath.string(),
+            "--json-out", ubJson.string(), "--allow-unvalidated"
+        }, out);
+        const auto c1 = std::chrono::steady_clock::now();
+        const auto cliMs = std::chrono::duration_cast<std::chrono::milliseconds>(c1 - c0).count();
+        CHECK("R2: CLI fails closed (exit 4, 0 outputs) on 40k User-bank flood in < 1000 ms with bounded stderr",
+              rc == 4 && !fs::exists(ubJson) && cliMs < 1000 &&
+              out.find("additional violation(s) omitted") != std::string::npos &&
+              out.size() < 128u * 1024u);
+    }
+
+    std::error_code ec;
+    fs::remove_all(workDir, ec);
+}
+
+void testSuite17BackwardsCompatibilitySchemaV1() {
+    std::printf("\n[Suite 17] Backwards-compatibility check for run_nf12a_ingest.py schema /1 keys\n");
+    const std::string pa5xBase = buildRealPa5xStructureSyntheticStgBytes();
+    auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(pa5xBase.data()), pa5xBase.size());
+    auto* accDesc = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Var1.scn"), "Acc1.pdc"), "ClipDescription.xml");
+    const size_t pos = accDesc->payload.find("<NTT value=\"1\" />");
+    if (pos != std::string::npos) {
+        accDesc->payload.replace(pos, 17, "<NTT value=\"2\" />");
+    }
+    const StgDiffReport r = diffStgBytes(pa5xBase, encodeTree(vTree.root));
+    const std::string json = formatStgDiffJson(r);
+
+    const std::vector<std::string> requiredKeys = {
+        "\"schemaVersion\": \"aiarranger-nf12a-stg-diff/1\"",
+        "\"evidence_value_encoding\": \"bijective-percent-v1\"",
+        "\"confirmedObservations\"",
+        "\"summary\"",
+        "\"rootTreeDiffCount\"",
+        "\"xmlDiffCount\"",
+        "\"opaqueBinaryDiffCount\"",
+        "\"parameterDiffCount\"",
+        "\"elementDiffCount\"",
+        "\"cvDiffCount\"",
+        "\"timingDiffCount\"",
+        "\"resourceRefDiffCount\"",
+        "\"midiEventDiffCount\"",
+        "\"sysexDiffCount\"",
+        "\"totalDiffCount\"",
+        "\"hygieneClean\"",
+        "\"hygieneViolationCount\"",
+        "\"hygiene\"",
+        "\"clean\"",
+        "\"violations\"",
+        "\"validationAndRoundTrip\"",
+        "\"roundTripByteExact\"",
+        "\"validateStgOk\"",
+        "\"rootTreeDiff\"",
+        "\"xmlDiff\"",
+        "\"changes\"",
+        "\"opaqueBinaryDiffs\"",
+        "\"parameterDiff\"",
+        "\"leafPath\"",
+        "\"elementPath\"",
+        "\"paramName\"",
+        "\"changeKind\"",
+        "\"baselineValue\"",
+        "\"variantValue\"",
+        "\"elementDiff\"",
+        "\"changedElementCount\"",
+        "\"extraScenes\"",
+        "\"cvDiff\"",
+        "\"timingDiff\"",
+        "\"leafDiffs\"",
+        "\"resourceRefDiff\"",
+        "\"midiSysexDiff\"",
+        "\"totalSysexDeltas\"",
+        "\"totalChannelEventDeltas\""
+    };
+    bool allPresent = isValidJson(json);
+    for (const auto& k : requiredKeys) {
+        if (json.find(k) == std::string::npos) {
+            std::fprintf(stderr, "    missing schema/1 key: %s\n", k.c_str());
+            allPresent = false;
+        }
+    }
+    CHECK("Schema /1 compatibility: all keys consumed by run_nf12a_ingest.py remain present & valid", allPresent);
+}
+
 } // namespace
 
 int main() {
@@ -2737,6 +3593,9 @@ int main() {
     testSuite12Round5ReviewRegressions(baseBytes);
     testSuite13Round6ReviewRegressions(baseBytes);
     testSuite14Round7ReviewRegressions(baseBytes);
+    testSuite15RealPa5xStructureAndFeatures();
+    testSuite16AdversarialBoundsAndPerformance(baseBytes);
+    testSuite17BackwardsCompatibilitySchemaV1();
 
     std::printf("\n=== Summary: %d passed, %d failed ===\n", g_passes, g_failures);
     return g_failures == 0 ? 0 : 1;
