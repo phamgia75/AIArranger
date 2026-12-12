@@ -745,7 +745,7 @@ void printUsage(std::ostream& os) {
        << "Epistemic status: NF-12A DIFFERENTIAL EVIDENCE ONLY (hardwareVerified=false, l3Status=NOT_TESTED).\n"
        << "NATIVE_SOUND_WRITE_HOLD=ACTIVE (User-bank, forbidden artifacts, and malformed SMF payloads always fail closed).\n"
        << "\n"
-       << "Real Pa5X .stg note (F1):\n"
+       << "Real Pa5X .stg note:\n"
        << "  Real Pa5X-saved .stg files currently require --allow-unvalidated (strict mode exits 5),\n"
        << "  because strict validateNativeStg() expects tick-0 bank/program selects and STAGE v1 r2\n"
        << "  (plus StyleClip r7 / PadClip r4) pending NF-12A Part D hardware confirmation.\n"

@@ -31,6 +31,7 @@ constexpr size_t kMaxMetaEventDeltasPerLeaf = 2048;
 constexpr size_t kMaxSysexChangedOffsets = 512;
 constexpr size_t kMaxMarkdownCcPcRows = 64;
 constexpr size_t kMaxMarkdownMetaRows = 64;
+constexpr size_t kMaxMarkdownResourceRefRows = 256;
 
 std::string toLowerAscii(std::string s) {
     for (char& c : s) {
@@ -1094,22 +1095,47 @@ struct ParsedSysexEvent {
 
 struct ParsedBankOrPcRaw {
     uint64_t absTick = 0;
-    size_t trackIdx = 0;
-    size_t fileOrder = 0;
-    int channel = 0; // 1..16
-    int cc = -1;     // 0, 32, or -1 for Program Change
-    int value = 0;
+    uint32_t trackIdx = 0;
+    uint32_t fileOrder = 0;
+    int8_t cc = -1;     // 0, 32, or -1 for Program Change
+    uint8_t channel = 0; // 1..16
+    uint8_t value = 0;
 };
 
+enum class SelectScope : uint8_t {
+    DanglingBank = 0, // "dangling_bank"
+    InClip = 1,       // "in_clip"
+    Tick0 = 2,        // "tick0"
+};
+
+const char* selectScopeName(SelectScope s) noexcept {
+    switch (s) {
+        case SelectScope::DanglingBank:
+            return "dangling_bank";
+        case SelectScope::InClip:
+            return "in_clip";
+        case SelectScope::Tick0:
+            return "tick0";
+    }
+    return "unknown";
+}
+
 struct ParsedSelectEvent {
-    std::string scope; // "tick0", "in_clip", "dangling_bank"
-    size_t trackIdx = 0;
     uint64_t absTick = 0;
-    int channel = 0;
-    int msb = -1;
-    int lsb = -1;
-    int program = -1;
+    uint32_t trackIdx = 0;
+    int16_t msb = -1;
+    int16_t lsb = -1;
+    int16_t program = -1;
+    SelectScope scope = SelectScope::InClip;
+    uint8_t channel = 0;
     bool isUserBank = false;
+};
+
+struct SideMidiBudget {
+    size_t remainingChannelEvents = kMaxTotalChannelEventsPerSide;
+    size_t remainingMetaEvents = kMaxTotalMetaEventsPerSide;
+    size_t remainingSysexEvents = kMaxTotalSysexEventsPerSide;
+    size_t remainingSelectEvents = kMaxTotalSelectEventsPerSide;
 };
 
 // Enum values ordered alphabetically by their string serialization names so multiset sort
@@ -1461,12 +1487,15 @@ struct UserBankEventCollector {
     }
 };
 
-void resolveCrossTrackBankEvents(
+// Returns false if collectSelects is true and select count exceeds maxSelects.
+bool resolveCrossTrackBankEvents(
     std::vector<ParsedBankOrPcRaw> rawBankPc,
     ParsedMidiLeaf& out,
-    UserBankEventCollector& ubCollector) {
+    UserBankEventCollector& ubCollector,
+    bool collectSelects,
+    size_t maxSelects) {
     if (rawBankPc.empty()) {
-        return;
+        return true;
     }
     std::stable_sort(rawBankPc.begin(), rawBankPc.end(), [](const ParsedBankOrPcRaw& a, const ParsedBankOrPcRaw& b) {
         return std::tie(a.absTick, a.trackIdx, a.fileOrder) < std::tie(b.absTick, b.trackIdx, b.fileOrder);
@@ -1476,46 +1505,56 @@ void resolveCrossTrackBankEvents(
     std::array<int, 17> lsb;
     std::array<bool, 17> dirtyBank;
     std::array<uint64_t, 17> lastBankTick;
-    std::array<size_t, 17> lastBankTrack;
+    std::array<uint32_t, 17> lastBankTrack;
     msb.fill(-1);
     lsb.fill(-1);
     dirtyBank.fill(false);
     lastBankTick.fill(0);
     lastBankTrack.fill(0);
 
+    bool selectCapExceeded = false;
     for (const auto& ev : rawBankPc) {
         const size_t chIdx = static_cast<size_t>(ev.channel);
         if (ev.cc == 0) {
-            msb[chIdx] = ev.value;
+            msb[chIdx] = static_cast<int>(ev.value);
             dirtyBank[chIdx] = true;
             lastBankTick[chIdx] = ev.absTick;
             lastBankTrack[chIdx] = ev.trackIdx;
             if (isUserBankAddress(msb[chIdx], lsb[chIdx])) {
-                ubCollector.recordCc(out, msb[chIdx], lsb[chIdx], ev.channel, ev.trackIdx, ev.absTick);
+                ubCollector.recordCc(out, msb[chIdx], lsb[chIdx], static_cast<int>(ev.channel),
+                                     static_cast<size_t>(ev.trackIdx), ev.absTick);
             }
         } else if (ev.cc == 32) {
-            lsb[chIdx] = ev.value;
+            lsb[chIdx] = static_cast<int>(ev.value);
             dirtyBank[chIdx] = true;
             lastBankTick[chIdx] = ev.absTick;
             lastBankTrack[chIdx] = ev.trackIdx;
             if (isUserBankAddress(msb[chIdx], lsb[chIdx])) {
-                ubCollector.recordCc(out, msb[chIdx], lsb[chIdx], ev.channel, ev.trackIdx, ev.absTick);
+                ubCollector.recordCc(out, msb[chIdx], lsb[chIdx], static_cast<int>(ev.channel),
+                                     static_cast<size_t>(ev.trackIdx), ev.absTick);
             }
         } else {
             const bool ub = isUserBankAddress(msb[chIdx], lsb[chIdx]);
-            out.selects.push_back({
-                (ev.absTick == 0) ? "tick0" : "in_clip",
-                ev.trackIdx,
-                ev.absTick,
-                ev.channel,
-                msb[chIdx],
-                lsb[chIdx],
-                ev.value,
-                ub
-            });
+            if (collectSelects) {
+                if (out.selects.size() >= maxSelects) {
+                    selectCapExceeded = true;
+                } else {
+                    out.selects.push_back({
+                        ev.absTick,
+                        ev.trackIdx,
+                        static_cast<int16_t>(msb[chIdx]),
+                        static_cast<int16_t>(lsb[chIdx]),
+                        static_cast<int16_t>(ev.value),
+                        (ev.absTick == 0) ? SelectScope::Tick0 : SelectScope::InClip,
+                        ev.channel,
+                        ub
+                    });
+                }
+            }
             dirtyBank[chIdx] = false;
             if (ub) {
-                ubCollector.recordPc(out, msb[chIdx], lsb[chIdx], ev.value, ev.channel, ev.trackIdx, ev.absTick);
+                ubCollector.recordPc(out, msb[chIdx], lsb[chIdx], static_cast<int>(ev.value),
+                                     static_cast<int>(ev.channel), static_cast<size_t>(ev.trackIdx), ev.absTick);
             }
         }
     }
@@ -1524,21 +1563,28 @@ void resolveCrossTrackBankEvents(
         const size_t chIdx = static_cast<size_t>(ch);
         if (dirtyBank[chIdx]) {
             const bool ub = isUserBankAddress(msb[chIdx], lsb[chIdx]);
-            out.selects.push_back({
-                "dangling_bank",
-                lastBankTrack[chIdx],
-                lastBankTick[chIdx],
-                ch,
-                msb[chIdx],
-                lsb[chIdx],
-                -1,
-                ub
-            });
+            if (collectSelects) {
+                if (out.selects.size() >= maxSelects) {
+                    selectCapExceeded = true;
+                } else {
+                    out.selects.push_back({
+                        lastBankTick[chIdx],
+                        lastBankTrack[chIdx],
+                        static_cast<int16_t>(msb[chIdx]),
+                        static_cast<int16_t>(lsb[chIdx]),
+                        static_cast<int16_t>(-1),
+                        SelectScope::DanglingBank,
+                        static_cast<uint8_t>(ch),
+                        ub
+                    });
+                }
+            }
         }
     }
+    return !selectCapExceeded;
 }
 
-ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
+ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes, SideMidiBudget& sideBudget) {
     ParsedMidiLeaf out;
     out.present = true;
     out.timing.present = true;
@@ -1547,18 +1593,25 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
     const size_t n = bytes.size();
     std::vector<ParsedBankOrPcRaw> rawBankPc;
     UserBankEventCollector ubCollector;
-    size_t rawOrder = 0;
+    uint32_t rawOrder = 0;
     size_t totalMetaEventCount = 0;
+    size_t leafPcCount = 0;
 
     auto fail = [&](const std::string& err) {
-        // Resolve any bank/program events observed prior to truncation/error (P1 #1).
-        resolveCrossTrackBankEvents(std::move(rawBankPc), out, ubCollector);
+        // Resolve any bank/program events observed prior to truncation/error (P1 #1) for
+        // User-bank hygiene only, without retaining select vectors on a failed leaf.
+        if (!rawBankPc.empty()) {
+            (void)resolveCrossTrackBankEvents(std::move(rawBankPc), out, ubCollector, false, 0u);
+            rawBankPc.clear();
+        }
         out.channelEvents.clear();
         out.channelEvents.shrink_to_fit();
         out.metaEvents.clear();
         out.metaEvents.shrink_to_fit();
         out.sysexEvents.clear();
         out.sysexEvents.shrink_to_fit();
+        out.selects.clear();
+        out.selects.shrink_to_fit();
         out.parseOk = false;
         out.parseError = err;
         out.timing.parseOk = false;
@@ -1657,8 +1710,17 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
         auto emitReassembledSysex = [&](uint64_t startTick,
                                         std::vector<uint64_t> packetTicks,
                                         std::vector<size_t> packetLengths,
-                                        std::vector<uint8_t> logicalBytes) -> bool {
+                                        std::vector<uint8_t> logicalBytes,
+                                        std::string& outCapErr) -> bool {
             if (out.sysexEvents.size() >= kMaxSysexEventsPerLeaf) {
+                outCapErr = "SMF SysEx event count exceeds per-leaf limit (" +
+                            std::to_string(kMaxSysexEventsPerLeaf) + ")";
+                return false;
+            }
+            if (out.sysexEvents.size() >= sideBudget.remainingSysexEvents) {
+                sideBudget.remainingSysexEvents = 0;
+                outCapErr = "aggregate SMF SysEx event count exceeds per-side limit (" +
+                            std::to_string(kMaxTotalSysexEventsPerSide) + ")";
                 return false;
             }
             ParsedSysexEvent ev;
@@ -1675,7 +1737,7 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
             return true;
         };
 
-        auto flushCompletedSysex = [&]() -> bool {
+        auto flushCompletedSysex = [&](std::string& outCapErr) -> bool {
             if (!sysexActive) {
                 return true;
             }
@@ -1683,7 +1745,8 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
                 sysexStartTick,
                 std::move(sysexPacketTicks),
                 std::move(sysexPacketLengths),
-                std::move(sysexBuffer));
+                std::move(sysexBuffer),
+                outCapErr);
             sysexActive = false;
             sysexStartTick = 0;
             sysexPacketTicks.clear();
@@ -1724,9 +1787,15 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
                 if (!readVlq(o, trackEnd, metaLen) || metaLen > trackEnd - o) {
                     return fail("meta event runs past end of track " + std::to_string(trackIdx));
                 }
-                if (++totalMetaEventCount > kMaxMetaEventsPerLeaf) {
+                ++totalMetaEventCount;
+                if (totalMetaEventCount > kMaxMetaEventsPerLeaf) {
                     return fail("SMF meta event count exceeds per-leaf limit (" +
                                 std::to_string(kMaxMetaEventsPerLeaf) + ")");
+                }
+                if (totalMetaEventCount > sideBudget.remainingMetaEvents) {
+                    sideBudget.remainingMetaEvents = 0;
+                    return fail("aggregate SMF meta event count exceeds per-side limit (" +
+                                std::to_string(kMaxTotalMetaEventsPerSide) + ")");
                 }
                 if (metaType == 0x2Fu && metaLen == 0) {
                     if (sysexActive) {
@@ -1790,9 +1859,9 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
                     sysexBuffer.insert(sysexBuffer.end(), p + o, p + o + sysexLen);
                     if (sysexLen > 0 && p[o + sysexLen - 1] == 0xF7u) {
                         sysexActive = true;
-                        if (!flushCompletedSysex()) {
-                            return fail("SMF SysEx event count exceeds per-leaf limit (" +
-                                        std::to_string(kMaxSysexEventsPerLeaf) + ")");
+                        std::string sysexCapErr;
+                        if (!flushCompletedSysex(sysexCapErr)) {
+                            return fail(sysexCapErr);
                         }
                     } else {
                         sysexActive = true;
@@ -1803,9 +1872,9 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
                         sysexPacketLengths.push_back(static_cast<size_t>(sysexLen));
                         sysexBuffer.insert(sysexBuffer.end(), p + o, p + o + sysexLen);
                         if (sysexLen > 0 && p[o + sysexLen - 1] == 0xF7u) {
-                            if (!flushCompletedSysex()) {
-                                return fail("SMF SysEx event count exceeds per-leaf limit (" +
-                                            std::to_string(kMaxSysexEventsPerLeaf) + ")");
+                            std::string sysexCapErr;
+                            if (!flushCompletedSysex(sysexCapErr)) {
+                                return fail(sysexCapErr);
                             }
                         }
                     } else {
@@ -1813,13 +1882,14 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
                         escapeBytes.reserve(1u + static_cast<size_t>(sysexLen));
                         escapeBytes.push_back(0xF7u);
                         escapeBytes.insert(escapeBytes.end(), p + o, p + o + sysexLen);
+                        std::string sysexCapErr;
                         if (!emitReassembledSysex(
                                 absTick,
                                 {absTick},
                                 {1u + static_cast<size_t>(sysexLen)},
-                                std::move(escapeBytes))) {
-                            return fail("SMF SysEx event count exceeds per-leaf limit (" +
-                                        std::to_string(kMaxSysexEventsPerLeaf) + ")");
+                                std::move(escapeBytes),
+                                sysexCapErr)) {
+                            return fail(sysexCapErr);
                         }
                     }
                 }
@@ -1848,10 +1918,15 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
                 }
             }
 
-            // R1: Explicit per-leaf channel-event cap failing closed through MIDI_PARSE_FAILED (zero OOM).
+            // R1: Explicit per-leaf & per-side aggregate channel-event caps failing closed via MIDI_PARSE_FAILED.
             if (out.channelEvents.size() >= kMaxChannelEventsPerLeaf) {
                 return fail("SMF channel event count exceeds per-leaf limit (" +
                             std::to_string(kMaxChannelEventsPerLeaf) + ")");
+            }
+            if (out.channelEvents.size() >= sideBudget.remainingChannelEvents) {
+                sideBudget.remainingChannelEvents = 0;
+                return fail("aggregate SMF channel event count exceeds per-side limit (" +
+                            std::to_string(kMaxTotalChannelEventsPerSide) + ")");
             }
 
             if (!span.hasChannelEvents) {
@@ -1879,7 +1954,14 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
                 out.channelEvents.push_back(
                     ParsedChannelEvent::make(trackIdx, absTick, ChannelEventKind::Cc, ch, d1, d2));
                 if (d1 == 0 || d1 == 32) {
-                    rawBankPc.push_back({absTick, trackIdx, rawOrder++, ch, d1, d2});
+                    rawBankPc.push_back({
+                        absTick,
+                        static_cast<uint32_t>(trackIdx),
+                        rawOrder++,
+                        static_cast<int8_t>(d1),
+                        static_cast<uint8_t>(ch),
+                        static_cast<uint8_t>(d2)
+                    });
                     if (d1 == 0) {
                         trackMsb[chIdx] = d2;
                     } else {
@@ -1892,9 +1974,26 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
             } else if (hi == 0xC0u) {
                 out.channelEvents.push_back(
                     ParsedChannelEvent::make(trackIdx, absTick, ChannelEventKind::Pc, ch, d1, 0));
-                rawBankPc.push_back({absTick, trackIdx, rawOrder++, ch, -1, d1});
+                rawBankPc.push_back({
+                    absTick,
+                    static_cast<uint32_t>(trackIdx),
+                    rawOrder++,
+                    static_cast<int8_t>(-1),
+                    static_cast<uint8_t>(ch),
+                    static_cast<uint8_t>(d1)
+                });
                 if (isUserBankAddress(trackMsb[chIdx], trackLsb[chIdx])) {
                     ubCollector.recordPc(out, trackMsb[chIdx], trackLsb[chIdx], d1, ch, trackIdx, absTick);
+                }
+                ++leafPcCount;
+                if (leafPcCount > kMaxSelectEventsPerLeaf) {
+                    return fail("SMF bank/program select count exceeds per-leaf limit (" +
+                                std::to_string(kMaxSelectEventsPerLeaf) + ")");
+                }
+                if (leafPcCount > sideBudget.remainingSelectEvents) {
+                    sideBudget.remainingSelectEvents = 0;
+                    return fail("aggregate SMF bank/program select count exceeds per-side limit (" +
+                                std::to_string(kMaxTotalSelectEventsPerSide) + ")");
                 }
             } else if (hi == 0xD0u) {
                 out.channelEvents.push_back(
@@ -1926,7 +2025,19 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
                     " tracks but found " + std::to_string(foundTracks));
     }
 
-    resolveCrossTrackBankEvents(std::move(rawBankPc), out, ubCollector);
+    const size_t maxLeafSelects = std::min(kMaxSelectEventsPerLeaf, sideBudget.remainingSelectEvents);
+    const bool selectsOk =
+        resolveCrossTrackBankEvents(std::move(rawBankPc), out, ubCollector, true, maxLeafSelects);
+    rawBankPc.clear();
+    if (!selectsOk) {
+        if (sideBudget.remainingSelectEvents < kMaxSelectEventsPerLeaf) {
+            sideBudget.remainingSelectEvents = 0;
+            return fail("aggregate SMF bank/program select count exceeds per-side limit (" +
+                        std::to_string(kMaxTotalSelectEventsPerSide) + ")");
+        }
+        return fail("SMF bank/program select count exceeds per-leaf limit (" +
+                    std::to_string(kMaxSelectEventsPerLeaf) + ")");
+    }
     std::sort(out.channelEvents.begin(), out.channelEvents.end(),
               [](const ParsedChannelEvent& a, const ParsedChannelEvent& b) {
                   return a.keyTuple() < b.keyTuple();
@@ -1935,6 +2046,10 @@ ParsedMidiLeaf parseMidiLeafBytes(const std::string& bytes) {
               [](const ParsedMetaEvent& a, const ParsedMetaEvent& b) {
                   return a.keyTuple() < b.keyTuple();
               });
+    sideBudget.remainingChannelEvents -= out.channelEvents.size();
+    sideBudget.remainingMetaEvents -= totalMetaEventCount;
+    sideBudget.remainingSysexEvents -= out.sysexEvents.size();
+    sideBudget.remainingSelectEvents -= out.selects.size();
     out.parseOk = true;
     out.timing.parseOk = true;
     return out;
@@ -2151,14 +2266,15 @@ SideAnalysis analyzeOneSide(
     // Hygiene scan across all nodes/paths/payloads
     scanTreeForForbiddenArtifacts(s.tree.root, "", sideName, hygieneViolations);
 
-    // Parse SMF (by .mid suffix OR MThd magic header) and XML leaves
+    // Parse SMF (by .mid suffix OR MThd magic header) and XML leaves with per-side aggregate MIDI budgets.
+    SideMidiBudget sideMidiBudget;
     for (const auto& [path, info] : s.nodes) {
         if (info.kind != roottree::Node::Leaf || info.node == nullptr) {
             continue;
         }
         const std::string& payload = info.node->payload;
         if (isMidiLeafCandidate(path, payload)) {
-            ParsedMidiLeaf parsedMidi = parseMidiLeafBytes(payload);
+            ParsedMidiLeaf parsedMidi = parseMidiLeafBytes(payload, sideMidiBudget);
             // P1 #1: Record MIDI_PARSE_FAILED before bulk USER_BANK details so a flood of
             // User-bank events never crowds out a parse/cap failure record.
             if (!parsedMidi.parseOk) {
@@ -3234,19 +3350,27 @@ StgDiffReport diffStgBytes(
                 }
             }
 
-            // Dimension 7: Resource-reference diff
+            // Dimension 7: Resource-reference diff (capped at kMaxResourceRefDeltas with exact total count)
             {
-                using SelKey = std::tuple<std::string, size_t, uint64_t, int>;
+                auto recordResourceDelta = [&](ResourceSelectDelta d) {
+                    ++report.resourceRefDiff.totalDeltaCount;
+                    if (report.resourceRefDiff.deltas.size() < kMaxResourceRefDeltas) {
+                        report.resourceRefDiff.deltas.push_back(std::move(d));
+                    } else {
+                        report.resourceRefDiff.deltasTruncated = true;
+                    }
+                };
+                using SelKey = std::tuple<uint8_t, uint32_t, uint64_t, uint8_t>;
                 std::map<SelKey, std::vector<const ParsedSelectEvent*>> bSel;
                 std::map<SelKey, std::vector<const ParsedSelectEvent*>> vSel;
                 std::set<SelKey> keys;
                 for (const auto& s : bm.selects) {
-                    SelKey k{s.scope, s.trackIdx, s.absTick, s.channel};
+                    SelKey k{static_cast<uint8_t>(s.scope), s.trackIdx, s.absTick, s.channel};
                     bSel[k].push_back(&s);
                     keys.insert(k);
                 }
                 for (const auto& s : vm.selects) {
-                    SelKey k{s.scope, s.trackIdx, s.absTick, s.channel};
+                    SelKey k{static_cast<uint8_t>(s.scope), s.trackIdx, s.absTick, s.channel};
                     vSel[k].push_back(&s);
                     keys.insert(k);
                 }
@@ -3257,23 +3381,31 @@ StgDiffReport diffStgBytes(
                     for (size_t i = 0; i < maxN; ++i) {
                         if (i >= bl.size()) {
                             const auto* s = vl[i];
-                            report.resourceRefDiff.deltas.push_back({
-                                p, s->scope, "added", s->trackIdx, s->absTick, s->channel,
-                                -1, -1, -1, s->msb, s->lsb, s->program, false, s->isUserBank
+                            recordResourceDelta({
+                                p, selectScopeName(s->scope), "added",
+                                static_cast<size_t>(s->trackIdx), s->absTick, static_cast<int>(s->channel),
+                                -1, -1, -1,
+                                static_cast<int>(s->msb), static_cast<int>(s->lsb), static_cast<int>(s->program),
+                                false, s->isUserBank
                             });
                         } else if (i >= vl.size()) {
                             const auto* s = bl[i];
-                            report.resourceRefDiff.deltas.push_back({
-                                p, s->scope, "removed", s->trackIdx, s->absTick, s->channel,
-                                s->msb, s->lsb, s->program, -1, -1, -1, s->isUserBank, false
+                            recordResourceDelta({
+                                p, selectScopeName(s->scope), "removed",
+                                static_cast<size_t>(s->trackIdx), s->absTick, static_cast<int>(s->channel),
+                                static_cast<int>(s->msb), static_cast<int>(s->lsb), static_cast<int>(s->program),
+                                -1, -1, -1,
+                                s->isUserBank, false
                             });
                         } else {
                             const auto* bs = bl[i];
                             const auto* vs = vl[i];
                             if (bs->msb != vs->msb || bs->lsb != vs->lsb || bs->program != vs->program) {
-                                report.resourceRefDiff.deltas.push_back({
-                                    p, bs->scope, "changed", bs->trackIdx, bs->absTick, bs->channel,
-                                    bs->msb, bs->lsb, bs->program, vs->msb, vs->lsb, vs->program,
+                                recordResourceDelta({
+                                    p, selectScopeName(bs->scope), "changed",
+                                    static_cast<size_t>(bs->trackIdx), bs->absTick, static_cast<int>(bs->channel),
+                                    static_cast<int>(bs->msb), static_cast<int>(bs->lsb), static_cast<int>(bs->program),
+                                    static_cast<int>(vs->msb), static_cast<int>(vs->lsb), static_cast<int>(vs->program),
                                     bs->isUserBank, vs->isUserBank
                                 });
                             }
@@ -3331,6 +3463,7 @@ StgDiffReport diffStgBytes(
                             d.modelOrFormatId = ve->modelOrFormatId;
                             d.subtypeId = ve->subtypeId;
                             d.korgHeader = ve->korgHeader;
+                            d.variantKorgHeader = ve->korgHeader;
                             d.changedByteOffsetBase = "F0";
                             d.variantSha256 = sha256Hex(ve->logicalBytes);
                             d.variantByteSize = ve->logicalBytes.size();
@@ -3351,6 +3484,7 @@ StgDiffReport diffStgBytes(
                             d.modelOrFormatId = be->modelOrFormatId;
                             d.subtypeId = be->subtypeId;
                             d.korgHeader = be->korgHeader;
+                            d.baselineKorgHeader = be->korgHeader;
                             d.changedByteOffsetBase = "F0";
                             d.baselineSha256 = sha256Hex(be->logicalBytes);
                             d.baselineByteSize = be->logicalBytes.size();
@@ -3374,6 +3508,8 @@ StgDiffReport diffStgBytes(
                             d.manufacturerId = (ve->manufacturerId != "unknown") ? ve->manufacturerId : be->manufacturerId;
                             d.modelOrFormatId = !ve->modelOrFormatId.empty() ? ve->modelOrFormatId : be->modelOrFormatId;
                             d.subtypeId = !ve->subtypeId.empty() ? ve->subtypeId : be->subtypeId;
+                            d.baselineKorgHeader = be->korgHeader;
+                            d.variantKorgHeader = ve->korgHeader;
                             d.korgHeader = !ve->korgHeader.empty() ? ve->korgHeader : be->korgHeader;
                             d.changedByteOffsetBase = "F0";
                             d.baselineSha256 = sha256Hex(be->logicalBytes);
@@ -3593,7 +3729,7 @@ StgDiffReport diffStgBytes(
         report.elementDiff.changedElementCount + report.elementDiff.extraScenes.size();
     report.summary.cvDiffCount = report.cvDiff.deltas.size();
     report.summary.timingDiffCount = report.timingDiff.leafDiffs.size();
-    report.summary.resourceRefDiffCount = report.resourceRefDiff.deltas.size();
+    report.summary.resourceRefDiffCount = report.resourceRefDiff.totalDeltaCount;
     report.summary.sysexDiffCount = report.midiSysexDiff.totalSysexDeltas;
     report.summary.midiEventDiffCount = report.midiSysexDiff.totalChannelEventDeltas;
     report.summary.metaEventDiffCount = report.midiSysexDiff.totalMetaEventDeltas;
@@ -3901,6 +4037,8 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
 
     // Dimension 7: Resource-Reference Diff
     os << "    \"resourceRefDiff\": {\n";
+    os << "      \"totalDeltaCount\": " << report.resourceRefDiff.totalDeltaCount << ",\n";
+    os << "      \"deltasTruncated\": " << (report.resourceRefDiff.deltasTruncated ? "true" : "false") << ",\n";
     os << "      \"deltas\": [";
     for (size_t i = 0; i < report.resourceRefDiff.deltas.size(); ++i) {
         const auto& d = report.resourceRefDiff.deltas[i];
@@ -3977,6 +4115,8 @@ std::string formatStgDiffJson(const StgDiffReport& report) {
                << ", \"modelOrFormatId\": " << jsonEscapeTrusted(sd.modelOrFormatId)
                << ", \"subtypeId\": " << jsonEscapeTrusted(sd.subtypeId)
                << ", \"korgHeader\": " << jsonEscapeTrusted(sd.korgHeader)
+               << ", \"baselineKorgHeader\": " << jsonEscapeTrusted(sd.baselineKorgHeader)
+               << ", \"variantKorgHeader\": " << jsonEscapeTrusted(sd.variantKorgHeader)
                << ", \"baselineSha256\": " << jsonEscapeTrusted(sd.baselineSha256)
                << ", \"variantSha256\": " << jsonEscapeTrusted(sd.variantSha256)
                << ", \"baselineByteSize\": " << sd.baselineByteSize
@@ -4253,11 +4393,17 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
     } else {
         os << "| MIDI Leaf | Scope | Track/Tick/Ch | Change | Baseline (MSB:LSB:PC) | Variant (MSB:LSB:PC) |\n";
         os << "|---|---|---|---|---|---|\n";
-        for (const auto& d : report.resourceRefDiff.deltas) {
+        const size_t nResRows = std::min(report.resourceRefDiff.deltas.size(), kMaxMarkdownResourceRefRows);
+        for (size_t i = 0; i < nResRows; ++i) {
+            const auto& d = report.resourceRefDiff.deltas[i];
             os << "| `" << mdEscapeTrustedCell(d.leafPath) << "` | `" << d.scope << "` | `t" << d.trackIdx
                << "@" << d.absTick << " ch" << d.channel << "` | `" << d.changeKind << "` | `"
                << d.baselineMsb << ":" << d.baselineLsb << ":" << d.baselineProgram << "` | `"
                << d.variantMsb << ":" << d.variantLsb << ":" << d.variantProgram << "` |\n";
+        }
+        if (report.resourceRefDiff.deltasTruncated || report.resourceRefDiff.deltas.size() > kMaxMarkdownResourceRefRows) {
+            os << "\n_(Additional resource-reference deltas truncated; total=" << report.resourceRefDiff.totalDeltaCount
+               << ", showing first " << nResRows << ".)_\n";
         }
         os << "\n";
     }
@@ -4395,11 +4541,16 @@ std::string formatStgDiffMarkdown(const StgDiffReport& report) {
                     if (!sd.variantPacketLengths.empty()) {
                         writeLens(sd.variantPacketLengths);
                     }
+                    std::string korgHdrDisplay = sd.korgHeader.empty() ? std::string("-") : sd.korgHeader;
+                    if (!sd.baselineKorgHeader.empty() && !sd.variantKorgHeader.empty() &&
+                        sd.baselineKorgHeader != sd.variantKorgHeader) {
+                        korgHdrDisplay = sd.baselineKorgHeader + " -> " + sd.variantKorgHeader;
+                    }
                     os << "| `" << sd.trackIdx << "` | `" << sd.absTick << "` | `" << sd.changeKind
                        << "` | `" << sd.korgClass << " (" << sd.manufacturerId
                        << (sd.modelOrFormatId.empty() ? "" : ("/" + sd.modelOrFormatId))
                        << (sd.subtypeId.empty() ? "" : ("/" + sd.subtypeId))
-                       << ")` | `" << (sd.korgHeader.empty() ? "-" : mdEscapeTrustedCell(sd.korgHeader))
+                       << ")` | `" << mdEscapeTrustedCell(korgHdrDisplay)
                        << "` | `" << pktStr.str()
                        << "` | `" << sd.baselineByteSize << " -> " << sd.variantByteSize
                        << "` | `" << sd.baselineSha256.substr(0, 12) << " -> " << sd.variantSha256.substr(0, 12)

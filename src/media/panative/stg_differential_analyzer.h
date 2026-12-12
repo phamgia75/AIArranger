@@ -16,10 +16,16 @@ inline constexpr const char* kStgDiffL3Status = "NOT_TESTED";
 inline constexpr bool kStgDiffHardwareVerified = false;
 inline constexpr bool kStgDiffNativeSoundWriteHoldActive = true;
 
-// Explicit adversarial bounds (fail closed through MIDI_PARSE_FAILED or bounded hygiene reporting).
+// Explicit adversarial bounds (fail closed through MIDI_PARSE_FAILED or bounded reporting).
 inline constexpr size_t kMaxChannelEventsPerLeaf = 500000;
 inline constexpr size_t kMaxMetaEventsPerLeaf = 250000;
 inline constexpr size_t kMaxSysexEventsPerLeaf = 65536;
+inline constexpr size_t kMaxSelectEventsPerLeaf = 4096;
+inline constexpr size_t kMaxTotalChannelEventsPerSide = 2000000;
+inline constexpr size_t kMaxTotalMetaEventsPerSide = 500000;
+inline constexpr size_t kMaxTotalSysexEventsPerSide = 131072;
+inline constexpr size_t kMaxTotalSelectEventsPerSide = 250000;
+inline constexpr size_t kMaxResourceRefDeltas = 4096;
 inline constexpr size_t kMaxHygieneViolationsStored = 256;
 
 struct StgDiffOptions {
@@ -261,6 +267,8 @@ struct ResourceSelectDelta {
 
 struct ResourceRefDiff {
     std::vector<ResourceSelectDelta> deltas;
+    size_t totalDeltaCount = 0;
+    bool deltasTruncated = false;
 };
 
 struct HygieneViolation {
@@ -290,8 +298,10 @@ struct SysexEventDelta {
     std::string korgClass;       // "KORG_SYSEX_F0_42_7F", "KORG_SYSEX_F0_42_3F", "KORG_SYSEX_F0_42_OTHER", "OTHER_SYSEX"
     std::string manufacturerId;  // Structural header manufacturer ID (e.g. "0x42"), never payload dump
     std::string modelOrFormatId; // Structural header format/channel/model byte (e.g. "0x7F" / "0x3F")
-    std::string subtypeId;       // Structural header sub-ID byte when present (e.g. "0x01" / "0x78")
-    std::string korgHeader;      // Structural Korg header prefix only (e.g. "42 7F 78 06 01"), never payload dump
+    std::string subtypeId;          // Structural header sub-ID byte when present (e.g. "0x01" / "0x78")
+    std::string korgHeader;         // Structural Korg header prefix only (e.g. "42 7F 78 06 01"), never payload dump
+    std::string baselineKorgHeader; // Baseline structural Korg header prefix (populated on removed/modified/packetization_changed)
+    std::string variantKorgHeader;  // Variant structural Korg header prefix (populated on added/modified/packetization_changed)
     std::string baselineSha256;
     std::string variantSha256;
     size_t baselineByteSize = 0;

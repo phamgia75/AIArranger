@@ -2891,12 +2891,13 @@ void testSuite15RealPa5xStructureAndFeatures() {
     {
         std::string helpOut;
         const int rcHelp = runSubprocess({STG_DIFF_BIN, "--help"}, helpOut);
-        CHECK("F1: CLI --help documents --allow-unvalidated for real Pa5X .stg (tick-0 & STAGE v1 r2)",
+        CHECK("F1: CLI --help documents --allow-unvalidated for real Pa5X .stg (tick-0 & STAGE v1 r2) without internal tags",
               rcHelp == 0 &&
               helpOut.find("--allow-unvalidated") != std::string::npos &&
               helpOut.find("STAGE v1 r2") != std::string::npos &&
               helpOut.find("tick-0") != std::string::npos &&
-              helpOut.find("NATIVE_SOUND_WRITE_HOLD") != std::string::npos);
+              helpOut.find("NATIVE_SOUND_WRITE_HOLD") != std::string::npos &&
+              helpOut.find("(F1)") == std::string::npos);
 
         const fs::path strictJson = workDir / "strict.json";
         std::string strictOut;
@@ -3248,13 +3249,16 @@ void testSuite15RealPa5xStructureAndFeatures() {
         vHead.push_back({72, 1, makeKorgBlock(0x7Fu, 0x02u, 0x30u, 85u, 0x22u)});
         vHead.push_back({96, 1, makeKorgBlock(0x3Fu, 0x01u, 0x00u, 10u, 0x33u)});
         vHead.push_back({120, 1, makeKorgBlock(0x3Fu, 0x01u, 0x01u, 10u, 0x44u)});
+        // Mismatched-family pairing at tick 144 (P3-1): baseline 42 7F 78 02 10 -> variant 42 7F 78 02 30
+        bHead.push_back({144, 1, makeKorgBlock(0x7Fu, 0x02u, 0x10u, 88u, 0x55u)});
+        vHead.push_back({144, 1, makeKorgBlock(0x7Fu, 0x02u, 0x30u, 85u, 0x55u)});
 
         std::vector<build::detail::Ev> cv1Notes = {{0, 1, {char(0x90), char(60), char(100)}}, {384, 0, {char(0x80), char(60), char(64)}}};
         bMid->payload = build::detail::smf(1, {build::detail::track(bHead, 1536), build::detail::track(cv1Notes, 1536)});
         vMid->payload = build::detail::smf(1, {build::detail::track(vHead, 1536), build::detail::track(cv1Notes, 1536)});
 
         const StgDiffReport r = diffStgBytes(encodeTree(bTree.root), encodeTree(vTree.root));
-        bool saw0601 = false, saw0210 = false, saw0230 = false, saw0100 = false, saw0101 = false;
+        bool saw0601 = false, saw0210 = false, saw0230 = false, saw0100 = false, saw0101 = false, sawMismatchPair = false;
         size_t cascade0220Mod = 0;
         size_t cascade0220Add = 0;
         for (const auto& ld : r.midiSysexDiff.leafDiffs) {
@@ -3265,6 +3269,8 @@ void testSuite15RealPa5xStructureAndFeatures() {
                 if (sd.absTick == 24 && sd.changeKind == "modified" &&
                     sd.subtypeId == "0x78" &&
                     sd.korgHeader == "42 7F 78 06 01" &&
+                    sd.baselineKorgHeader == "42 7F 78 06 01" &&
+                    sd.variantKorgHeader == "42 7F 78 06 01" &&
                     sd.changedByteOffsetBase == "F0" &&
                     sd.changedByteOffsets == std::vector<size_t>{7u}) {
                     saw0601 = true;
@@ -3277,17 +3283,26 @@ void testSuite15RealPa5xStructureAndFeatures() {
                 if (sd.absTick == 72 && sd.korgHeader == "42 7F 78 02 30" && sd.changeKind == "added") { saw0230 = true; }
                 if (sd.absTick == 96 && sd.korgHeader == "42 3F 78 01 00" && sd.changeKind == "added") { saw0100 = true; }
                 if (sd.absTick == 120 && sd.korgHeader == "42 3F 78 01 01" && sd.changeKind == "added") { saw0101 = true; }
+                if (sd.absTick == 144 && sd.changeKind == "modified" &&
+                    sd.baselineKorgHeader == "42 7F 78 02 10" &&
+                    sd.variantKorgHeader == "42 7F 78 02 30" &&
+                    sd.korgHeader == "42 7F 78 02 30") {
+                    sawMismatchPair = true;
+                }
             }
         }
         const std::string json = formatStgDiffJson(r);
         const std::string md = formatStgDiffMarkdown(r);
-        CHECK("F2: Korg family korgHeader + subtypeId=0x78 + changedByteOffsetBase=F0 + offset 7 & 22-block cascade",
-              saw0601 && saw0210 && saw0230 && saw0100 && saw0101 &&
+        CHECK("F2: Korg family korgHeader + baseline/variant headers + subtypeId=0x78 + changedByteOffsetBase=F0 + offset 7 & 22-block cascade",
+              saw0601 && saw0210 && saw0230 && saw0100 && saw0101 && sawMismatchPair &&
               cascade0220Mod == 22u && cascade0220Add == 1u &&
               isValidJson(json) &&
               json.find("\"korgHeader\": \"42 7F 78 06 01\"") != std::string::npos &&
+              json.find("\"baselineKorgHeader\": \"42 7F 78 02 10\"") != std::string::npos &&
+              json.find("\"variantKorgHeader\": \"42 7F 78 02 30\"") != std::string::npos &&
               json.find("\"changedByteOffsetBase\": \"F0\"") != std::string::npos &&
               md.find("`42 7F 78 06 01`") != std::string::npos &&
+              md.find("`42 7F 78 02 10 -> 42 7F 78 02 30`") != std::string::npos &&
               md.find("base=F0") != std::string::npos);
     }
 
@@ -3421,31 +3436,7 @@ void testSuite16AdversarialBoundsAndPerformance(const std::string& baseBytes) {
               rc == 4 && !fs::exists(denseJson));
     }
 
-    // R2: 40,000 unique User-bank events complete in < 1000 ms with capped details (256) & accurate totalViolationCount
-    {
-        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
-        auto* vMid = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Var1.scn"), "Drum.pdc"), "Main.mid");
-
-        constexpr size_t kUbEvents = 40000u;
-        std::string trackPayload;
-        trackPayload.reserve(kUbEvents * 3u + 32u);
-        // Tick 0: CC0 = 121 (User-bank MSB)
-        trackPayload.push_back(static_cast<char>(0x00u));
-        trackPayload.push_back(static_cast<char>(0xB0u));
-        trackPayload.push_back(static_cast<char>(0));
-        trackPayload.push_back(static_cast<char>(121));
-        // 40,000 unique ticks of CC32 = 64 (User-bank LSB, running status 0xB0)
-        for (size_t i = 0; i < kUbEvents; ++i) {
-            trackPayload.push_back(static_cast<char>(0x01u)); // delta = 1 tick -> unique tick per event
-            trackPayload.push_back(static_cast<char>(32));
-            trackPayload.push_back(static_cast<char>(64));
-        }
-        // End of Track
-        trackPayload.push_back(static_cast<char>(0x00u));
-        trackPayload.push_back(static_cast<char>(0xFFu));
-        trackPayload.push_back(static_cast<char>(0x2Fu));
-        trackPayload.push_back(static_cast<char>(0x00u));
-
+    auto makeFormat0TrackSmf = [](const std::string& trackPayload) {
         std::string smf;
         smf.reserve(14u + 8u + trackPayload.size());
         smf.append("MThd", 4);
@@ -3457,21 +3448,194 @@ void testSuite16AdversarialBoundsAndPerformance(const std::string& baseBytes) {
         smf.push_back(static_cast<char>((trkLen >> 8) & 0xFFu));
         smf.push_back(static_cast<char>(trkLen & 0xFFu));
         smf.append(trackPayload);
+        return smf;
+    };
 
-        vMid->payload = std::move(smf);
-        const std::string ubFloodBytes = encodeTree(vTree.root);
+    // P2-1a: Single-leaf PC flood exceeding kMaxSelectEventsPerLeaf (4096) fails closed via MIDI_PARSE_FAILED
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* vMid = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Var1.scn"), "Drum.pdc"), "Main.mid");
 
+        const size_t pcCount = kMaxSelectEventsPerLeaf + 64u;
+        std::string trk;
+        trk.reserve(pcCount * 2u + 16u);
+        trk.push_back(static_cast<char>(0x00u));
+        trk.push_back(static_cast<char>(0xC0u));
+        trk.push_back(static_cast<char>(0));
+        for (size_t i = 1; i < pcCount; ++i) {
+            trk.push_back(static_cast<char>(0x01u)); // delta = 1 tick, running status 0xC0
+            trk.push_back(static_cast<char>(i & 0x7Fu));
+        }
+        trk.append("\x00\xFF\x2F\x00", 4);
+        vMid->payload = makeFormat0TrackSmf(trk);
+        const std::string pcFloodBytes = encodeTree(vTree.root);
+
+        const StgDiffReport r = diffStgBytes(baseBytes, pcFloodBytes);
+        bool sawSelectCapFail = false;
+        for (const auto& v : r.hygiene.violations) {
+            if (v.side == "variant" && v.category == "MIDI_PARSE_FAILED" &&
+                v.detail.find("select count exceeds per-leaf limit") != std::string::npos) {
+                sawSelectCapFail = true;
+            }
+        }
+        CHECK("P2-1a: single-leaf PC flood exceeding kMaxSelectEventsPerLeaf (4096) fails closed via MIDI_PARSE_FAILED",
+              !r.hygiene.clean && sawSelectCapFail && isValidJson(formatStgDiffJson(r)));
+
+        const fs::path pcPath = workDir / "pc_flood_single.stg";
+        const fs::path pcJson = workDir / "pc_flood_single.json";
+        CHECK("P2-1a: write single-leaf PC flood .stg", writeFileBytes(pcPath, pcFloodBytes));
+        std::string out;
+        const int rc = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", pcPath.string(),
+            "--json-out", pcJson.string(), "--allow-unvalidated"
+        }, out);
+        CHECK("P2-1a: CLI fails closed (exit 4, 0 outputs) on single-leaf PC flood even with --allow-unvalidated",
+              rc == 4 && !fs::exists(pcJson));
+    }
+
+    // P2-1b: Multi-leaf channel-event flood (5 leaves x 450,000 events, each under per-leaf 500k cap,
+    // aggregate 2.25M > kMaxTotalChannelEventsPerSide = 2M) fails closed via MIDI_PARSE_FAILED with bounded memory
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* var1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
+
+        constexpr size_t kEventsPerLeaf = 450000u;
+        static_assert(kEventsPerLeaf < kMaxChannelEventsPerLeaf, "each leaf must stay below per-leaf cap");
+        static_assert(kEventsPerLeaf * 5u > kMaxTotalChannelEventsPerSide, "5 leaves must exceed per-side aggregate cap");
+
+        std::string trk;
+        trk.reserve(kEventsPerLeaf * 3u + 16u);
+        trk.push_back(static_cast<char>(0x00u));
+        trk.push_back(static_cast<char>(0xB0u));
+        trk.push_back(static_cast<char>(74));
+        trk.push_back(static_cast<char>(64));
+        for (size_t i = 1; i < kEventsPerLeaf; ++i) {
+            trk.push_back(static_cast<char>(0x00u));
+            trk.push_back(static_cast<char>(74));
+            trk.push_back(static_cast<char>(i & 0x7Fu));
+        }
+        trk.append("\x00\xFF\x2F\x00", 4);
+        const std::string floodLeafSmf = makeFormat0TrackSmf(trk);
+
+        for (int idx = 0; idx < 5; ++idx) {
+            var1->children.push_back(build::detail::leaf("Flood" + std::to_string(idx) + ".mid", floodLeafSmf));
+        }
+        const std::string multiLeafBytes = encodeTree(vTree.root);
+
+        const StgDiffReport r = diffStgBytes(baseBytes, multiLeafBytes);
+        bool sawAggregateCapFail = false;
+        for (const auto& v : r.hygiene.violations) {
+            if (v.side == "variant" && v.category == "MIDI_PARSE_FAILED" &&
+                v.detail.find("aggregate SMF channel event count exceeds per-side limit") != std::string::npos) {
+                sawAggregateCapFail = true;
+            }
+        }
+        CHECK("P2-1b: multi-leaf flood exceeding kMaxTotalChannelEventsPerSide fails closed via MIDI_PARSE_FAILED",
+              !r.hygiene.clean && sawAggregateCapFail && isValidJson(formatStgDiffJson(r)));
+
+        const fs::path multiPath = workDir / "multi_leaf_flood.stg";
+        const fs::path multiJson = workDir / "multi_leaf_flood.json";
+        CHECK("P2-1b: write multi-leaf flood .stg", writeFileBytes(multiPath, multiLeafBytes));
+        std::string out;
+        const int rc = runSubprocess({
+            STG_DIFF_BIN, "--baseline", basePath.string(), "--variant", multiPath.string(),
+            "--json-out", multiJson.string(), "--allow-unvalidated"
+        }, out);
+        CHECK("P2-1b: CLI fails closed (exit 4, 0 outputs) on multi-leaf aggregate flood even with --allow-unvalidated",
+              rc == 4 && !fs::exists(multiJson));
+    }
+
+    // P2-1c: resourceRefDiff.deltas capped at kMaxResourceRefDeltas (4096) with exact totalDeltaCount & deltasTruncated
+    {
+        auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+        auto* var1 = findChild(*getStyleSession(vTree.root), "Var1.scn");
+
+        constexpr size_t kPcsPerLeaf = 2500u; // < kMaxSelectEventsPerLeaf (4096); 2 leaves = 5000 > kMaxResourceRefDeltas
+        std::string trk;
+        trk.reserve(kPcsPerLeaf * 2u + 32u);
+        // Factory bank MSB=120 LSB=0 (hygiene CLEAN)
+        trk.push_back(static_cast<char>(0x00u));
+        trk.push_back(static_cast<char>(0xB0u));
+        trk.push_back(static_cast<char>(0));
+        trk.push_back(static_cast<char>(120));
+        trk.push_back(static_cast<char>(0x00u));
+        trk.push_back(static_cast<char>(32));
+        trk.push_back(static_cast<char>(0));
+        trk.push_back(static_cast<char>(0x00u));
+        trk.push_back(static_cast<char>(0xC0u));
+        trk.push_back(static_cast<char>(0));
+        for (size_t i = 1; i < kPcsPerLeaf; ++i) {
+            trk.push_back(static_cast<char>(0x01u));
+            trk.push_back(static_cast<char>(i & 0x7Fu));
+        }
+        trk.append("\x00\xFF\x2F\x00", 4);
+        const std::string factoryPcLeaf = makeFormat0TrackSmf(trk);
+        var1->children.push_back(build::detail::leaf("FactorySel0.mid", factoryPcLeaf));
+        var1->children.push_back(build::detail::leaf("FactorySel1.mid", factoryPcLeaf));
+
+        const StgDiffReport r = diffStgBytes(baseBytes, encodeTree(vTree.root));
+        const std::string json = formatStgDiffJson(r);
+        const std::string md = formatStgDiffMarkdown(r);
+        CHECK("P2-1c: resourceRefDiff.deltas capped at kMaxResourceRefDeltas (4096) with exact totalDeltaCount & truncation flag",
+              r.hygiene.clean &&
+              r.resourceRefDiff.deltas.size() == kMaxResourceRefDeltas &&
+              r.resourceRefDiff.deltasTruncated &&
+              r.resourceRefDiff.totalDeltaCount == 2u * kPcsPerLeaf &&
+              r.summary.resourceRefDiffCount == 2u * kPcsPerLeaf &&
+              isValidJson(json) &&
+              json.find("\"totalDeltaCount\": 5000") != std::string::npos &&
+              json.find("\"deltasTruncated\": true") != std::string::npos &&
+              md.find("resource-reference deltas truncated") != std::string::npos);
+    }
+
+    // R2: O(N) User-bank deduplication verified at 10k vs 40k events (sub-quadratic scaling + capped 256 details)
+    {
+        auto buildUbFlood = [&](size_t count) {
+            auto vTree = roottree::parse(reinterpret_cast<const uint8_t*>(baseBytes.data()), baseBytes.size());
+            auto* vMid = findChild(*findChild(*findChild(*getStyleSession(vTree.root), "Var1.scn"), "Drum.pdc"), "Main.mid");
+
+            std::string trackPayload;
+            trackPayload.reserve(count * 3u + 32u);
+            // Tick 0: CC0 = 121 (User-bank MSB)
+            trackPayload.push_back(static_cast<char>(0x00u));
+            trackPayload.push_back(static_cast<char>(0xB0u));
+            trackPayload.push_back(static_cast<char>(0));
+            trackPayload.push_back(static_cast<char>(121));
+            // Unique ticks of CC32 = 64 (User-bank LSB, running status 0xB0)
+            for (size_t i = 0; i < count; ++i) {
+                trackPayload.push_back(static_cast<char>(0x01u)); // delta = 1 tick -> unique tick per event
+                trackPayload.push_back(static_cast<char>(32));
+                trackPayload.push_back(static_cast<char>(64));
+            }
+            trackPayload.append("\x00\xFF\x2F\x00", 4);
+            vMid->payload = makeFormat0TrackSmf(trackPayload);
+            return encodeTree(vTree.root);
+        };
+
+        const std::string ubFlood10k = buildUbFlood(10000u);
+        const auto t10a = std::chrono::steady_clock::now();
+        const StgDiffReport r10 = diffStgBytes(baseBytes, ubFlood10k);
+        const auto t10b = std::chrono::steady_clock::now();
+        const auto ms10k = std::chrono::duration_cast<std::chrono::milliseconds>(t10b - t10a).count();
+
+        constexpr size_t kUbEvents = 40000u;
+        const std::string ubFloodBytes = buildUbFlood(kUbEvents);
         const auto t0 = std::chrono::steady_clock::now();
         const StgDiffReport r = diffStgBytes(baseBytes, ubFloodBytes);
         const auto t1 = std::chrono::steady_clock::now();
         const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-        std::printf("  INFO: R2 40,000 User-bank events analyzed in %lld ms (totalViolations=%zu, stored=%zu)\n",
-                    static_cast<long long>(elapsedMs), r.hygiene.totalViolationCount, r.hygiene.violations.size());
+        std::printf("  INFO: R2 User-bank O(N): 10k=%lld ms, 40k=%lld ms (totalViolations=%zu, stored=%zu)\n",
+                    static_cast<long long>(ms10k), static_cast<long long>(elapsedMs),
+                    r.hygiene.totalViolationCount, r.hygiene.violations.size());
 
         const std::string json = formatStgDiffJson(r);
-        CHECK("R2: 40,000 User-bank events complete in < 1000 ms with capped details (256) & exact total count",
+        // Sub-quadratic check: 4x events must stay well below quadratic 16x scaling (<= max(10x, 500ms))
+        // and under a generous 5000 ms ceiling (6x faster than prior 29.75s hang, sanitizer-safe).
+        const bool subQuadratic = (elapsedMs < 5000) && (elapsedMs <= std::max<long long>(ms10k * 10, 500));
+        CHECK("R2: 40,000 User-bank events scale O(N) (< 5000 ms, sub-quadratic vs 10k) with capped details (256) & exact total count",
+              !r10.hygiene.clean && r10.hygiene.totalViolationCount == 10000u &&
               !r.hygiene.clean &&
-              elapsedMs < 1000 &&
+              subQuadratic &&
               r.hygiene.violations.size() == kMaxHygieneViolationsStored &&
               r.hygiene.violationsTruncated &&
               r.hygiene.totalViolationCount == kUbEvents &&
@@ -3491,8 +3655,8 @@ void testSuite16AdversarialBoundsAndPerformance(const std::string& baseBytes) {
         }, out);
         const auto c1 = std::chrono::steady_clock::now();
         const auto cliMs = std::chrono::duration_cast<std::chrono::milliseconds>(c1 - c0).count();
-        CHECK("R2: CLI fails closed (exit 4, 0 outputs) on 40k User-bank flood in < 1000 ms with bounded stderr",
-              rc == 4 && !fs::exists(ubJson) && cliMs < 1000 &&
+        CHECK("R2: CLI fails closed (exit 4, 0 outputs) on 40k User-bank flood (< 5000 ms) with bounded stderr",
+              rc == 4 && !fs::exists(ubJson) && cliMs < 5000 &&
               out.find("additional violation(s) omitted") != std::string::npos &&
               out.size() < 128u * 1024u);
     }
