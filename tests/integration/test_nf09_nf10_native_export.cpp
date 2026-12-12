@@ -5,6 +5,8 @@
 //   - NF-10 CLI: Real `aiarranger-convert` subprocess tests for --format stg / --native-stg,
 //                <OriginalStem>.stg naming, --stg-template opaque preservation, opt-in sidecars,
 //                anti-disguise .stg guard, and fail-closed zero-file-on-error guarantees.
+//   - Slice 3 CLI: native .stg --batch-dir parity with the controller, fail-closed unused flags,
+//                  and REJECTED / NOT_PUBLISHED status on rejected attempts.
 //   - NF-10 GUI Controller: StyleConverterController NativePa5xStg structural + template export,
 //                           single-file default, opt-in sidecars, honest epistemic/blocker reporting,
 //                           anti-disguise MIDI->.stg guard, and fail-closed zero-file-on-error.
@@ -1388,6 +1390,239 @@ void testRound2AuditRegressions() {
     fs::remove_all(work, ec);
 }
 
+// Slice 3: CLI native .stg batch parity with the shared controller, fail-closed unused flags,
+// and honest REJECTED / NOT_PUBLISHED status (never the structural-success label) on rejected attempts.
+void testSlice3CliNativeBatchAndHonestStatus() {
+    std::printf("\n[Slice 3] CLI Native .stg Batch Parity, Fail-Closed Flags & Honest Status\n");
+
+    const fs::path work = makeTempWorkDir("slice3");
+    const fs::path logDir = work / "logs";
+    fs::create_directories(logDir);
+    auto has = [](const std::string& hay, const char* needle) { return hay.find(needle) != std::string::npos; };
+    auto stgCount = [](const fs::path& dir) {
+        size_t n = 0;
+        std::error_code ec;
+        if (!fs::is_directory(dir, ec)) return n;
+        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().extension() == ".stg") ++n;
+        return n;
+    };
+
+    const fs::path cleanIn = work / "clean_in";
+    fs::create_directories(cleanIn / "sub");
+    fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), cleanIn / "StyleAlpha.sty");
+    fs::copy_file(fixturePath("SYNTH_WALTZ_68.sty"), cleanIn / "StyleBeta.S547.STY");
+    fs::copy_file(fixturePath("SYNTH_POP_SFF2.sty"), cleanIn / "sub" / "Nested.sty");
+
+    // 1. Clean deterministic flat batch matches the controller byte-for-byte.
+    const fs::path outA = work / "batch_a";
+    const fs::path outB = work / "batch_b";
+    const auto rA = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--dest", outA.string(), "--flat"}, logDir);
+    const auto rB = runConvertCli({"--batch-dir", cleanIn.string(), "--native-stg", "--dest", outB.string(), "--flat"}, logDir);
+    const std::string alphaA = slurpString(outA / "StyleAlpha.stg");
+    const std::string betaA = slurpString(outA / "StyleBeta.S547.stg");
+    CHECK("S3 batch: clean --flat batch exits 0 with exactly 2 validated flat <OriginalStem>.stg and honest counts",
+          rA.exitCode == 0 && countDirEntries(outA) == 2 &&
+              validateStgBytes(alphaA).ok() && validateStgBytes(betaA).ok() &&
+              has(rA.stdoutText, "BATCH: total=2 succeeded=2 failed=0 blocked=0") &&
+              has(rA.stdoutText, "MusicalGate=NOT_RUN") && has(rA.stdoutText, "NATIVE_SOUND_WRITE_HOLD=ACTIVE"));
+    CHECK("S3 batch: --native-stg rerun is byte-identical (deterministic)",
+          rB.exitCode == 0 && slurpString(outB / "StyleAlpha.stg") == alphaA &&
+              slurpString(outB / "StyleBeta.S547.stg") == betaA);
+    {
+        const fs::path outCtl = work / "batch_ctl";
+        StyleConverterController ctl;
+        StyleConvertRequest req;
+        req.source_path = cleanIn;
+        req.output_dir = outCtl;
+        req.batch_mode = true;
+        req.flat_batch = true;
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        std::string err;
+        const bool started = ctl.start(req, {}, &err);
+        ctl.waitForCompletion();
+        const auto snap = ctl.snapshot();
+        CHECK("S3 batch: CLI batch output is byte-identical to the controller native batch",
+              started && snap.ok && snap.batch_items.size() == 2u &&
+                  slurpString(outCtl / "StyleAlpha.stg") == alphaA &&
+                  slurpString(outCtl / "StyleBeta.S547.stg") == betaA);
+    }
+
+    // 2. Recursive discovery (default) includes nested styles; --flat excluded them above.
+    const fs::path outRec = work / "batch_rec";
+    const auto rRec = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--dest", outRec.string()}, logDir);
+    CHECK("S3 batch: default recursive discovery publishes nested Nested.stg flat; --flat does not",
+          rRec.exitCode == 0 && countDirEntries(outRec) == 3 && validateStgBytes(slurpString(outRec / "Nested.stg")).ok() &&
+              !fs::exists(outA / "Nested.stg"));
+
+    // 3. Colliding stems: refused before any write; existing outputs untouched even with --overwrite.
+    {
+        const fs::path dupIn = work / "dup_in";
+        fs::create_directories(dupIn / "a");
+        fs::create_directories(dupIn / "b");
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), dupIn / "a" / "Dup.sty");
+        fs::copy_file(fixturePath("SYNTH_POP_SFF2.sty"), dupIn / "b" / "DUP.sty");
+        const fs::path dupOut = work / "dup_out";
+        fs::create_directories(dupOut);
+        const std::string kSentinel = "S3_DUP_SENTINEL";
+        CHECK("S3 batch collision: seed existing Dup.stg sentinel", writeStringFile(dupOut / "Dup.stg", kSentinel));
+        const auto r = runConvertCli({"--batch-dir", dupIn.string(), "--format", "stg", "--dest", dupOut.string(), "--overwrite"}, logDir);
+        CHECK("S3 batch collision: colliding stems exit non-zero, zero partial overwrite, sentinel intact",
+              r.exitCode != 0 && countDirEntries(dupOut) == 1 && slurpString(dupOut / "Dup.stg") == kSentinel &&
+                  has(r.stdoutText, "REJECTED / NOT_PUBLISHED"));
+    }
+
+    // 4. Destination equal to / inside the source folder: refused, source folder unchanged.
+    {
+        const size_t before = countDirEntries(cleanIn);
+        const auto rSame = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--dest", cleanIn.string()}, logDir);
+        const auto rInside = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--dest", (cleanIn / "out").string()}, logDir);
+        CHECK("S3 batch: destination equal to or inside the source folder fails closed with zero files written",
+              rSame.exitCode == 1 && rInside.exitCode == 1 && countDirEntries(cleanIn) == before &&
+                  !fs::exists(cleanIn / "out") && stgCount(cleanIn) == 0);
+    }
+
+    // 5. Bad templates: forbidden USERDK leaf blocks every item; a non-.stg template is refused up front.
+    {
+        std::string badTpl;
+        const fs::path badTplPath = work / "bad_userdk.stg";
+        CHECK("S3 batch template: build USERDK template",
+              injectLeafInVar1Bass(alphaA, "USERDK_ref.xml", "<PARAMS bank=\"USERDK01\"/>", badTpl) &&
+                  writeStringFile(badTplPath, badTpl));
+        const fs::path outTpl = work / "batch_bad_tpl";
+        const auto r = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--flat", "--stg-template",
+                                      badTplPath.string(), "--dest", outTpl.string()}, logDir);
+        CHECK("S3 batch template: forbidden template publishes ZERO .stg, reports blocked items, never structural success",
+              r.exitCode != 0 && stgCount(outTpl) == 0 && countTempOrBackupFiles(outTpl) == 0 &&
+                  has(r.stdoutText, "succeeded=0 failed=0 blocked=2") &&
+                  has(r.stdoutText, "STATUS: REJECTED / NOT_PUBLISHED") &&
+                  !has(r.stdoutText, "PUBLISHED (STRUCTURALLY VALID"));
+        const fs::path txtTpl = work / "not_a_template.txt";
+        writeStringFile(txtTpl, "x");
+        const fs::path outTxt = work / "batch_txt_tpl";
+        const auto rTxt = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--stg-template",
+                                         txtTpl.string(), "--dest", outTxt.string()}, logDir);
+        CHECK("S3 batch template: non-.stg template refused before any write",
+              rTxt.exitCode == 1 && !fs::exists(outTxt));
+    }
+
+    // 6. Opt-in sidecars + per-item transactional rollback on a sidecar collision.
+    {
+        const fs::path outSide = work / "batch_side";
+        const auto r = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--flat", "--dest", outSide.string(),
+                                      "--diagnostic-midi", "--emit-resource-manifest"}, logDir);
+        const std::string mid = slurpString(outSide / "StyleAlpha.diagnostic.mid");
+        CHECK("S3 batch sidecars: opt-in sidecars written next to each .stg (6 files)",
+              r.exitCode == 0 && countDirEntries(outSide) == 6 && slurpString(outSide / "StyleAlpha.stg") == alphaA &&
+                  mid.size() >= 4 && std::memcmp(mid.data(), "MThd", 4) == 0 &&
+                  has(slurpString(outSide / "StyleBeta.S547.resource_manifest.json"), "\"canEmitNativeStg\":true"));
+        const fs::path outDefault = work / "batch_nosidecar";
+        runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--flat", "--dest", outDefault.string()}, logDir);
+        CHECK("S3 batch sidecars: default OFF writes .stg only", countDirEntries(outDefault) == 2);
+
+        const fs::path outRb = work / "batch_rollback";
+        fs::create_directories(outRb / "StyleAlpha.diagnostic.mid");   // directory collision on the sidecar
+        const std::string kSentinel = "S3_ROLLBACK_SENTINEL";
+        CHECK("S3 batch rollback: seed existing StyleAlpha.stg sentinel", writeStringFile(outRb / "StyleAlpha.stg", kSentinel));
+        const auto rRb = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--flat", "--dest", outRb.string(),
+                                        "--overwrite", "--diagnostic-midi"}, logDir);
+        CHECK("S3 batch rollback: colliding item rolls back (sentinel intact, zero temps), other item published, exit non-zero",
+              rRb.exitCode != 0 && slurpString(outRb / "StyleAlpha.stg") == kSentinel &&
+                  fs::is_directory(outRb / "StyleAlpha.diagnostic.mid") && countTempOrBackupFiles(outRb) == 0 &&
+                  slurpString(outRb / "StyleBeta.S547.stg") == betaA &&
+                  fs::is_regular_file(outRb / "StyleBeta.S547.diagnostic.mid") &&
+                  has(rRb.stdoutText, "succeeded=1 failed=1 blocked=0"));
+    }
+
+    // 7. Mixed valid + invalid: honest per-item report, non-zero exit, valid outputs intact, invalid writes nothing.
+    {
+        const fs::path mixIn = work / "mix_in";
+        fs::create_directories(mixIn);
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), mixIn / "StyleAlpha.sty");
+        writeStringFile(mixIn / "Broken.sty", "not a style");
+        const fs::path outMix = work / "batch_mix";
+        const auto r = runConvertCli({"--batch-dir", mixIn.string(), "--format", "stg", "--dest", outMix.string()}, logDir);
+        CHECK("S3 batch mixed: exit non-zero, valid .stg intact, Broken writes zero files, per-item honest lines",
+              r.exitCode != 0 && countDirEntries(outMix) == 1 && slurpString(outMix / "StyleAlpha.stg") == alphaA &&
+                  !fs::exists(outMix / "Broken.stg") &&
+                  has(r.stdoutText, "ITEM Broken.sty -> Broken.stg: FAILED / NOT_PUBLISHED") &&
+                  has(r.stdoutText, "ITEM StyleAlpha.sty -> StyleAlpha.stg: PUBLISHED") &&
+                  has(r.stdoutText, "succeeded=1 failed=1 blocked=0"));
+
+        const fs::path emptyIn = work / "empty_in";
+        fs::create_directories(emptyIn);
+        const fs::path outEmpty = work / "batch_empty";
+        const auto rEmpty = runConvertCli({"--batch-dir", emptyIn.string(), "--format", "stg", "--dest", outEmpty.string()}, logDir);
+        CHECK("S3 batch: empty batch exits non-zero with zero .stg", rEmpty.exitCode != 0 && stgCount(outEmpty) == 0);
+    }
+
+    // 8. Unsupported options in native batch mode fail closed before any write.
+    for (const std::vector<std::string>& extra : std::vector<std::vector<std::string>>{
+             {"--sound-map", (work / "x.map").string()}, {"--diagnostic-export", "--diagnostic-dir", (work / "dd").string()},
+             {"--p5-mode", "adapt"}, {"--mode", "enhance"}, {"--input", (cleanIn / "StyleAlpha.sty").string()},
+             {"--drum-remap", "off"}}) {
+        const fs::path outRej = work / "batch_rej";
+        std::vector<std::string> args = {"--batch-dir", cleanIn.string(), "--format", "stg", "--dest", outRej.string()};
+        args.insert(args.end(), extra.begin(), extra.end());
+        const auto r = runConvertCli(args, logDir);
+        CHECK(("S3 batch flags: " + extra.front() + " rejected fail-closed with zero files").c_str(),
+              r.exitCode == 1 && !fs::exists(outRej) && !fs::exists(work / "dd") && has(r.stderrText, "invalid flags"));
+    }
+
+    // 9. Pre-NF-06 UserBankRejected (sound-map User bank) never prints the structural-success label or fake counts.
+    {
+        const fs::path userMap = work / "user_bank.map";
+        writeStringFile(userMap, "acc1 121 64 1\n");
+        const fs::path outUb = work / "out_user_bank";
+        const auto r = runConvertCli({(cleanIn / "StyleAlpha.sty").string(), "--format", "stg", "--dest", outUb.string(),
+                                      "--sound-map", userMap.string()}, logDir);
+        const std::string all = r.stdoutText + r.stderrText;
+        CHECK("S3 honest status: pre-NF-06 UserBankRejected exits 2, zero files, REJECTED / NOT_PUBLISHED, nf06Executed=false",
+              r.exitCode == 2 && !fs::exists(outUb) && has(r.stderrText, "[UserBankRejected]") &&
+                  has(r.stderrText, "REJECTED / NOT_PUBLISHED") &&
+                  has(r.stderrText, "nf06Executed=false (not reached") &&
+                  !has(all, "STRUCTURALLY VALID") && !has(all, "activeTracks=0"));
+
+        const fs::path badDrumMap = work / "bad_drum.map";
+        writeStringFile(badDrumMap, "drum 120 1 127\n");
+        const fs::path outBd = work / "out_bad_drum";
+        const auto rBd = runConvertCli({(cleanIn / "StyleAlpha.sty").string(), "--format", "stg", "--dest", outBd.string(),
+                                        "--sound-map", badDrumMap.string()}, logDir);
+        CHECK("S3 honest status: NF-06-reached rejection reports measured counts (nf06Executed=true), never structural success",
+              rBd.exitCode == 2 && !fs::exists(outBd) && has(rBd.stderrText, "nf06Executed=true") &&
+                  has(rBd.stderrText, "REJECTED / NOT_PUBLISHED") && !has(rBd.stderrText, "STRUCTURALLY VALID"));
+    }
+
+    // 10. Controller single-file rejection: banner/label/summary say REJECTED / NOT_PUBLISHED.
+    {
+        std::string badTpl;
+        const fs::path badTplPath = work / "bad_userdk_ctl.stg";
+        injectLeafInVar1Bass(alphaA, "USERDK_ref.xml", "<PARAMS bank=\"USERDK01\"/>", badTpl);
+        writeStringFile(badTplPath, badTpl);
+        const fs::path outCtl = work / "ctl_rejected";
+        StyleConverterController ctl;
+        StyleConvertRequest req;
+        req.source_path = cleanIn / "StyleAlpha.sty";
+        req.output_dir = outCtl;
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        req.stg_template_path = badTplPath;
+        std::string err;
+        const bool started = ctl.start(req, {}, &err);
+        ctl.waitForCompletion();
+        const auto snap = ctl.snapshot();
+        CHECK("S3 honest status: controller rejected native export never carries the structural-success label",
+              started && snap.finished && !snap.ok && snap.status == ExportStatus::Rejected &&
+                  snap.epistemic_label == "REJECTED / NOT_PUBLISHED" &&
+                  has(snap.status_banner, "REJECTED / NOT_PUBLISHED") && !has(snap.status_banner, "STRUCTURALLY VALID") &&
+                  !has(snap.summary_report_text, "STRUCTURALLY VALID") &&
+                  has(snap.summary_report_text, "Musical Acceptance Gate") &&
+                  snap.nf06_executed && stgCount(outCtl) == 0);
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1396,6 +1631,7 @@ int main() {
     testNf10GuiControllerNativeStgExport();
     testAuditP2ExclusiveStagingAndSymlinkSafety();
     testRound2AuditRegressions();
+    testSlice3CliNativeBatchAndHonestStatus();
 
     std::printf("\n=== NF-09 / NF-10 Native Export Integration Test Summary ===\n");
     std::printf("Passed: %d, Failed: %d\n", g_passes, g_failures);

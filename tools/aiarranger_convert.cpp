@@ -62,6 +62,8 @@ int usage() {
                  "                          [--diagnostic-midi] [--emit-resource-manifest] [--overwrite|-f]\n"
                  "                          (Native Pa5X .stg Export — --native-stg is an alias for --format stg;\n"
                  "                           STRUCTURALLY VALID - NOT VERIFIED ON A PA5X, NATIVE_SOUND_WRITE_HOLD=ACTIVE)\n"
+                 "       aiarranger-convert --batch-dir <in_dir> --format stg --dest <folder> [--flat] [--stg-template <tpl.stg>]\n"
+                 "                          [--diagnostic-midi] [--emit-resource-manifest] [--overwrite|-f] [--mode reference|faithful]\n"
                  "       aiarranger-convert --batch-dir <in_dir> --dest <folder> [--flat] [--overwrite] [--diagnostic-export --diagnostic-dir <folder>]\n"
                  "engineering bundles: aiarranger-convert --input <file.sty> ... (legacy flags below; --batch-dir + --out-dir + --diagnostic-export keeps the bundle layout)\n"
                  "usage: aiarranger-convert --input <file.sty> --target pa5x --output <file.mid>\n"
@@ -1314,14 +1316,18 @@ static int runNativeStgExportCli(
     if (!bridgeRes.ok()) {
         std::cerr << "native .stg export failed [" << pan::bridgeErrorName(bridgeRes.error) << "]: "
                   << bridgeRes.message << "\n";
-        std::cerr << "Epistemic: " << bridgeRes.summary.epistemicLabel
-                  << " | hardwareVerified=false | l3Status=" << bridgeRes.summary.l3Status
-                  << " | NATIVE_SOUND_WRITE_HOLD=ACTIVE\n";
-        std::cerr << "Resources: activeTracks=" << bridgeRes.resourceManifest.totalActiveTracks
-                  << " factoryCatalog=" << bridgeRes.resourceManifest.factoryCatalogCount
-                  << " gm2Fallback=" << bridgeRes.resourceManifest.gm2FallbackCount
-                  << " blockedUserBank=" << bridgeRes.resourceManifest.blockedUserBankCount
-                  << " invalid=" << bridgeRes.resourceManifest.invalidCount << "\n";
+        // Never the structural-success label on a rejected attempt; counts only from a stage that actually ran.
+        std::cerr << "Status: REJECTED / NOT_PUBLISHED (zero .stg written) | hardwareVerified=false | l3Status="
+                  << bridgeRes.summary.l3Status << " | NATIVE_SOUND_WRITE_HOLD=ACTIVE\n";
+        if (bridgeRes.resourceManifest.totalActiveTracks > 0u) {
+            std::cerr << "Resources: nf06Executed=true activeTracks=" << bridgeRes.resourceManifest.totalActiveTracks
+                      << " factoryCatalog=" << bridgeRes.resourceManifest.factoryCatalogCount
+                      << " gm2Fallback=" << bridgeRes.resourceManifest.gm2FallbackCount
+                      << " blockedUserBank=" << bridgeRes.resourceManifest.blockedUserBankCount
+                      << " invalid=" << bridgeRes.resourceManifest.invalidCount << "\n";
+        } else {
+            std::cerr << "Resources: nf06Executed=false (not reached — rejected earlier)\n";
+        }
         if (bridgeRes.templateCompatibility.audited) {
             std::cerr << bridgeRes.templateCompatibilityText;
         }
@@ -1412,6 +1418,7 @@ static int runNativeStgExportCli(
         std::cout << "TemplateCompatibility: "
                   << pan::formatTemplateCompatibilityOneLineSummary(bridgeRes.templateCompatibility) << "\n";
     }
+    std::cout << "MusicalGate: NOT_RUN (native .stg path reports structural validation only)\n";
     std::cout << "UnresolvedBlockers: ";
     for (size_t bi = 0; bi < bridgeRes.summary.unresolvedBlockers.size(); ++bi) {
         if (bi > 0u) std::cout << ", ";
@@ -1423,6 +1430,57 @@ static int runNativeStgExportCli(
     }
     if (!writtenResManifest.empty()) {
         std::cout << "ResourceManifest: " << writtenResManifest.string() << "\n";
+    }
+    return 0;
+}
+
+// Native Pa5X .stg batch (CLI): the shared StyleConverterController batch path (sorted discovery, source-folder and
+// duplicate-stem refusal before any write, per-item transactional publication) writes flat `<OriginalStem>.stg`.
+static int runNativeStgBatchCli(const std::string& batchDir, const std::string& dest, const std::string& stgTemplatePath,
+                                bool referenceMode, uint16_t ppqn, bool explicitPpqn, BreakPolicy bp, bool flat,
+                                bool overwrite, bool emitDiagnosticMidi, bool emitResourceManifest) {
+    ui::studio::StyleConvertRequest req;
+    req.source_path = batchDir;
+    req.output_dir = dest;
+    req.batch_mode = true;
+    req.flat_batch = flat;
+    req.allow_overwrite = overwrite;
+    req.mode = referenceMode ? intelligence::ArrangementMode::Mode0_Reference : intelligence::ArrangementMode::ModeA_Faithful;
+    if (explicitPpqn) req.ppqn = ppqn;
+    req.break_policy = bp;
+    req.output_format = ui::studio::ExportOutputFormat::NativePa5xStg;
+    req.stg_template_path = stgTemplatePath;
+    req.emit_diagnostic_midi = emitDiagnosticMidi;
+    req.emit_resource_manifest = emitResourceManifest;
+    ui::studio::StyleConverterController ctl;
+    std::string err;
+    if (!ctl.start(req, {}, &err)) {
+        std::cerr << "refused: " << err << " (zero files written)\n";
+        return 1;
+    }
+    ctl.waitForCompletion();
+    const auto snap = ctl.snapshot();
+    uint32_t blocked = 0;
+    for (const auto& it : snap.batch_items) {
+        // Native gate rejections (HOLD, template audit, structural validation) are blocks; the rest are failures.
+        const bool isBlock = !it.ok && it.error.rfind("Native .stg export failed (", 0) == 0;
+        if (isBlock) ++blocked;
+        std::cout << "ITEM " << it.input_relative_path << " -> " << it.output_subdir << ": "
+                  << (it.ok ? "PUBLISHED (STRUCTURALLY VALID - NOT VERIFIED ON A PA5X)"
+                            : (isBlock ? "BLOCKED / NOT_PUBLISHED: " : "FAILED / NOT_PUBLISHED: ") + it.error)
+                  << "\n";
+    }
+    const uint32_t failed = snap.batch_failed >= blocked ? snap.batch_failed - blocked : 0u;
+    std::cout << "BATCH: total=" << snap.batch_items.size() << " succeeded=" << snap.batch_succeeded
+              << " failed=" << failed << " blocked=" << blocked
+              << " skippedUnsupported=" << snap.batch_skipped_unsupported << "\n";
+    std::cout << "STATUS: " << (snap.batch_succeeded == 0u ? "REJECTED / NOT_PUBLISHED" : ui::studio::exportStatusLabel(snap.status))
+              << " | hardwareVerified=false | l3Status=NOT_TESTED | NATIVE_SOUND_WRITE_HOLD=ACTIVE"
+              << " | MusicalGate=NOT_RUN\n";
+    for (const auto& w : snap.warnings) std::cout << "warning: " << w << "\n";
+    if (!snap.ok) {
+        std::cerr << (snap.error.empty() ? snap.stage_text : snap.error) << "\n";
+        return 2;
     }
     return 0;
 }
@@ -1491,9 +1549,11 @@ int main(int argc, char** argv) {
     bool strictBatch = false;
     bool flatBatch = false;
     bool allowOverwrite = false;
+    std::vector<std::string> seenFlags;   // every option token, for native .stg fail-closed validation
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
+        if (a.size() > 1 && a[0] == '-') seenFlags.push_back(a);
         // Boolean flags (no trailing value argument)
         if (a == "--raw") {
             rawModeRequested = true;
@@ -1777,10 +1837,67 @@ int main(int argc, char** argv) {
     }
 
     if (isNativeStgMode) {
-        if (!compareA.empty() || !compareB.empty() || !batchDir.empty() || !outBundleDir.empty() ||
-            hasValidationBundle || rawModeRequested || enhanceMode == "recommended") {
-            std::cerr << "invalid flags: --format stg / --native-stg cannot be combined with --compare, --batch-dir, --out-bundle, --validation-bundle, --raw, or --enhance recommended\n";
+        const bool nativeBatch = !batchDir.empty();
+        // Fail closed on every option the native path would silently ignore: non-zero exit, zero files written.
+        static const std::set<std::string> kNativeFlags = {
+            "--input", "--dest", "--out-dir", "--output", "-o", "--format", "--native-stg", "--stg-template",
+            "--diagnostic-midi", "--emit-resource-manifest", "--overwrite", "-f", "--allow-overwrite", "--mode",
+            "--target", "--ppqn", "--break-policy", "--batch-dir", "--flat", "--diagnostic-dir", "--enhance",
+            "--sound-map", "--soundmap", "--target-kst", "--auto-sound-map", "--no-auto-sound-map",
+            "--prefer-target-user-sounds", "--bake-rubato"};
+        // Mapping options consumed by the single-file path, but reset by --mode reference.
+        static const std::set<std::string> kMapFlags = {
+            "--quality-mode", "--megavoice-mode", "--drum-remap", "--normalize-source-chord", "--mix-normalize",
+            "--groove-normalize", "--xg-sysex-mix", "--headroom-normalize", "--cv-split"};
+        // The shared controller batch request has no field for these.
+        static const std::set<std::string> kSingleOnlyFlags = {
+            "--input", "--output", "-o", "--diagnostic-dir", "--sound-map", "--soundmap", "--target-kst",
+            "--auto-sound-map", "--no-auto-sound-map", "--prefer-target-user-sounds", "--bake-rubato"};
+        for (const auto& f : seenFlags) {
+            const bool mapFlag = kMapFlags.count(f) != 0;
+            const char* why = nullptr;
+            if (!kNativeFlags.count(f) && !mapFlag) why = "is not used by native .stg export";
+            else if (nativeBatch && (mapFlag || kSingleOnlyFlags.count(f))) why = "is not supported with --batch-dir in native .stg export";
+            else if (!nativeBatch && f == "--flat") why = "requires --batch-dir";
+            else if (mapFlag && referenceModeRequested) why = "is ignored by --mode reference in native .stg export";
+            if (why) {
+                std::cerr << "invalid flags: " << f << " " << why << " (--format stg / --native-stg); refusing, zero files written\n";
+                return 1;
+            }
+        }
+        if (p5ModeArg == "adapt" || p5ModeArg == "enhance") {
+            std::cerr << "invalid flags: --mode " << p5ModeArg << " is not supported by native .stg export (use reference or faithful); refusing, zero files written\n";
             return 1;
+        }
+        if (rawModeRequested || enhanceMode == "recommended") {
+            std::cerr << "invalid flags: --format stg / --native-stg cannot be combined with --raw / --quality-mode raw or --enhance recommended\n";
+            return 1;
+        }
+        if (!diagnosticDirArg.empty() && !diagnosticMidiFlag && !emitResourceManifestFlag) {
+            std::cerr << "invalid flags: --diagnostic-dir in native .stg export only routes --diagnostic-midi / --emit-resource-manifest sidecars; refusing, zero files written\n";
+            return 1;
+        }
+        if (!destArg.empty() && !outDir.empty()) {
+            std::cerr << "invalid flags: specify either --dest or --out-dir (not both)\n";
+            return 1;
+        }
+        if (nativeBatch) {
+            if (!input.empty()) {
+                std::cerr << "invalid flags: --batch-dir cannot be combined with an input style file\n";
+                return 1;
+            }
+            if (destArg.empty() && outDir.empty()) {
+                std::cerr << "invalid flags: native .stg --batch-dir requires --dest <folder>\n";
+                return 1;
+            }
+            if (!target.empty() && target != "pa5x") {
+                std::cerr << "unsupported --target '" << target << "': Native Pa5X .stg export only supports pa5x\n";
+                return 1;
+            }
+            return runNativeStgBatchCli(batchDir, !destArg.empty() ? destArg : outDir, stgTemplatePath,
+                                        referenceModeRequested, opt.ppqn, explicitPpqn,
+                                        explicitBreakPolicy ? opt.break_policy : BreakPolicy::Yamaha1BarCap, flatBatch,
+                                        overwriteFlag, diagnosticMidiFlag, emitResourceManifestFlag);
         }
         if (input.empty()) return usage();
         if (!target.empty() && target != "pa5x") {

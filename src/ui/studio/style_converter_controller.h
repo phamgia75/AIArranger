@@ -1162,6 +1162,8 @@ struct StyleConvertSnapshot {
     size_t                   gm2_fallback_tracks = 0;
     size_t                   blocked_user_bank_tracks = 0;
     size_t                   invalid_sound_tracks = 0;
+    // True only when NF-06 resource resolution actually ran; false means the counts above are from a stage never reached.
+    bool                     nf06_executed = false;
 
     // NF-12A Section 4 Template Compatibility Audit telemetry
     bool                     template_compatibility_audited = false;
@@ -1176,6 +1178,7 @@ struct StyleConvertSnapshot {
     uint32_t    batch_failed = 0;
     uint32_t    batch_skipped_unsupported = 0;
     uint32_t    batch_cancelled_remaining = 0;
+    std::vector<exporters::korg::BatchItemSummary> batch_items;   // per-item outcome, in sorted discovery order
 };
 
 class StyleConverterController {
@@ -1383,6 +1386,7 @@ private:
         size_t gm2_fallback_tracks = 0;
         size_t blocked_user_bank_tracks = 0;
         size_t invalid_sound_tracks = 0;
+        bool nf06_executed = false;
         bool template_compatibility_audited = false;
         bool template_compatibility_ok = false;
         std::string template_compatibility_summary;
@@ -1390,6 +1394,14 @@ private:
         std::vector<std::string> template_blocked_families;
         std::vector<std::string> template_blocking_reasons;
     };
+
+    // Caller holds mu_. A native batch that published nothing must not keep the structural-success banner set by start().
+    void markNativeBatchRejectedLocked(const StyleConvertRequest& req) {
+        if (req.output_format != ExportOutputFormat::NativePa5xStg) return;
+        snap_.epistemic_label = "REJECTED / NOT_PUBLISHED";
+        snap_.status_banner =
+            "REJECTED / NOT_PUBLISHED | hardwareVerified=false | l3Status=NOT_TESTED | NATIVE_SOUND_WRITE_HOLD=ACTIVE";
+    }
 
     void joinWorker() {
         if (worker_.joinable()) {
@@ -1581,6 +1593,7 @@ private:
             out.gm2_fallback_tracks = bridgeRes.resourceManifest.gm2FallbackCount;
             out.blocked_user_bank_tracks = bridgeRes.resourceManifest.blockedUserBankCount;
             out.invalid_sound_tracks = bridgeRes.resourceManifest.invalidCount;
+            out.nf06_executed = bridgeRes.resourceManifest.totalActiveTracks > 0u;
             out.template_compatibility_audited = bridgeRes.templateCompatibility.audited;
             out.template_compatibility_ok = bridgeRes.templateCompatibility.compatible;
             if (bridgeRes.templateCompatibility.audited) {
@@ -1591,21 +1604,28 @@ private:
                 out.template_blocking_reasons = bridgeRes.templateCompatibility.blockingReasons;
             }
 
+            // Status line is chosen per outcome: a rejected/unpublished export never carries the structural-success label.
+            auto nsumHead = [&](bool published) {
+                return "# Native Pa5X .stg Export Summary\n\n- **Input:** `" + baseName + "`\n- **Epistemic Status:** `" +
+                       (published ? out.epistemic_label : std::string("REJECTED / NOT_PUBLISHED")) + "`\n";
+            };
             std::ostringstream nsum;
-            nsum << "# Native Pa5X .stg Export Summary\n\n";
-            nsum << "- **Input:** `" << baseName << "`\n";
-            nsum << "- **Epistemic Status:** `" << out.epistemic_label << "`\n";
             nsum << "- **Hardware Verified:** `false` | **L3 Status:** `NOT_TESTED` | **NATIVE_SOUND_WRITE_HOLD:** `ACTIVE`\n";
             nsum << "- **Emit Mode:** `"
                  << (bridgeRes.summary.emitMode == media::panative::NativeStgEmitMode::TemplatePatcher
                          ? "TemplatePatcher (NF-12A strict compatibility enforced)"
                          : "StructuralBuilder")
                  << "`\n";
-            nsum << "- **NF-06 Resource Resolution:** activeTracks=" << bridgeRes.resourceManifest.totalActiveTracks
-                 << ", factoryCatalog=" << out.factory_catalog_tracks
-                 << ", gm2Fallback=" << out.gm2_fallback_tracks
-                 << ", blockedUserBank=" << out.blocked_user_bank_tracks
-                 << ", invalid=" << out.invalid_sound_tracks << "\n";
+            if (out.nf06_executed) {
+                nsum << "- **NF-06 Resource Resolution:** activeTracks=" << bridgeRes.resourceManifest.totalActiveTracks
+                     << ", factoryCatalog=" << out.factory_catalog_tracks
+                     << ", gm2Fallback=" << out.gm2_fallback_tracks
+                     << ", blockedUserBank=" << out.blocked_user_bank_tracks
+                     << ", invalid=" << out.invalid_sound_tracks << "\n";
+            } else {
+                nsum << "- **NF-06 Resource Resolution:** not reached — rejected earlier (`nf06Executed=false`)\n";
+            }
+            nsum << "- **Musical Acceptance Gate:** `NOT_RUN` (native .stg path reports structural validation only)\n";
             if (bridgeRes.templateCompatibility.audited) {
                 nsum << "- **NF-12A Template Compatibility Audit:** `" << out.template_compatibility_summary << "`\n";
                 for (const auto& br : out.template_blocking_reasons) {
@@ -1625,7 +1645,7 @@ private:
                 out.error = std::string("Native .stg export failed (") +
                             media::panative::bridgeErrorName(bridgeRes.error) + "): " + bridgeRes.message;
                 nsum << "\n**Status:** REJECTED — " << out.error << " (zero .stg file written)\n";
-                out.summary_text = nsum.str();
+                out.summary_text = nsumHead(false) + nsum.str();
                 out.track_text = out.resource_manifest_text;
                 out.mode_comp_text = out.summary_text;
                 out.edit_sheet_text = mapped.report.style_edit_sheet_md;
@@ -1646,7 +1666,7 @@ private:
 
             // Prepare complete summary text before transactional publish so any diagnostic summary matches exact outputs.
             std::ostringstream nsumFinal;
-            nsumFinal << nsum.str();
+            nsumFinal << nsumHead(true) << nsum.str();
             nsumFinal << "- **Output File:** `" << stgTarget.filename().string() << "` (" << bridgeRes.stgBytes.size() << " bytes)\n";
             if (req.emit_diagnostic_midi) {
                 plannedDiagMidPath = conv_detail::deriveOutputSidecarPath(inputPath, sidecarBaseDir, ".diagnostic.mid");
@@ -1676,7 +1696,7 @@ private:
                     out.status = ExportStatus::Rejected;
                     out.error = "Diagnostic MIDI serialization produced empty bytes (zero files written)";
                     out.stg_path.clear();
-                    out.summary_text = nsum.str() + "\n**Status:** REJECTED — " + out.error + "\n";
+                    out.summary_text = nsumHead(false) + nsum.str() + "\n**Status:** REJECTED — " + out.error + "\n";
                     out.manifest.ok = false;
                     out.manifest.error = out.error;
                     return out;
@@ -1730,7 +1750,7 @@ private:
                 out.resource_manifest_path.clear();
                 out.diagnostic_ok = false;
                 out.diagnostic_error = out.error;
-                out.summary_text = nsum.str() + "\n**Status:** REJECTED — " + out.error + "\n";
+                out.summary_text = nsumHead(false) + nsum.str() + "\n**Status:** REJECTED — " + out.error + "\n";
                 out.manifest.ok = false;
                 out.manifest.error = out.error;
                 return out;
@@ -2080,7 +2100,8 @@ private:
                 snap_.output_stg_path = res.stg_path;
                 snap_.diagnostic_midi_path = res.diagnostic_midi_path;
                 snap_.resource_manifest_path = res.resource_manifest_path;
-                snap_.epistemic_label = res.epistemic_label;
+                const bool nativeRejected = req.output_format == ExportOutputFormat::NativePa5xStg && !res.ok && !res.cancelled;
+                snap_.epistemic_label = nativeRejected ? std::string("REJECTED / NOT_PUBLISHED") : res.epistemic_label;
                 snap_.native_sound_write_hold_active = res.native_sound_write_hold_active;
                 snap_.unresolved_blockers = res.unresolved_blockers;
                 snap_.resource_manifest_json = res.resource_manifest_json;
@@ -2089,6 +2110,7 @@ private:
                 snap_.gm2_fallback_tracks = res.gm2_fallback_tracks;
                 snap_.blocked_user_bank_tracks = res.blocked_user_bank_tracks;
                 snap_.invalid_sound_tracks = res.invalid_sound_tracks;
+                snap_.nf06_executed = res.nf06_executed;
                 snap_.template_compatibility_audited = res.template_compatibility_audited;
                 snap_.template_compatibility_ok = res.template_compatibility_ok;
                 snap_.template_compatibility_summary = res.template_compatibility_summary;
@@ -2099,7 +2121,8 @@ private:
                     snap_.hardware_verified = false;
                     snap_.l3_status = media::panative::kBridgeL3Status;
                     snap_.status_banner =
-                        "STRUCTURALLY VALID - NOT VERIFIED ON A PA5X | hardwareVerified=false | l3Status=NOT_TESTED | NATIVE_SOUND_WRITE_HOLD=ACTIVE";
+                        std::string(nativeRejected ? "REJECTED / NOT_PUBLISHED" : "STRUCTURALLY VALID - NOT VERIFIED ON A PA5X") +
+                        " | hardwareVerified=false | l3Status=NOT_TESTED | NATIVE_SOUND_WRITE_HOLD=ACTIVE";
                 }
                 snap_.status = res.cancelled ? ExportStatus::None
                                              : (res.ok ? res.status : ExportStatus::Rejected);
@@ -2163,6 +2186,7 @@ private:
                 snap_.error = "No Yamaha style files (.sty/.prs/.sst/.bcs/.pcs/.fps) found in " + req.source_path.string();
                 snap_.batch_skipped_unsupported = static_cast<uint32_t>(unsupported.size());
                 snap_.summary_report_text = snap_.error + "\n";
+                markNativeBatchRejectedLocked(req);
             }
             running_.store(false, std::memory_order_release);
             notifyUpdate(cb);
@@ -2214,6 +2238,7 @@ private:
                         snap_.stage_text = "Refused: duplicate output names";
                         snap_.error = "Refused: '" + ins.first->second + "' and '" + relStr + "' would both export as " + key;
                         snap_.summary_report_text = snap_.error + "\n";
+                        markNativeBatchRejectedLocked(req);
                     }
                     running_.store(false, std::memory_order_release);
                     notifyUpdate(cb);
@@ -2386,6 +2411,8 @@ private:
             snap_.batch_failed = batch.failed;
             snap_.batch_skipped_unsupported = batch.skipped_unsupported_count;
             snap_.batch_cancelled_remaining = cancelledRemaining;
+            snap_.batch_items = batch.items;
+            if (batch.succeeded == 0u) markNativeBatchRejectedLocked(req);
             snap_.warnings = batchWarnings;
             snap_.status = batch.succeeded == 0u && !wasCancelled ? ExportStatus::Rejected
                            : (batch.failed > 0u || wasCancelled || worstItem != ExportStatus::Success)

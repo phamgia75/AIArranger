@@ -90,6 +90,28 @@ int main(int argc, char** argv) {
 
     std::ofstream(dir / "bad.map") << "acc1 121 0\n";
     TEST("bad sound map exits 1", run(base + "--output " + q(dir / "x.mid") + " --sound-map " + q(dir / "bad.map")) == 1);
+
+    // Slice 3: native .stg mode refuses options it would otherwise ignore (exit 1, zero files written).
+    {
+        const fs::path nd = dir / "native_flags";
+        for (const auto& extra : std::vector<std::string>{"--p5-mode adapt", "--p5-target genos2", "--mode adapt", "--manifest " + q(dir / "nm.json"),
+                                        "--diagnostic-export --diagnostic-dir " + q(dir / "nd_diag"), "--diagnostic-dir " + q(dir / "nd_diag"),
+                                        "--out-bundle " + q(dir / "nd_bundle"), "--validation-bundle " + q(dir / "nd_vb"), "--raw",
+                                        "--enhance recommended", "--flat", "--mode reference --drum-remap off"}) {
+            TEST(("native .stg rejects unused '" + extra + "' with exit 1 and zero files").c_str(),
+                 run(q(pop) + " --format stg --dest " + q(nd) + " " + extra) == 1 && !fs::exists(nd) &&
+                 !fs::exists(dir / "nm.json") && !fs::exists(dir / "nd_diag") && !fs::exists(dir / "nd_bundle") &&
+                 !fs::exists(dir / "nd_vb"));
+        }
+        TEST("native .stg batch rejects --sound-map / -o with exit 1 and zero files",
+             run("--batch-dir " + q(pop.parent_path()) + " --format stg --dest " + q(nd) + " --sound-map " + q(dir / "bad.map")) == 1 &&
+             run("--batch-dir " + q(pop.parent_path()) + " --native-stg --dest " + q(nd) + " -o " + q(dir / "x.stg")) == 1 &&
+             !fs::exists(nd) && !fs::exists(dir / "x.stg"));
+        TEST("native .stg keeps supported --mode reference / faithful single-file export (exit 0)",
+             run(q(pop) + " --format stg --dest " + q(nd) + " --mode reference") == 0 &&
+             run(q(pop) + " --native-stg --dest " + q(dir / "native_faithful") + " --mode faithful") == 0 &&
+             fs::exists(nd / (pop.stem().string() + ".stg")));
+    }
     TEST("no output file on exit 1", !fs::exists(dir / "x.mid"));
 
     TEST("valid conversion + template exits 0",
