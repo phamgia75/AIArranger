@@ -107,6 +107,30 @@ int main(int argc, char** argv) {
              run("--batch-dir " + q(pop.parent_path()) + " --format stg --dest " + q(nd) + " --sound-map " + q(dir / "bad.map")) == 1 &&
              run("--batch-dir " + q(pop.parent_path()) + " --native-stg --dest " + q(nd) + " -o " + q(dir / "x.stg")) == 1 &&
              !fs::exists(nd) && !fs::exists(dir / "x.stg"));
+        // R1 P2-3: present path flags with empty values and contradictory matcher flags fail closed.
+        for (const auto& extra : std::vector<std::string>{"--stg-template \"\"", "--sound-map \"\"", "--target-kst \"\"",
+                                                          "--no-auto-sound-map --auto-sound-map",
+                                                          "--no-auto-sound-map --prefer-target-user-sounds"}) {
+            TEST(("native .stg rejects '" + extra + "' with exit 1 and zero files").c_str(),
+                 run(q(pop) + " --format stg --dest " + q(nd) + " " + extra) == 1 && !fs::exists(nd));
+        }
+        TEST("native .stg rejects --batch-dir \"\" and --dest \"\" with exit 1 and zero files",
+             run("--batch-dir \"\" --format stg --dest " + q(nd)) == 1 &&
+             run(q(pop) + " --format stg --dest \"\"") == 1 && !fs::exists(nd) &&
+             !fs::exists(pop.parent_path() / (pop.stem().string() + ".stg")));
+        // R1 P2-5: usage/error output for --format stg never prints the structural-success verdict.
+        {
+            const std::string cmd = std::string("\"") + CONVERT_BIN + "\" --format stg 2>&1";
+            std::string out;
+            if (FILE* pp = ::popen(cmd.c_str(), "r")) {
+                char buf[4096];
+                size_t n;
+                while ((n = std::fread(buf, 1, sizeof buf, pp)) > 0) out.append(buf, n);
+                ::pclose(pp);
+            }
+            TEST("--format stg usage output never prints STRUCTURALLY VALID",
+                 out.find("usage:") != std::string::npos && out.find("STRUCTURALLY VALID") == std::string::npos);
+        }
         TEST("native .stg keeps supported --mode reference / faithful single-file export (exit 0)",
              run(q(pop) + " --format stg --dest " + q(nd) + " --mode reference") == 0 &&
              run(q(pop) + " --native-stg --dest " + q(dir / "native_faithful") + " --mode faithful") == 0 &&
@@ -172,6 +196,18 @@ int main(int argc, char** argv) {
             if (!fs::exists(bundle / fn)) allExist = false;
         }
         TEST("--out-bundle emits all 7 structured artifacts", allExist);
+        // R1 P2-9: a symlinked converted.mid leaf inside a bundle is replaced, never written through to a .stg.
+        const fs::path victim = dir / "victim.stg";
+        { std::ofstream(victim, std::ios::binary) << "VICTIM_STG_SENTINEL"; }
+        const fs::path aliasBundle = dir / "alias_bundle";
+        fs::create_directories(aliasBundle);
+        std::error_code lec;
+        fs::create_symlink(victim, aliasBundle / "converted.mid", lec);
+        const int aliasRc = run("--input " + q(cvStyle) + " --out-bundle " + q(aliasBundle) + " --ppqn 384 --break-policy cap");
+        const std::string aliasMid = readTextFile(aliasBundle / "converted.mid");
+        TEST("--out-bundle never writes MIDI through a symlinked leaf onto a .stg file",
+             !lec && aliasRc == 0 && readTextFile(victim) == "VICTIM_STG_SENTINEL" &&
+             !fs::is_symlink(aliasBundle / "converted.mid") && aliasMid.rfind("MThd", 0) == 0);
 
         const std::string manifestTxt = readTextFile(bundle / "manifest.json");
         uint64_t inSz = 0;

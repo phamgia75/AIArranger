@@ -61,7 +61,7 @@ int usage() {
                  "       aiarranger-convert <style.sty> --format stg [--dest <folder> | -o <out.stg>] [--stg-template <tpl.stg>]\n"
                  "                          [--diagnostic-midi] [--emit-resource-manifest] [--overwrite|-f]\n"
                  "                          (Native Pa5X .stg Export — --native-stg is an alias for --format stg;\n"
-                 "                           STRUCTURALLY VALID - NOT VERIFIED ON A PA5X, NATIVE_SOUND_WRITE_HOLD=ACTIVE)\n"
+                 "                           publishes only after structural validation; hardwareVerified=false, NATIVE_SOUND_WRITE_HOLD=ACTIVE)\n"
                  "       aiarranger-convert --batch-dir <in_dir> --format stg --dest <folder> [--flat] [--stg-template <tpl.stg>]\n"
                  "                          [--diagnostic-midi] [--emit-resource-manifest] [--overwrite|-f] [--mode reference|faithful]\n"
                  "       aiarranger-convert --batch-dir <in_dir> --dest <folder> [--flat] [--overwrite] [--diagnostic-export --diagnostic-dir <folder>]\n"
@@ -356,6 +356,15 @@ bool writeText(const fs::path& path, const std::string& text) {
     f.close();
     if (!f) std::cerr << "cannot write " << path.string() << "\n";
     return static_cast<bool>(f);
+}
+
+// Bundle MIDI goes through the guarded atomic SMF publisher: a symlinked/aliased leaf is replaced, never written
+// through, and a .stg path is refused (anti-disguise). Re-running into an existing bundle still replaces the file.
+bool writeBundleMid(const fs::path& path, const std::vector<uint8_t>& bytes) {
+    std::string err;
+    if (ui::studio::conv_detail::publishSmfFileAtomic(path, bytes, /*allowOverwrite=*/true, err)) return true;
+    std::cerr << "cannot write " << path.string() << ": " << err << "\n";
+    return false;
 }
 
 bool writeBytes(const fs::path& path, const std::vector<uint8_t>& bytes) {
@@ -851,7 +860,7 @@ SingleConvertOutcome convertOneStyle(
         }
 
         const fs::path midPath = *outBundleDir / "converted.mid";
-        if (!writeBytes(midPath, written.bytes)) {
+        if (!writeBundleMid(midPath, written.bytes)) {
             outcome.exit_code = 1;
             outcome.manifest.ok = false;
             outcome.manifest.error = "cannot write bundle converted.mid";
@@ -1387,9 +1396,13 @@ static int runNativeStgExportCli(
         if (pubErr.find("ROLLBACK_INCOMPLETE") != std::string::npos) {
             std::cerr << "cannot publish native .stg outputs (ROLLBACK INCOMPLETE — manual recovery required): "
                       << pubErr << "\n";
+            std::cerr << "Status: FAILED / ROLLBACK_INCOMPLETE (retained recovery paths above) | hardwareVerified=false"
+                         " | NATIVE_SOUND_WRITE_HOLD=ACTIVE\n";
         } else {
             std::cerr << "cannot publish native .stg outputs (rolled back cleanly; zero partial files committed): "
                       << pubErr << "\n";
+            std::cerr << "Status: REJECTED / NOT_PUBLISHED (rolled back cleanly) | hardwareVerified=false"
+                         " | NATIVE_SOUND_WRITE_HOLD=ACTIVE\n";
         }
         return 1;
     }
@@ -1460,21 +1473,35 @@ static int runNativeStgBatchCli(const std::string& batchDir, const std::string& 
     }
     ctl.waitForCompletion();
     const auto snap = ctl.snapshot();
-    uint32_t blocked = 0;
-    for (const auto& it : snap.batch_items) {
+    uint32_t blocked = 0, rollbackIncomplete = 0;
+    for (size_t i = 0; i < snap.batch_items.size(); ++i) {
+        const auto& it = snap.batch_items[i];
+        const auto ev = i < snap.batch_item_evidence.size() ? snap.batch_item_evidence[i] : ui::studio::NativeBatchItemEvidence{};
         // Native gate rejections (HOLD, template audit, structural validation) are blocks; the rest are failures.
-        const bool isBlock = !it.ok && it.error.rfind("Native .stg export failed (", 0) == 0;
+        const bool isBlock = !it.ok && !ev.native_error_code.empty();
         if (isBlock) ++blocked;
-        std::cout << "ITEM " << it.input_relative_path << " -> " << it.output_subdir << ": "
-                  << (it.ok ? "PUBLISHED (STRUCTURALLY VALID - NOT VERIFIED ON A PA5X)"
-                            : (isBlock ? "BLOCKED / NOT_PUBLISHED: " : "FAILED / NOT_PUBLISHED: ") + it.error)
-                  << "\n";
+        if (ev.rollback_incomplete) ++rollbackIncomplete;
+        std::cout << "ITEM " << it.input_relative_path << " -> " << it.output_subdir << ": ";
+        if (it.ok) {
+            std::cout << "PUBLISHED (STRUCTURALLY VALID - NOT VERIFIED ON A PA5X) nf06Executed=true";
+        } else {
+            std::cout << (ev.rollback_incomplete ? "FAILED / ROLLBACK_INCOMPLETE"
+                          : isBlock              ? "BLOCKED / NOT_PUBLISHED"
+                                                 : "FAILED / NOT_PUBLISHED")
+                      << " nf06Executed=" << (ev.nf06_executed ? "true" : "false (not reached)");
+            if (isBlock) std::cout << " code=" << ev.native_error_code;
+            std::cout << ": " << it.error;
+        }
+        std::cout << "\n";
     }
     const uint32_t failed = snap.batch_failed >= blocked ? snap.batch_failed - blocked : 0u;
     std::cout << "BATCH: total=" << snap.batch_items.size() << " succeeded=" << snap.batch_succeeded
-              << " failed=" << failed << " blocked=" << blocked
-              << " skippedUnsupported=" << snap.batch_skipped_unsupported << "\n";
-    std::cout << "STATUS: " << (snap.batch_succeeded == 0u ? "REJECTED / NOT_PUBLISHED" : ui::studio::exportStatusLabel(snap.status))
+              << " failed=" << failed << " blocked=" << blocked << " rollbackIncomplete=" << rollbackIncomplete
+              << " skippedUnsupported=" << snap.batch_skipped_unsupported
+              << " nf06Executed=" << (snap.nf06_executed ? "true" : "false") << "\n";
+    std::cout << "STATUS: "
+              << (snap.batch_succeeded > 0u ? std::string(ui::studio::exportStatusLabel(snap.status)) : snap.epistemic_label)
+              << (snap.batch_succeeded > 0u && rollbackIncomplete > 0u ? " | ROLLBACK_INCOMPLETE" : "")
               << " | hardwareVerified=false | l3Status=NOT_TESTED | NATIVE_SOUND_WRITE_HOLD=ACTIVE"
               << " | MusicalGate=NOT_RUN\n";
     for (const auto& w : snap.warnings) std::cout << "warning: " << w << "\n";
@@ -1550,6 +1577,7 @@ int main(int argc, char** argv) {
     bool flatBatch = false;
     bool allowOverwrite = false;
     std::vector<std::string> seenFlags;   // every option token, for native .stg fail-closed validation
+    bool hasBatchDir = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -1650,6 +1678,15 @@ int main(int argc, char** argv) {
 
         if (i + 1 >= argc) return usage();
         const std::string v = argv[++i];
+        // A present path option with an empty value would silently fall back to a default: fail closed.
+        static const std::set<std::string> kPathFlags = {
+            "--input", "--dest", "--out-dir", "--output", "-o", "--diagnostic-dir", "--batch-dir", "--stg-template",
+            "--sound-map", "--soundmap", "--target-kst"};
+        if (v.empty() && kPathFlags.count(a)) {
+            std::cerr << "invalid flags: " << a << " requires a non-empty path; refusing, zero files written\n";
+            return 1;
+        }
+        if (a == "--batch-dir") hasBatchDir = true;
         if (a == "--input") input = v;
         else if (a == "--dest") destArg = v;
         else if (a == "--diagnostic-dir") diagnosticDirArg = v;
@@ -1837,7 +1874,12 @@ int main(int argc, char** argv) {
     }
 
     if (isNativeStgMode) {
-        const bool nativeBatch = !batchDir.empty();
+        const bool nativeBatch = hasBatchDir;
+        if (explicitNoAutoSoundMap && (explicitAutoSoundMap || preferTargetUserSounds)) {
+            std::cerr << "invalid flags: --no-auto-sound-map contradicts --auto-sound-map / --prefer-target-user-sounds"
+                         " in native .stg export; refusing, zero files written\n";
+            return 1;
+        }
         // Fail closed on every option the native path would silently ignore: non-zero exit, zero files written.
         static const std::set<std::string> kNativeFlags = {
             "--input", "--dest", "--out-dir", "--output", "-o", "--format", "--native-stg", "--stg-template",
@@ -2258,7 +2300,7 @@ int main(int argc, char** argv) {
                     return 1;
                 }
 
-                if (!writeBytes(candCDir / "converted.mid", wC.bytes)) return 1;
+                if (!writeBundleMid(candCDir / "converted.mid", wC.bytes)) return 1;
                 shaC = manifest_detail::sha256Hex(wC.bytes.data(), wC.bytes.size());
 
                 const std::string enhJson = quality::formatEnhancementAuditJson(*enhC);
@@ -2436,7 +2478,7 @@ int main(int argc, char** argv) {
                     if (!pP5.ok || !validate(pP5.style).empty()) return 2;
                     const fs::path p5CandDir = vRoot / "candidate_c_p5";
                     fs::create_directories(p5CandDir, vec);
-                    if (vec || !writeBytes(p5CandDir / "converted.mid", wP5.bytes)) return 1;
+                    if (vec || !writeBundleMid(p5CandDir / "converted.mid", wP5.bytes)) return 1;
                     const std::string p5MidSha = manifest_detail::sha256Hex(wP5.bytes.data(), wP5.bytes.size());
                     valSummaryMd += "\n## Phase 5 Musical Intelligence Candidate\n\n";
                     valSummaryMd += "- **Requested Mode:** `" + std::string(intelligence::arrangementModeName(p5Config.mode)) + "`\n";
