@@ -733,7 +733,9 @@ CanonicalBridgeResult buildCanonicalStyleFromKorgStyle(
     }
 
     canonical.diagnostics = {
-        "CCR-06 bridge: REFERENCE_TRANSLATOR_V1 KorgStyle -> CanonicalStyle at 384 PPQN",
+        options.source == SourceKind::AimtInferred
+            ? "CCR-06 bridge: AIMT_BEAT_GRID_INFERRED KorgStyle -> CanonicalStyle at 384 PPQN"
+            : "CCR-06 bridge: REFERENCE_TRANSLATOR_V1 KorgStyle -> CanonicalStyle at 384 PPQN",
         "Unresolved native fields retained as Unknown: CHORD_TABLE, CV2..CV6, NTT, Wrap, BassInv, GuitarMode, KorgSysExSubtypes",
         "Epistemic status: STRUCTURALLY VALID - NOT VERIFIED ON A PA5X (hardwareVerified=false, l3Status=NOT_TESTED)",
         "NATIVE_SOUND_WRITE_HOLD=ACTIVE (User-bank MSB 120/121 LSB 64..75 rejected fail-closed)"

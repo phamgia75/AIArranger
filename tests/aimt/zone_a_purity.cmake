@@ -11,6 +11,17 @@ foreach(dir src/engine src/exporters src/importers src/style_edit src/session sr
         endif()
     endforeach()
 endforeach()
+# Panative can name AIMT provenance, but must never include its implementation.
+file(GLOB_RECURSE panative_files "${SRC}/src/media/panative/*.cpp" "${SRC}/src/media/panative/*.h"
+    "${SRC}/src/media/panative/*.hpp" "${SRC}/src/media/panative/*.mm")
+foreach(f ${panative_files})
+    file(READ "${f}" txt)
+    string(TOLOWER "${txt}" low)
+    string(REPLACE "\\\n" "" low "${low}")
+    if(low MATCHES "#[ \t]*include[^\n]*[\"<][^\n\">]*aimt")
+        list(APPEND bad "${f}")
+    endif()
+endforeach()
 if(bad)
     message(FATAL_ERROR "AIMT_ZONE_A_PURITY violated by: ${bad}")
 endif()

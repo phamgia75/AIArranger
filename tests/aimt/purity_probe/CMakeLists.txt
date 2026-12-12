@@ -1,12 +1,25 @@
 # Probe for the AIMT_ZONE_A_PURITY negative tests: a fake Zone A target with a transitive helper.
-# -DINJECT=none|link|include|source selects the simulated violation.
+# -DINJECT selects the simulated Zone A or Panative violation.
 cmake_minimum_required(VERSION 3.20)
 project(aimt_purity_probe LANGUAGES CXX)
 include(${PURITY_MODULE})
 add_library(aimt-dsp STATIC src/aimt/dsp/dummy.cpp)
 add_library(helper STATIC helper.cpp)
 add_library(zone STATIC helper.cpp)
-if(INJECT STREQUAL "genex")            # config-gated nested generator expression
+add_library(panative-ccr-stg-bridge STATIC helper.cpp)
+if(INJECT STREQUAL "panative_link")
+    target_link_libraries(panative-ccr-stg-bridge PRIVATE aimt-dsp)
+elseif(INJECT STREQUAL "panative_include")
+    target_include_directories(panative-ccr-stg-bridge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/aimt)
+elseif(INJECT STREQUAL "panative_source")
+    target_sources(panative-ccr-stg-bridge PRIVATE src/aimt/dsp/dummy.cpp)
+elseif(INJECT STREQUAL "panative_scan")
+    set(scratch "${CMAKE_CURRENT_BINARY_DIR}/scan")
+    file(WRITE "${scratch}/src/media/panative/x.cpp" "#include \"../../aimt/dsp/wav_reader.h\"\n")
+    get_filename_component(purity_dir "${PURITY_MODULE}" DIRECTORY)
+    execute_process(COMMAND ${CMAKE_COMMAND} -DSRC=${scratch} -P ${purity_dir}/zone_a_purity.cmake
+                    COMMAND_ERROR_IS_FATAL ANY)
+elseif(INJECT STREQUAL "genex")        # config-gated nested generator expression
     target_link_libraries(zone PUBLIC "$<$<CONFIG:Debug>:helper>")
     target_link_libraries(helper PUBLIC aimt-dsp)
 elseif(INJECT STREQUAL "genexop")      # operator that cannot be resolved statically: fail closed
@@ -24,7 +37,7 @@ elseif(INJECT STREQUAL "include")
 elseif(INJECT STREQUAL "source")
     target_sources(helper PRIVATE src/aimt/dsp/dummy.cpp)
 endif()
-aimt_zone_a_violations(v zone)
+aimt_zone_a_violations(v zone panative-ccr-stg-bridge)
 if(v)
     message(FATAL_ERROR "AIMT_ZONE_A_PURITY violated: ${v}")
 endif()

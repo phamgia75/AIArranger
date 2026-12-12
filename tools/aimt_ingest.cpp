@@ -138,6 +138,14 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "usage: aimt-ingest <input.json> [--min-reliability <0..1>] [--out-mid <output.mid>]\n");
         return 2;
     }
+    const auto stgSuffix = out.find_last_of('.');
+    if (stgSuffix != std::string::npos && out.size() - stgSuffix == 4 &&
+        (out[stgSuffix + 1] == 's' || out[stgSuffix + 1] == 'S') &&
+        (out[stgSuffix + 2] == 't' || out[stgSuffix + 2] == 'T') &&
+        (out[stgSuffix + 3] == 'g' || out[stgSuffix + 3] == 'G')) {
+        std::fprintf(stderr, "aimt-ingest: refusing to write MIDI to a .stg output path\n");
+        return 2;
+    }
     // One descriptor for check and read (no stat/open race); O_NONBLOCK so a FIFO cannot hang the open.
     const int fd = ::open(in.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     struct stat st{};
