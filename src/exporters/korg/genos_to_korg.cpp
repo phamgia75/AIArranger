@@ -1372,7 +1372,8 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 rep.megavoice_vel_reshaped += velReshaped;
                 if (opt.megavoice_mode != quality::MegaVoiceMode::Preserve &&
                     (fxStripped > 0 || velReshaped > 0 ||
-                     mvRes.guitar_voices_trimmed > 0 || mvRes.guitar_span_folded > 0)) {
+                     mvRes.guitar_voices_trimmed > 0 || mvRes.guitar_voices_choked > 0 ||
+                     mvRes.guitar_span_folded > 0)) {
                     ++rep.megavoice_tracks_sanitized;
                 }
                 for (const auto& code : mvRes.diagnostic_codes) addUniqueDiag(rep.quality_diagnostics, code);
@@ -1390,6 +1391,11 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 if (mvRes.guitar_voices_trimmed > 0) {
                     rep.fidelity_ledger.addSuppressedEvents(mvRes.guitar_voices_trimmed, "guitar_polyphony_cap", true);
                     mvSuppressedTotal += mvRes.guitar_voices_trimmed;
+                }
+                if (mvRes.guitar_voices_choked > 0) {
+                    // Choked ringing guitar strings are duration-shortened (off_tick = new_on_tick),
+                    // NOT dropped/suppressed: record as an adaptation reason so note conservation is never inflated.
+                    rep.fidelity_ledger.adaptation_reasons["guitar_polyphony_choke"] += mvRes.guitar_voices_choked;
                 }
                 secFidelity.notes_suppressed += mvSuppressedTotal;
 

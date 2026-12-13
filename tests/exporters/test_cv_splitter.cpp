@@ -489,6 +489,164 @@ int main() {
              p_res.shadowed_tracks_dropped == 0);
     }
 
+    // ── 14. Mission 3 M3-1: planSingleCvMajor() Tie-Breaking & Clash-Free Exclusivity ─
+    {
+        using ai_arranger::uasf::MidiEventType;
+        using ai_arranger::uasf::TrackDefinition;
+        constexpr uint8_t kAcc4 = kAcc1Ch + 3; // ch 14
+
+        auto makeTrackDefWithNotes = [](uint8_t ch, uint32_t note_count) {
+            TrackDefinition td{};
+            td.midi_channel = ch;
+            for (uint32_t i = 0; i < note_count; ++i) {
+                td.events.push_back({MidiEventType::NoteOn, ch, 60, 90, i * 120u});
+                td.events.push_back({MidiEventType::NoteOff, ch, 60, 0, i * 120u + 100u});
+            }
+            return td;
+        };
+
+        // 14a. Priority (1): Major-bit coverage (popcount(cm & kMaskMajor)) beats partial-Major fragment
+        {
+            const TrackDefinition tdPartial = makeTrackDefWithNotes(2, 16);
+            const TrackDefinition tdFull = makeTrackDefWithNotes(5, 4);
+            SectionTrackInput tPartial = makeTrack(2, kAcc4, 1ULL << 0, 0x003FU); // 1 Major bit (plain Maj only)
+            tPartial.track = &tdPartial;
+            SectionTrackInput tFull = makeTrack(5, kAcc4, kMaskMajor | kMaskDom7, 0x0FC0U); // 9 Major bits (disjoint nm)
+            tFull.track = &tdFull;
+            const std::vector<SectionTrackInput> inputs = {tPartial, tFull};
+            const auto plan = planSingleCvMajor(SectionType::Main1, "Main A", inputs, "v1cv1");
+            TEST("M3-1 planSingleCvMajor (1): wider Major-bit coverage (9 bits) beats 1-bit partial-Major fragment",
+                 verifyPlanInvariants(plan) &&
+                 plan.buckets.size() == 1 &&
+                 plan.buckets[0].marker == "v1cv1" &&
+                 bucketContainsSrc(plan.buckets[0], 5) &&
+                 !bucketContainsSrc(plan.buckets[0], 2) &&
+                 plan.clashes_prevented == 1 &&
+                 plan.shadowed_tracks_dropped == 1);
+        }
+
+        // 14b. Priority (2): Widest note_mute_mask beats narrow split when Major-bit coverage ties
+        {
+            const TrackDefinition tdNarrow = makeTrackDefWithNotes(1, 20);
+            const TrackDefinition tdWide = makeTrackDefWithNotes(7, 4);
+            SectionTrackInput tNarrow = makeTrack(1, kAcc4, kMaskMajor, 0x000FU); // 4 roots
+            tNarrow.track = &tdNarrow;
+            SectionTrackInput tWide = makeTrack(7, kAcc4, kMaskMajor, 0x0FF0U); // 8 roots (disjoint!)
+            tWide.track = &tdWide;
+            const std::vector<SectionTrackInput> inputs = {tNarrow, tWide};
+            const auto plan = planSingleCvMajor(SectionType::Main1, "Main A", inputs, "v1cv1");
+            TEST("M3-1 planSingleCvMajor (2): widest note_mute_mask (8 roots) beats narrow split (4 roots)",
+                 verifyPlanInvariants(plan) &&
+                 plan.buckets.size() == 1 &&
+                 bucketContainsSrc(plan.buckets[0], 7) &&
+                 !bucketContainsSrc(plan.buckets[0], 1) &&
+                 plan.clashes_prevented == 1);
+        }
+
+        // 14c. Priority (3): Active / denser note_count beats empty or sparser fragment when masks tie
+        {
+            const TrackDefinition tdEmpty = makeTrackDefWithNotes(1, 0);
+            const TrackDefinition tdActive = makeTrackDefWithNotes(8, 6);
+            SectionTrackInput tEmpty = makeTrack(1, kAcc4, kMaskMajor, 0x003FU);
+            tEmpty.track = &tdEmpty;
+            SectionTrackInput tActive = makeTrack(8, kAcc4, kMaskMajor, 0x0FC0U);
+            tActive.track = &tdActive;
+            const std::vector<SectionTrackInput> inputsEmpty = {tEmpty, tActive};
+            const auto planEmptyVsActive = planSingleCvMajor(SectionType::Main1, "Main A", inputsEmpty, "v1cv1");
+            TEST("M3-1 planSingleCvMajor (3a): active Major track beats empty track when masks tie",
+                 verifyPlanInvariants(planEmptyVsActive) &&
+                 bucketContainsSrc(planEmptyVsActive.buckets[0], 8) &&
+                 !bucketContainsSrc(planEmptyVsActive.buckets[0], 1));
+
+            const TrackDefinition tdSparse = makeTrackDefWithNotes(2, 2);
+            const TrackDefinition tdDense = makeTrackDefWithNotes(9, 12);
+            SectionTrackInput tSparse = makeTrack(2, kAcc4, kMaskMajor, 0x003FU);
+            tSparse.track = &tdSparse;
+            SectionTrackInput tDense = makeTrack(9, kAcc4, kMaskMajor, 0x0FC0U);
+            tDense.track = &tdDense;
+            const std::vector<SectionTrackInput> inputsSparse = {tSparse, tDense};
+            const auto planSparseVsDense = planSingleCvMajor(SectionType::Main1, "Main A", inputsSparse, "v1cv1");
+            TEST("M3-1 planSingleCvMajor (3b): fuller active track (12 notes) beats sparser fragment (2 notes)",
+                 verifyPlanInvariants(planSparseVsDense) &&
+                 bucketContainsSrc(planSparseVsDense.buckets[0], 9) &&
+                 !bucketContainsSrc(planSparseVsDense.buckets[0], 2));
+        }
+
+        // 14d. Priority (4): Deterministic source channel index breaks exact ties independent of input order
+        {
+            const TrackDefinition tdHi = makeTrackDefWithNotes(14, 8);
+            const TrackDefinition tdLo = makeTrackDefWithNotes(4, 8);
+            SectionTrackInput tHi = makeTrack(14, kAcc4, kMaskMajor, 0x003FU);
+            tHi.track = &tdHi;
+            SectionTrackInput tLo = makeTrack(4, kAcc4, kMaskMajor, 0x0FC0U);
+            tLo.track = &tdLo;
+            const std::vector<SectionTrackInput> inputsAB = {tHi, tLo};
+            const std::vector<SectionTrackInput> inputsBA = {tLo, tHi};
+            const auto pOrderAB = planSingleCvMajor(SectionType::Main1, "Main A", inputsAB, "v1cv1");
+            const auto pOrderBA = planSingleCvMajor(SectionType::Main1, "Main A", inputsBA, "v1cv1");
+            TEST("M3-1 planSingleCvMajor (4): lower src_ch wins deterministically independent of input order",
+                 verifyPlanInvariants(pOrderAB) && verifyPlanInvariants(pOrderBA) &&
+                 bucketContainsSrc(pOrderAB.buckets[0], 4) && !bucketContainsSrc(pOrderAB.buckets[0], 14) &&
+                 bucketContainsSrc(pOrderBA.buckets[0], 4) && !bucketContainsSrc(pOrderBA.buckets[0], 14));
+        }
+
+        // 14e. Clash-free exclusivity strictly enforced (never merges mutually exclusive chord masks onto cv1,
+        //      while still preserving compatible all-chords companion layers)
+        {
+            const std::vector<SectionTrackInput> six_plus_compat = {
+                makeTrack(9,  kDrumCh, kMaskAllChords),
+                makeTrack(1,  kAcc4,   kMaskMinor),
+                makeTrack(2,  kAcc4,   kMaskDom7),
+                makeTrack(3,  kAcc4,   kMaskDim),
+                makeTrack(4,  kAcc4,   kMaskSus),
+                makeTrack(5,  kAcc4,   kMaskOther),
+                makeTrack(0,  kAcc4,   kMaskMajor),
+                makeTrack(6,  kAcc4,   kMaskAllChords) // compatible with Major, clashes with none on cv1
+            };
+            const auto plan = planSingleCvMajor(SectionType::Intro1, "Intro A", six_plus_compat, "i1cv1");
+            TEST("M3-1 planSingleCvMajor (5): keeps Major + compatible AllChords and excludes all 5 exclusive variants",
+                 verifyPlanInvariants(plan) &&
+                 plan.buckets.size() == 1 &&
+                 plan.buckets[0].marker == "i1cv1" &&
+                 bucketContainsSrc(plan.buckets[0], 9) &&
+                 bucketContainsSrc(plan.buckets[0], 0) &&
+                 bucketContainsSrc(plan.buckets[0], 6) &&
+                 !bucketContainsSrc(plan.buckets[0], 1) &&
+                 !bucketContainsSrc(plan.buckets[0], 2) &&
+                 !bucketContainsSrc(plan.buckets[0], 3) &&
+                 !bucketContainsSrc(plan.buckets[0], 4) &&
+                 !bucketContainsSrc(plan.buckets[0], 5) &&
+                 plan.clashes_prevented == 5 &&
+                 plan.shadowed_tracks_dropped == 5);
+        }
+
+        // 14f. Round-1 P1 + P2-a Regression: plain-Major bit (1ULL << 0) MUST outrank non-plain-Maj
+        //      (kMaskAllChords & ~1ULL) in BOTH planSingleCvMajor() AND planSectionCvs() v1cv1!
+        {
+            const TrackDefinition tdNonPlainMaj = makeTrackDefWithNotes(2, 2);
+            const TrackDefinition tdPlainMaj = makeTrackDefWithNotes(3, 16);
+            SectionTrackInput tA = makeTrack(2, kAcc4, kMaskAllChords & ~1ULL, kMaskAllNotes); // muted on plain Maj!
+            tA.track = &tdNonPlainMaj;
+            SectionTrackInput tB = makeTrack(3, kAcc4, 1ULL << 0, kMaskAllNotes);              // active on plain Maj!
+            tB.track = &tdPlainMaj;
+
+            const std::vector<SectionTrackInput> inputsAB = {tA, tB};
+            const std::vector<SectionTrackInput> inputsBA = {tB, tA};
+            const auto singleAB = planSingleCvMajor(SectionType::Main1, "Main A", inputsAB, "v1cv1");
+            const auto singleBA = planSingleCvMajor(SectionType::Main1, "Main A", inputsBA, "v1cv1");
+            const auto multiAB  = planSectionCvs(SectionType::Main1, "Main A", inputsAB);
+            const auto multiBA  = planSectionCvs(SectionType::Main1, "Main A", inputsBA);
+
+            TEST("M3-1 P1/P2-a: plain-Major (bit 0) beats (kMaskAllChords & ~1) in both planSingleCvMajor and planSectionCvs cv1",
+                 verifyPlanInvariants(singleAB) && verifyPlanInvariants(singleBA) &&
+                 verifyPlanInvariants(multiAB) && verifyPlanInvariants(multiBA) &&
+                 bucketContainsSrc(singleAB.buckets[0], 3) && !bucketContainsSrc(singleAB.buckets[0], 2) &&
+                 bucketContainsSrc(singleBA.buckets[0], 3) && !bucketContainsSrc(singleBA.buckets[0], 2) &&
+                 bucketContainsSrc(multiAB.buckets[0], 3) && !bucketContainsSrc(multiAB.buckets[0], 2) &&
+                 bucketContainsSrc(multiBA.buckets[0], 3) && !bucketContainsSrc(multiBA.buckets[0], 2));
+        }
+    }
+
     std::printf("\n%d passed, %d failed\n", passes, failures);
     return failures ? 1 : 0;
 }

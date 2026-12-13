@@ -1114,6 +1114,341 @@ int main() {
                  dd.decomposition_applicable && !dd.both_outputs_empty && !dd.both_sources_empty &&
                  std::fabs(compSum - dd.total_delta) < 1e-12);
         }
+
+        // 16. M3-1 Regression: Channel-Exclusive CV1 Conditioning on 2-CV Sections
+        //     (a) Mutually exclusive multi-CV tracks on dest_ch in 2-CV sections (Intro/Fill) do NOT
+        //         falsely inflate srcFp and report tracks_excluded_by_conflict > 0;
+        //     (b) Compatible non-clashing tracks on dest_ch in 2-CV sections still fold cleanly;
+        //     (c) Genuine rhythmic/density collapse STILL triggers RHYTHMIC_OR_DENSITY_LOSS and fails Dim #7.
+        {
+            const std::vector<NoteTuple> drumPulse = {
+                {0, 200, 36, 100}, {480, 680, 38, 95}, {960, 1160, 36, 100}, {1440, 1640, 38, 95}
+            };
+            const std::vector<NoteTuple> majChords = {
+                {0, 440, 60, 88}, {0, 440, 64, 88}, {0, 440, 67, 88},
+                {960, 1400, 60, 86}, {960, 1400, 64, 86}, {960, 1400, 67, 86}
+            };
+            const std::vector<NoteTuple> altVariantA = {
+                {240, 440, 60, 84}, {720, 920, 64, 84}, {1200, 1400, 67, 84}, {1680, 1880, 70, 84}
+            };
+            const std::vector<NoteTuple> altVariantB = {
+                {120, 240, 60, 82}, {360, 480, 65, 82}, {600, 720, 67, 82}, {840, 960, 60, 82},
+                {1080, 1200, 65, 82}, {1320, 1440, 67, 82}
+            };
+
+            // 16a. 6 mutually exclusive chord-variant tracks on dest=14 across Intro1 (2-CV), Fill1 (2-CV), Main1 (6-CV)
+            StyleDefinition conflictSt{};
+            conflictSt.name = "SYNTH_M31_2CV_EXCLUSIVE";
+            conflictSt.tempo_bpm = 120;
+            conflictSt.resolution = 480;
+            auto makeSixVariantTracks = [&]() {
+                return std::vector<TrackDefinition>{
+                    makeTrack(9, "Drum", TrackRole::Drum, 0, 0x00, kMaskAllChords, true, drumPulse, 1, 0, 9),
+                    makeTrack(0, "EP_Maj", TrackRole::Chord, 0, 0x00, kMaskMajor, true, majChords, 0, 2, 14),
+                    makeTrack(1, "EP_Min", TrackRole::Chord, 0, 0x08, kMaskMinor, true, altVariantA, 0, 2, 14),
+                    makeTrack(2, "EP_Dom7", TrackRole::Chord, 0, 0x13, kMaskDom7, true, altVariantA, 0, 2, 14),
+                    makeTrack(3, "EP_Dim7", TrackRole::Chord, 0, 0x12, kMaskDim, true, altVariantA, 0, 2, 14),
+                    makeTrack(4, "EP_Sus4", TrackRole::Chord, 0, 0x20, kMaskSus, true, altVariantB, 0, 2, 14),
+                    makeTrack(5, "EP_Alt", TrackRole::Chord, 0, 0x1F, kMaskOther, true, altVariantB, 0, 2, 14)
+                };
+            };
+            conflictSt.sections = {
+                makeSection(SectionType::Intro1, "Intro A", 1, 4, 4, makeSixVariantTracks()),
+                makeSection(SectionType::Main1, "Main A", 1, 4, 4, makeSixVariantTracks()),
+                makeSection(SectionType::Fill1, "Fill In AA", 1, 4, 4, makeSixVariantTracks())
+            };
+
+            const auto fpCondExcl = fingerprintSourceConditioned(conflictSt, 1);
+            const auto fpRefExcl = fingerprintSourceCommonReference(conflictSt, 1);
+            TEST("M3-1 (a): 2-CV Intro/Fill exclude conflicting Dom7/Sus/Other on occupied dest=14 without inflating srcFp",
+                 fpCondExcl.size() == 3 && fpRefExcl.size() == 3 &&
+                 fpCondExcl[0].note_count == 10u && fpCondExcl[1].note_count == 10u && fpCondExcl[2].note_count == 10u &&
+                 fpCondExcl[0].tracks_total == 7u && fpCondExcl[0].tracks_selected == 2u &&
+                 fpCondExcl[0].tracks_excluded_by_mask == 2u && fpCondExcl[0].tracks_excluded_by_conflict == 3u &&
+                 fpCondExcl[2].tracks_excluded_by_conflict == 3u &&
+                 fpRefExcl[0].note_count == 10u && fpRefExcl[0].tracks_excluded_by_conflict == 3u &&
+                 fpRefExcl[2].note_count == 10u && fpRefExcl[2].tracks_excluded_by_conflict == 3u);
+
+            const auto mappedExcl = mapToKorg(conflictSt, MapOptions::referenceTranslatorV1());
+            const auto writtenExcl = write(mappedExcl.style);
+            const auto smfExcl = validator::validateBytes(writtenExcl.bytes);
+            GateInputs giExcl;
+            giExcl.source = &conflictSt;
+            giExcl.final_style = &mappedExcl.style;
+            giExcl.report = &mappedExcl.report;
+            giExcl.smf = &smfExcl;
+            giExcl.requested_mode = "faithful";
+            giExcl.effective_mode = "faithful";
+            const auto gateExcl = evaluateIndependentAcceptance(giExcl);
+            TEST("M3-1 (a): 2-CV exclusive conditioning eliminates false Dim #7 RHYTHMIC_OR_DENSITY_LOSS collapses",
+                 mappedExcl.ok && writtenExcl.ok &&
+                 gateExcl.dimensions[6].verdict == "PASS" &&
+                 gateExcl.dim7_rhythmic_or_density_collapsed == 0u &&
+                 gateExcl.dim7_collapsed_common_reference == 0u &&
+                 gateExcl.dim7_tracks_excluded_by_conflict == 6u &&
+                 gateExcl.verdict != "REVIEW");
+
+            const std::string gjExcl = formatGateJson(gateExcl);
+            TEST("M3-1 P2-c: tracksExcludedByConflict propagated into GateReport, Dim #7 detail, and JSON",
+                 gateExcl.dimensions[6].detail.find("tracks_excluded_by_conflict=6") != std::string::npos &&
+                 gjExcl.find("\"tracksExcludedByConflict\": 6") != std::string::npos);
+
+            // 16a-ii. Round-1 P1 + P2-a Regression: A=(kMaskAllChords & ~1, 2 notes) vs B=(1ULL<<0, 16 notes)
+            //         on ch14 in Main1 -> srcFp, srcFpCommonRef, planSingleCvMajor (refV1), and planSectionCvs
+            //         MUST ALL select B (plain Major active) with 100% agreement!
+            {
+                const std::vector<NoteTuple> twoNotes = {
+                    {0, 440, 62, 85}, {960, 1400, 65, 85}
+                };
+                std::vector<NoteTuple> sixteenMajNotes;
+                for (uint32_t s = 0; s < 16; ++s) {
+                    const uint32_t tk = s * 120u;
+                    sixteenMajNotes.push_back({tk, tk + 90u, static_cast<uint8_t>(60 + (s % 3) * 4), 88});
+                }
+                StyleDefinition probeSt{};
+                probeSt.name = "SYNTH_M31_PLAIN_MAJ_PROBE";
+                probeSt.tempo_bpm = 120;
+                probeSt.resolution = 480;
+                probeSt.sections = {
+                    makeSection(SectionType::Main1, "Main A", 1, 4, 4, {
+                        makeTrack(2, "NonPlainMaj", TrackRole::Chord, 0, 0x02, kMaskAllChords & ~1ULL, true, twoNotes, 0, 2, 14),
+                        makeTrack(3, "PlainMaj", TrackRole::Chord, 0, 0x00, 1ULL << 0, true, sixteenMajNotes, 0, 2, 14)
+                    })
+                };
+
+                const auto fpProbe = fingerprintSourceConditioned(probeSt, 1);
+                const auto fpProbeRef = fingerprintSourceCommonReference(probeSt, 1);
+                const auto mapRefV1 = mapToKorg(probeSt, MapOptions::referenceTranslatorV1());
+                MapOptions splitOpt = MapOptions::quality();
+                splitOpt.enable_cv_split = true;
+                const auto mapMultiCv = mapToKorg(probeSt, splitOpt);
+                const auto outFpRefV1 = fingerprintKorgStyle(mapRefV1.style);
+                const auto outFpMulti = fingerprintKorgStyle(mapMultiCv.style);
+
+                TEST("M3-1 P1/P2-a: A=(all&~1, 2 notes) vs B=(Maj-only, 16 notes) agrees 100% across srcFp, refV1, and multi-CV",
+                     fpProbe.size() == 1 && fpProbeRef.size() == 1 &&
+                     fpProbe[0].note_count == 16u &&
+                     fpProbe[0].tracks_selected == 1u &&
+                     fpProbe[0].tracks_excluded_by_conflict == 1u &&
+                     fpProbeRef[0].note_count == 16u &&
+                     fpProbeRef[0].tracks_excluded_by_conflict == 1u &&
+                     mapRefV1.ok && mapMultiCv.ok &&
+                     outFpRefV1.size() == 1 && outFpRefV1[0].note_count == 16u &&
+                     outFpMulti.size() == 1 && outFpMulti[0].note_count == 16u &&
+                     fingerprintSimilarity(fpProbe[0], outFpRefV1[0]) > 0.999 &&
+                     fingerprintSimilarity(fpProbe[0], outFpMulti[0]) > 0.999);
+            }
+
+            // 16a-iii. Round-1 P2-c Fallback Regression: style with both a raw-fallback section (Minor-only
+            //          Main1) AND a 2-CV conflict section (Intro1) preserves tracks_excluded_by_conflict cleanly!
+            {
+                StyleDefinition fbConflictSt{};
+                fbConflictSt.name = "SYNTH_M31_FALLBACK_AND_CONFLICT";
+                fbConflictSt.tempo_bpm = 120;
+                fbConflictSt.resolution = 480;
+                fbConflictSt.sections = {
+                    makeSection(SectionType::Intro1, "Intro A", 1, 4, 4, makeSixVariantTracks()),
+                    makeSection(SectionType::Main1, "Main A", 1, 4, 4, {
+                        makeTrack(1, "MinorOnly", TrackRole::Chord, 0, 0x08, kMaskMinor, true, altVariantA, 0, 2, 14)
+                    })
+                };
+                const auto mapFb = mapToKorg(fbConflictSt, MapOptions::referenceTranslatorV1());
+                const auto wFb = write(mapFb.style);
+                const auto smfFb = validator::validateBytes(wFb.bytes);
+                GateInputs giFb;
+                giFb.source = &fbConflictSt;
+                giFb.final_style = &mapFb.style;
+                giFb.report = &mapFb.report;
+                giFb.smf = &smfFb;
+                giFb.requested_mode = "faithful";
+                giFb.effective_mode = "faithful";
+                const auto gateFb = evaluateIndependentAcceptance(giFb);
+                const std::string gjFb = formatGateJson(gateFb);
+                TEST("M3-1 P2-c: fallback path preserves tracks_excluded_by_conflict and serializes cleanly in JSON",
+                     mapFb.ok && wFb.ok &&
+                     gateFb.matched_fallback_sections == 1u &&
+                     gateFb.dim7_tracks_excluded_by_conflict == 3u &&
+                     gjFb.find("\"matchedFallbackSections\": 1") != std::string::npos &&
+                     gjFb.find("\"tracksExcludedByConflict\": 3") != std::string::npos);
+            }
+
+            // 16b. Compatible (non-clashing) tracks on dest_ch in 2-CV Intro1 still fold cleanly
+            StyleDefinition compatSt{};
+            compatSt.name = "SYNTH_M31_2CV_COMPAT_FOLD";
+            compatSt.tempo_bpm = 120;
+            compatSt.resolution = 480;
+            compatSt.sections = {
+                makeSection(SectionType::Intro1, "Intro A", 1, 4, 4, {
+                    // dest=14: lone Dom7 track (no conflicting Major peer) -> folds cleanly onto cv1
+                    makeTrack(2, "SoloDom7", TrackRole::Chord, 0, 0x13, kMaskDom7, true, altVariantA, 0, 2, 14),
+                    // dest=15: AllChords foundation + compatible Dom7 layer -> BOTH kept on cv1
+                    makeTrack(3, "PadAll", TrackRole::Pad, 0, 0x00, kMaskAllChords, true, majChords, 0, 2, 15),
+                    makeTrack(4, "PadDom7", TrackRole::Pad, 0, 0x13, kMaskDom7, true, altVariantA, 0, 2, 15),
+                    // dest=13: lone Dim-only track -> folds to cv2 (mask-excluded on cv1, selected on cv2)
+                    makeTrack(5, "SoloDim", TrackRole::Chord, 0, 0x12, kMaskDim, true, altVariantB, 0, 2, 13)
+                })
+            };
+            const auto fpCompatCv1 = fingerprintSourceConditioned(compatSt, 1);
+            const auto fpCompatRef1 = fingerprintSourceCommonReference(compatSt, 1);
+            const auto fpCompatCv2 = fingerprintSourceConditioned(compatSt, 2);
+            TEST("M3-1 (b): compatible non-clashing 2-CV fold tracks still fold cleanly (0 conflict exclusions)",
+                 fpCompatCv1.size() == 1 && fpCompatRef1.size() == 1 && fpCompatCv2.size() == 1 &&
+                 fpCompatCv1[0].tracks_total == 4u &&
+                 fpCompatCv1[0].tracks_selected == 3u &&
+                 fpCompatCv1[0].tracks_excluded_by_mask == 1u &&
+                 fpCompatCv1[0].tracks_excluded_by_conflict == 0u &&
+                 fpCompatCv1[0].note_count == 14u &&
+                 fpCompatRef1[0].note_count == 14u &&
+                 fpCompatRef1[0].tracks_excluded_by_conflict == 0u &&
+                 fpCompatCv2[0].tracks_selected == 2u &&
+                 fpCompatCv2[0].tracks_excluded_by_conflict == 0u);
+
+            // 16c. Genuine rhythmic/density collapse STILL triggers RHYTHMIC_OR_DENSITY_LOSS and fails Dim #7
+            const std::vector<NoteTuple> sparseMaj = {
+                {0, 900, 60, 88}, {0, 900, 64, 88}, {0, 900, 67, 88}
+            };
+            std::vector<NoteTuple> denseMaj;
+            for (uint32_t s = 0; s < 16; ++s) {
+                const uint32_t tk = s * 120u;
+                denseMaj.push_back({tk, tk + 90u, 60, 88});
+                denseMaj.push_back({tk, tk + 90u, 64, 88});
+                denseMaj.push_back({tk, tk + 90u, 67, 88});
+            }
+            StyleDefinition realLossSt{};
+            realLossSt.name = "SYNTH_M31_GENUINE_RHYTHM_LOSS";
+            realLossSt.tempo_bpm = 120;
+            realLossSt.resolution = 480;
+            realLossSt.sections = {
+                makeSection(SectionType::Intro1, "Intro A", 1, 4, 4, {
+                    makeTrack(0, "EP_Maj", TrackRole::Chord, 0, 0x00, kMaskMajor, true, sparseMaj, 0, 2, 14),
+                    makeTrack(1, "EP_Min", TrackRole::Chord, 0, 0x08, kMaskMinor, true, altVariantA, 0, 2, 14),
+                    makeTrack(2, "EP_Dom7", TrackRole::Chord, 0, 0x13, kMaskDom7, true, altVariantA, 0, 2, 14)
+                }),
+                makeSection(SectionType::Main1, "Main A", 1, 4, 4, {
+                    makeTrack(0, "EP_Maj", TrackRole::Chord, 0, 0x00, kMaskMajor, true, denseMaj, 0, 2, 14),
+                    makeTrack(1, "EP_Min", TrackRole::Chord, 0, 0x08, kMaskMinor, true, altVariantA, 0, 2, 14)
+                })
+            };
+            const auto realBase = mapToKorg(realLossSt, MapOptions::referenceTranslatorV1());
+            Style collapsedOut = realBase.style;
+            Report collapsedOutRep = realBase.report;
+            const Element* introEl = nullptr;
+            for (const auto& el : collapsedOut.elements) if (el.marker == "i1cv1") introEl = &el;
+            if (introEl) {
+                for (auto& el : collapsedOut.elements) {
+                    if (el.marker == "v1cv1") el.events = introEl->events;
+                }
+            }
+            const uint64_t emittedReal = countKorgStyleNoteOns(collapsedOut);
+            const uint64_t droppedReal = (collapsedOutRep.fidelity_ledger.output_note_count > emittedReal)
+                                             ? (collapsedOutRep.fidelity_ledger.output_note_count - emittedReal)
+                                             : 0u;
+            if (droppedReal > 0) {
+                uint64_t rem = droppedReal;
+                const uint64_t fromPres = std::min(rem, collapsedOutRep.fidelity_ledger.notes_preserved);
+                collapsedOutRep.fidelity_ledger.notes_preserved -= fromPres;
+                collapsedOutRep.fidelity_ledger.preserved_unchanged -= fromPres;
+                rem -= fromPres;
+                const uint64_t fromAdap = std::min(rem, collapsedOutRep.fidelity_ledger.notes_adapted);
+                collapsedOutRep.fidelity_ledger.notes_adapted -= fromAdap;
+                collapsedOutRep.fidelity_ledger.mandatory_target_adapted -= fromAdap;
+                collapsedOutRep.fidelity_ledger.notes_suppressed += droppedReal;
+                collapsedOutRep.fidelity_ledger.suppressed_or_dropped += droppedReal;
+                collapsedOutRep.fidelity_ledger.suppression_reasons["cv_shadowed_track"] += droppedReal;
+                collapsedOutRep.fidelity_ledger.output_note_count = emittedReal;
+                collapsedOutRep.fidelity_ledger.setActualOutputNotes(emittedReal);
+            }
+            const auto wReal = write(collapsedOut);
+            const auto smfReal = validator::validateBytes(wReal.bytes);
+            GateInputs giReal;
+            giReal.source = &realLossSt;
+            giReal.final_style = &collapsedOut;
+            giReal.report = &collapsedOutRep;
+            giReal.smf = &smfReal;
+            giReal.requested_mode = "faithful";
+            giReal.effective_mode = "faithful";
+            const auto gateReal = evaluateIndependentAcceptance(giReal);
+            TEST("M3-1 (c): genuine rhythmic/density collapse STILL triggers RHYTHMIC_OR_DENSITY_LOSS and fails Dim #7",
+                 wReal.ok &&
+                 gateReal.verdict == "REVIEW" &&
+                 gateReal.dimensions[6].verdict == "FAIL" &&
+                 gateReal.dim7_rhythmic_or_density_collapsed == 1u &&
+                 gateReal.dim7_collapsed_common_reference == 1u);
+
+            // 16d. Round-2 P2 Integration: Cross-cluster NTR=2 guitar voice choke propagates into
+            //      FidelityLedger adaptation_reasons["guitar_polyphony_choke"] WITHOUT inflating
+            //      suppression counts or breaking exact source note conservation!
+            {
+                StyleDefinition chokeSt{};
+                chokeSt.name = "SYNTH_M31_GUITAR_CHOKE_LEDGER";
+                chokeSt.tempo_bpm = 120;
+                chokeSt.resolution = 480;
+                TrackDefinition gtrTr{};
+                gtrTr.midi_channel = 11;
+                gtrTr.name = "MegaAcGtr";
+                gtrTr.role = TrackRole::Chord;
+                gtrTr.is_drum = false;
+                gtrTr.articulation.has_casm_meta = true;
+                gtrTr.articulation.dest_channel = 11;
+                gtrTr.articulation.ntr = 2; // SFF2 Guitar
+                gtrTr.articulation.ntt = 0;
+                gtrTr.articulation.source_chord_root = 0;
+                gtrTr.articulation.source_chord_type = 0x00;
+                gtrTr.articulation.chord_mute_mask = kMaskAllChords;
+                gtrTr.articulation.note_mute_mask = 0x0FFF;
+                gtrTr.events.push_back({MidiEventType::ControlChange, 11, 0, 63, 0});
+                gtrTr.events.push_back({MidiEventType::ControlChange, 11, 32, 120, 0});
+                gtrTr.events.push_back({MidiEventType::ProgramChange, 11, 21, 0, 0});
+                // Cluster 1 at tick 0 (4 sustained notes [0..960]) + Cluster 2 at tick 240 (4 notes [240..960])
+                // -> 2 oldest ringing strings choked at tick 240 (0 dropped, 8/8 preserved!)
+                const std::vector<NoteTuple> chokeNotes = {
+                    {0,   960, 48, 50}, {0,   960, 52, 50}, {0,   960, 55, 50}, {0,   960, 60, 50},
+                    {240, 960, 50, 52}, {240, 960, 54, 52}, {240, 960, 57, 52}, {240, 960, 62, 52}
+                };
+                for (const auto& [on, off, p, v] : chokeNotes) {
+                    gtrTr.events.push_back({MidiEventType::NoteOn, 11, p, v, on});
+                    gtrTr.events.push_back({MidiEventType::NoteOff, 11, p, 0, off});
+                }
+                chokeSt.sections = {
+                    makeSection(SectionType::Main1, "Main A", 1, 4, 4, {std::move(gtrTr)})
+                };
+
+                const auto mappedChoke = mapToKorg(chokeSt, MapOptions::referenceTranslatorV1());
+                const auto wChoke = write(mappedChoke.style);
+                const auto smfChoke = validator::validateBytes(wChoke.bytes);
+                const auto rtChoke = validateSourceRoundTrip(mappedChoke.report.fidelity_ledger);
+                const auto& adReasons = mappedChoke.report.fidelity_ledger.adaptation_reasons;
+                const auto& supReasons = mappedChoke.report.fidelity_ledger.suppression_reasons;
+                const uint64_t chokeCount = adReasons.count("guitar_polyphony_choke")
+                                                ? adReasons.at("guitar_polyphony_choke") : 0u;
+                const uint64_t capSupp = supReasons.count("guitar_polyphony_cap")
+                                             ? supReasons.at("guitar_polyphony_cap") : 0u;
+                const std::string ledgerJson = formatFidelityLedgerJson(mappedChoke.report.fidelity_ledger);
+
+                GateInputs giChoke;
+                giChoke.source = &chokeSt;
+                giChoke.final_style = &mappedChoke.style;
+                giChoke.report = &mappedChoke.report;
+                giChoke.smf = &smfChoke;
+                giChoke.requested_mode = "faithful";
+                giChoke.effective_mode = "faithful";
+                const auto gateChoke = evaluateIndependentAcceptance(giChoke);
+
+                TEST("M3-1 R2 P2: mapToKorg records guitar_polyphony_choke==2 in ledger adaptation_reasons with exact conservation",
+                     mappedChoke.ok && wChoke.ok &&
+                     chokeCount == 2u &&
+                     capSupp == 0u &&
+                     rtChoke.conservation_ok &&
+                     rtChoke.note_delta == 0 &&
+                     rtChoke.event_delta == 0 &&
+                     rtChoke.output_note_delta == 0 &&
+                     rtChoke.unaccounted_silent_drops == 0u &&
+                     mappedChoke.report.fidelity_ledger.output_note_count == 8u &&
+                     ledgerJson.find("\"guitar_polyphony_choke\": 2") != std::string::npos &&
+                     gateChoke.dimensions[0].verdict == "PASS" &&
+                     smfChoke.find("KSV-010") && smfChoke.find("KSV-010")->status == "PASS");
+            }
+        }
     }
 
     std::printf("\n%d passed, %d failed\n", passes, failures);

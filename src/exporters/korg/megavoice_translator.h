@@ -143,6 +143,7 @@ struct MegaVoiceTranslateResult {
     uint32_t                             fx_suppressed = 0;
     uint32_t                             mode0_flagged = 0;
     uint32_t                             guitar_voices_trimmed = 0;
+    uint32_t                             guitar_voices_choked = 0;
     uint32_t                             guitar_span_folded = 0;
     bool                                 guitar_mode_candidate = false;
 };
@@ -701,6 +702,7 @@ inline MegaVoiceTranslateResult translateMegaVoiceTrack(
             SanitizeStats gstats{};
             detail::applySff2GuitarTranslator(tracked, casm, gopt, gstats);
             res.guitar_voices_trimmed = gstats.guitar_voices_trimmed;
+            res.guitar_voices_choked = gstats.guitar_voices_choked;
             res.guitar_span_folded = gstats.guitar_span_folded;
         }
 

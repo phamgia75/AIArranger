@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -40,6 +41,7 @@ struct SectionFingerprint {
     uint32_t tracks_total = 0;            // source tracks carrying notes in the section
     uint32_t tracks_selected = 0;         // active under this CV's chord family
     uint32_t tracks_excluded_by_mask = 0; // set aside because their chord mask excludes this CV's family
+    uint32_t tracks_excluded_by_conflict = 0; // set aside because a mutually exclusive active track already occupies dest_ch
     uint32_t tracks_mask_absent = 0;      // no CASM metadata: mask unknown, treated as all-chords (explicit)
     uint32_t channel_mask_conflicts = 0;  // destination channels holding chord-disjoint alternatives (kept apart)
     // Additive common-reference explanatory counters (populated by fingerprintSourceCommonReference).
@@ -179,6 +181,162 @@ inline std::vector<NoteSpan> extractTrackSpansForCommonRef(const std::vector<uas
     }
     return spans;
 }
+
+struct ConditionedTrackCandidate {
+    size_t index = 0;
+    int dest_ch = 0;
+    cv_detail::TrackRankKey rank;
+};
+
+struct ConditionedTrackSelection {
+    std::vector<size_t> selected_indices;
+    uint32_t tracks_total = 0;
+    uint32_t tracks_selected = 0;
+    uint32_t tracks_excluded_by_mask = 0;
+    uint32_t tracks_excluded_by_conflict = 0;
+    uint32_t tracks_mask_absent = 0;
+    uint32_t channel_mask_conflicts = 0;
+};
+
+// Selects source tracks active under (want, maxCv) with per-destination-channel CASM exclusivity,
+// reusing cv_splitter.h's canonical cv_detail::betterForFamilyKey() and areMasksMutuallyExclusive()
+// so single-CV, multi-CV cv1, Break, and CV-conditioned source fingerprints share one ranking and
+// agree 100%.
+inline ConditionedTrackSelection selectConditionedSourceTracks(const uasf::SectionDefinition& sec,
+                                                               uint8_t want,
+                                                               uint8_t maxCv) {
+    ConditionedTrackSelection sel;
+    std::map<int, std::vector<ConditionedTrackCandidate>> byDest;
+    for (size_t i = 0; i < sec.tracks.size(); ++i) {
+        const auto& t = sec.tracks[i];
+        uint32_t noteCount = 0;
+        for (const auto& e : t.events) {
+            if (e.type == uasf::MidiEventType::NoteOn && e.data2 > 0) ++noteCount;
+        }
+        if (noteCount == 0) continue;
+        ++sel.tracks_total;
+        if (!t.articulation.has_casm_meta) ++sel.tracks_mask_absent;
+        const int ch = t.articulation.dest_channel <= 15 ? t.articulation.dest_channel : t.midi_channel;
+        const uint64_t cm = (t.articulation.has_casm_meta ? t.articulation.chord_mute_mask : kMaskAllChords) & kMaskAllChords;
+        const uint16_t nm = static_cast<uint16_t>(
+            (t.articulation.has_casm_meta ? t.articulation.note_mute_mask : kMaskAllNotes) & kMaskAllNotes);
+        cv_detail::TrackRankKey rk{};
+        rk.chord_mask = cm;
+        rk.note_mask = nm;
+        rk.note_count = noteCount;
+        rk.src_ch = t.midi_channel;
+        rk.order = i;
+        byDest[ch].push_back({i, ch, rk});
+    }
+
+    for (const auto& [ch, group] : byDest) {
+        (void)ch;
+        bool disjoint = false;
+        for (size_t i = 0; i < group.size() && !disjoint; ++i) {
+            for (size_t j = i + 1; j < group.size(); ++j) {
+                if ((group[i].rank.chord_mask & group[j].rank.chord_mask) == 0) {
+                    disjoint = true;
+                    break;
+                }
+            }
+        }
+        if (disjoint) ++sel.channel_mask_conflicts;
+    }
+
+    if (want == 0) {
+        sel.selected_indices.reserve(sel.tracks_total);
+        for (const auto& [ch, group] : byDest) {
+            (void)ch;
+            for (const auto& c : group) sel.selected_indices.push_back(c.index);
+        }
+        std::sort(sel.selected_indices.begin(), sel.selected_indices.end());
+        sel.tracks_selected = static_cast<uint32_t>(sel.selected_indices.size());
+        return sel;
+    }
+
+    if ((maxCv == 0 && want != 1) || (maxCv > 0 && want > maxCv)) {
+        sel.tracks_excluded_by_mask = sel.tracks_total;
+        return sel;
+    }
+
+    const uint64_t familyMask = (maxCv == 0) ? kMaskMajor : cv_detail::kCvSlots[want - 1].family_mask;
+    auto compatibleWithAll = [](const ConditionedTrackCandidate& cand,
+                                const std::vector<ConditionedTrackCandidate>& kept) noexcept {
+        for (const auto& ex : kept) {
+            if (cv_detail::areMasksMutuallyExclusive(cand.rank.chord_mask, cand.rank.note_mask,
+                                                     ex.rank.chord_mask, ex.rank.note_mask)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    auto betterDirect = [familyMask](const ConditionedTrackCandidate& a,
+                                     const ConditionedTrackCandidate& b) noexcept {
+        return cv_detail::betterForFamilyKey(a.rank, b.rank, familyMask);
+    };
+    auto betterFold = [](const ConditionedTrackCandidate& a,
+                         const ConditionedTrackCandidate& b) noexcept {
+        return cv_detail::betterForSingleCvMajorKey(a.rank, b.rank);
+    };
+
+    for (const auto& [ch, group] : byDest) {
+        (void)ch;
+        std::vector<ConditionedTrackCandidate> direct;
+        std::vector<ConditionedTrackCandidate> fold;
+        for (const auto& cand : group) {
+            if (cand.rank.chord_mask == 0 || cand.rank.note_mask == 0) {
+                ++sel.tracks_excluded_by_mask;
+                continue;
+            }
+            if ((cand.rank.chord_mask & familyMask) != 0) {
+                direct.push_back(cand);
+            } else if (maxCv == 2) {
+                if ((cand.rank.chord_mask & (kMaskMajor | kMaskMinor)) != 0) {
+                    ++sel.tracks_excluded_by_mask;
+                } else {
+                    const bool dimOnly = (cand.rank.chord_mask & kMaskDim) != 0 &&
+                                         (cand.rank.chord_mask & (kMaskDom7 | kMaskSus | kMaskOther)) == 0;
+                    if ((dimOnly ? uint8_t{2} : uint8_t{1}) == want) {
+                        fold.push_back(cand);
+                    } else {
+                        ++sel.tracks_excluded_by_mask;
+                    }
+                }
+            } else if (maxCv == 0 && want == 1) {
+                fold.push_back(cand);
+            } else {
+                ++sel.tracks_excluded_by_mask;
+            }
+        }
+
+        std::stable_sort(direct.begin(), direct.end(), betterDirect);
+        std::stable_sort(fold.begin(), fold.end(), betterFold);
+
+        std::vector<ConditionedTrackCandidate> kept;
+        kept.reserve(direct.size() + fold.size());
+        for (const auto& c : direct) {
+            if (compatibleWithAll(c, kept)) {
+                kept.push_back(c);
+            } else {
+                ++sel.tracks_excluded_by_conflict;
+            }
+        }
+        for (const auto& c : fold) {
+            if (compatibleWithAll(c, kept)) {
+                kept.push_back(c);
+            } else {
+                ++sel.tracks_excluded_by_conflict;
+            }
+        }
+        for (const auto& c : kept) {
+            sel.selected_indices.push_back(c.index);
+        }
+    }
+
+    std::sort(sel.selected_indices.begin(), sel.selected_indices.end());
+    sel.tracks_selected = static_cast<uint32_t>(sel.selected_indices.size());
+    return sel;
+}
 }  // namespace fingerprint_detail
 
 // Converted style: one fingerprint per base section, taken from its cv1 element (or `br`).
@@ -247,37 +405,24 @@ inline std::vector<SectionFingerprint> fingerprintSourceConditioned(const uasf::
         const uint64_t bar = uint64_t{res} * 4u * std::max<uint32_t>(sec.beats_per_bar, 1) / std::max<uint32_t>(sec.beat_note, 1);
         const uint8_t maxCv = maxCvCountFor(sec.type);
         const uint8_t want = sec.type == uasf::SectionType::Break ? uint8_t{1} : cv_index;
+        const auto sel = fingerprint_detail::selectConditionedSourceTracks(sec, want, maxCv);
         fingerprint_detail::Acc a;
-        uint32_t total = 0, selected = 0, excluded = 0, absent = 0;
-        std::map<int, std::vector<uint64_t>> masksByDest;
-        for (const auto& t : sec.tracks) {
-            bool hasNote = false;
-            for (const auto& e : t.events) if (e.type == uasf::MidiEventType::NoteOn && e.data2 > 0) { hasNote = true; break; }
-            if (!hasNote) continue;
-            ++total;
-            if (!t.articulation.has_casm_meta) ++absent;
+        for (const size_t idx : sel.selected_indices) {
+            const auto& t = sec.tracks[idx];
             const int ch = t.articulation.dest_channel <= 15 ? t.articulation.dest_channel : t.midi_channel;
-            const uint64_t cm = t.articulation.has_casm_meta ? t.articulation.chord_mute_mask : kMaskAllChords;
-            masksByDest[ch].push_back(cm & kMaskAllChords);
-            if (!sourceTrackActiveInCv(cm, want, maxCv)) { ++excluded; continue; }
-            ++selected;
             for (const auto& e : t.events)
                 if (e.type == uasf::MidiEventType::NoteOn && e.data2 > 0) a.note(e.tick, bar, e.data1, e.data2, ch);
-        }
-        uint32_t conflicts = 0;
-        for (const auto& [ch, masks] : masksByDest) {
-            (void)ch;
-            bool disjoint = false;
-            for (size_t i = 0; i < masks.size() && !disjoint; ++i)
-                for (size_t j = i + 1; j < masks.size(); ++j) if ((masks[i] & masks[j]) == 0) { disjoint = true; break; }
-            if (disjoint) ++conflicts;
         }
         auto f = a.finish(sec.bars);
         f.base = fingerprintBaseOfSection(sec.type);
         f.marker = sec.name;
         f.cv_index = want;
-        f.tracks_total = total; f.tracks_selected = selected; f.tracks_excluded_by_mask = excluded;
-        f.tracks_mask_absent = absent; f.channel_mask_conflicts = conflicts;
+        f.tracks_total = sel.tracks_total;
+        f.tracks_selected = sel.tracks_selected;
+        f.tracks_excluded_by_mask = sel.tracks_excluded_by_mask;
+        f.tracks_excluded_by_conflict = sel.tracks_excluded_by_conflict;
+        f.tracks_mask_absent = sel.tracks_mask_absent;
+        f.channel_mask_conflicts = sel.channel_mask_conflicts;
         out.push_back(f);
     }
     return out;
@@ -302,24 +447,14 @@ inline std::vector<SectionFingerprint> fingerprintSourceCommonReference(
             (want >= 1 && want <= 6) ? cv_detail::kCvSlots[want - 1].reference_chord : arranger::ChordType::Major;
         const bool exemptSection =
             exempt_intro_ending_rewrite && fingerprint_detail::isMelodicIntroOrEndingSection(sec.type);
+        const auto sel = fingerprint_detail::selectConditionedSourceTracks(sec, want, maxCv);
 
         fingerprint_detail::Acc a;
-        uint32_t total = 0, selected = 0, excluded = 0, absent = 0;
         uint32_t normTracks = 0, normNotes = 0;
-        std::map<int, std::vector<uint64_t>> masksByDest;
         std::vector<uint64_t> origTicks;
-        for (const auto& t : sec.tracks) {
-            bool hasNote = false;
-            for (const auto& e : t.events) if (e.type == uasf::MidiEventType::NoteOn && e.data2 > 0) { hasNote = true; break; }
-            if (!hasNote) continue;
-            ++total;
-            if (!t.articulation.has_casm_meta) ++absent;
+        for (const size_t idx : sel.selected_indices) {
+            const auto& t = sec.tracks[idx];
             const int ch = t.articulation.dest_channel <= 15 ? t.articulation.dest_channel : t.midi_channel;
-            const uint64_t cm = t.articulation.has_casm_meta ? t.articulation.chord_mute_mask : kMaskAllChords;
-            masksByDest[ch].push_back(cm & kMaskAllChords);
-            if (!sourceTrackActiveInCv(cm, want, maxCv)) { ++excluded; continue; }
-            ++selected;
-
             const auto spans = fingerprint_detail::extractTrackSpansForCommonRef(t.events, origTicks);
             const uint8_t kch = fingerprint_detail::inferKorgChForCommonRef(t, ch);
             const CasmTrackView casm = fingerprint_detail::casmViewFromUasfTrack(t);
@@ -337,20 +472,16 @@ inline std::vector<SectionFingerprint> fingerprintSourceCommonReference(
                 a.note(origTicks[i], bar, normRes.notes[i].pitch, normRes.notes[i].vel, ch);
             }
         }
-        uint32_t conflicts = 0;
-        for (const auto& [ch, masks] : masksByDest) {
-            (void)ch;
-            bool disjoint = false;
-            for (size_t i = 0; i < masks.size() && !disjoint; ++i)
-                for (size_t j = i + 1; j < masks.size(); ++j) if ((masks[i] & masks[j]) == 0) { disjoint = true; break; }
-            if (disjoint) ++conflicts;
-        }
         auto f = a.finish(sec.bars);
         f.base = fingerprintBaseOfSection(sec.type);
         f.marker = sec.name;
         f.cv_index = want;
-        f.tracks_total = total; f.tracks_selected = selected; f.tracks_excluded_by_mask = excluded;
-        f.tracks_mask_absent = absent; f.channel_mask_conflicts = conflicts;
+        f.tracks_total = sel.tracks_total;
+        f.tracks_selected = sel.tracks_selected;
+        f.tracks_excluded_by_mask = sel.tracks_excluded_by_mask;
+        f.tracks_excluded_by_conflict = sel.tracks_excluded_by_conflict;
+        f.tracks_mask_absent = sel.tracks_mask_absent;
+        f.channel_mask_conflicts = sel.channel_mask_conflicts;
         f.tracks_common_ref_normalized = normTracks;
         f.notes_common_ref_transposed = normNotes;
         out.push_back(f);
