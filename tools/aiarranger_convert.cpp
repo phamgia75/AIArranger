@@ -1392,10 +1392,13 @@ static int runNativeStgExportCli(
 
     std::string pubErr;
     std::vector<std::string> postCommitWarnings;
-    if (!cd::publishFilesTransactional(txFiles, allowOverwrite, pubErr, protectedInputs, {}, &postCommitWarnings)) {
-        if (pubErr.find("ROLLBACK_INCOMPLETE") != std::string::npos) {
+    cd::PublishOutcome pubOutcome;
+    if (!cd::publishFilesTransactional(txFiles, allowOverwrite, pubErr, protectedInputs, {}, &postCommitWarnings,
+                                       &pubOutcome)) {
+        if (pubOutcome.rollbackIncomplete) {   // structured outcome; never inferred from error/file-name text
             std::cerr << "cannot publish native .stg outputs (ROLLBACK INCOMPLETE — manual recovery required): "
                       << pubErr << "\n";
+            for (const auto& p : pubOutcome.retainedRecoveryPaths) std::cerr << "retained: " << p << "\n";
             std::cerr << "Status: FAILED / ROLLBACK_INCOMPLETE (retained recovery paths above) | hardwareVerified=false"
                          " | NATIVE_SOUND_WRITE_HOLD=ACTIVE\n";
         } else {
@@ -1500,8 +1503,9 @@ static int runNativeStgBatchCli(const std::string& batchDir, const std::string& 
               << " skippedUnsupported=" << snap.batch_skipped_unsupported
               << " nf06Executed=" << (snap.nf06_executed ? "true" : "false") << "\n";
     std::cout << "STATUS: "
-              << (snap.batch_succeeded > 0u ? std::string(ui::studio::exportStatusLabel(snap.status)) : snap.epistemic_label)
-              << (snap.batch_succeeded > 0u && rollbackIncomplete > 0u ? " | ROLLBACK_INCOMPLETE" : "")
+              << (snap.batch_succeeded > 0u && !snap.cancelled ? std::string(ui::studio::exportStatusLabel(snap.status))
+                                                                : snap.epistemic_label)
+              << (snap.batch_succeeded > 0u && !snap.cancelled && rollbackIncomplete > 0u ? " | ROLLBACK_INCOMPLETE" : "")
               << " | hardwareVerified=false | l3Status=NOT_TESTED | NATIVE_SOUND_WRITE_HOLD=ACTIVE"
               << " | MusicalGate=NOT_RUN\n";
     for (const auto& w : snap.warnings) std::cout << "warning: " << w << "\n";
@@ -1684,6 +1688,10 @@ int main(int argc, char** argv) {
             "--sound-map", "--soundmap", "--target-kst"};
         if (v.empty() && kPathFlags.count(a)) {
             std::cerr << "invalid flags: " << a << " requires a non-empty path; refusing, zero files written\n";
+            return 1;
+        }
+        if (v.empty() && a == "--target") {
+            std::cerr << "invalid flags: --target requires a non-empty value; refusing, zero files written\n";
             return 1;
         }
         if (a == "--batch-dir") hasBatchDir = true;
@@ -1878,6 +1886,11 @@ int main(int argc, char** argv) {
         if (explicitNoAutoSoundMap && (explicitAutoSoundMap || preferTargetUserSounds)) {
             std::cerr << "invalid flags: --no-auto-sound-map contradicts --auto-sound-map / --prefer-target-user-sounds"
                          " in native .stg export; refusing, zero files written\n";
+            return 1;
+        }
+        if (preferTargetUserSounds && targetKstPath.empty()) {
+            std::cerr << "invalid flags: --prefer-target-user-sounds requires --target-kst <dir> in native .stg export;"
+                         " refusing, zero files written\n";
             return 1;
         }
         // Fail closed on every option the native path would silently ignore: non-zero exit, zero files written.

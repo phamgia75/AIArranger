@@ -1890,10 +1890,19 @@ void StudioComponent::refreshConverterUi() {
         const auto& outFile = (s.output_format == st::ExportOutputFormat::NativePa5xStg)
                                   ? s.output_stg_path
                                   : s.output_mid_path;
-        const juce::String name = outFile.empty() ? juce::String("(nothing written)")
-                                                  : juce::String::fromUTF8(outFile.filename().string().c_str());
-        juce::String resultStr = juce::String(st::exportStatusLabel(s.status)) + " — " + (s.batch_mode ? juce::String("batch") : name);
-        if (s.output_format == st::ExportOutputFormat::NativePa5xStg && s.ok && !s.epistemic_label.empty()) {
+        // A failed rollback may have left files behind: never claim "(nothing written)" then.
+        juce::String rollbackPaths;
+        for (const auto& p : s.rollback_retained_paths) {
+            rollbackPaths += (rollbackPaths.isEmpty() ? "" : ", ") + juce::String::fromUTF8(p.c_str());
+        }
+        const juce::String name = s.rollback_incomplete
+                                      ? "ROLLBACK INCOMPLETE — files may remain; manual recovery required" +
+                                            (rollbackPaths.isEmpty() ? juce::String() : " (" + rollbackPaths + ")")
+                                  : outFile.empty() ? juce::String("(nothing written)")
+                                                    : juce::String::fromUTF8(outFile.filename().string().c_str());
+        juce::String resultStr = juce::String(st::exportStatusLabel(s.status)) + " — " + (s.batch_mode && !s.rollback_incomplete ? juce::String("batch") : name);
+        if (s.output_format == st::ExportOutputFormat::NativePa5xStg && (s.ok || s.cancelled || s.rollback_incomplete) &&
+            !s.epistemic_label.empty()) {
             resultStr += " (" + juce::String::fromUTF8(s.epistemic_label.c_str()) + ")";
         } else if (s.output_format == st::ExportOutputFormat::NativePa5xStg && !s.ok &&
                    s.template_compatibility_audited && !s.template_blocked_families.empty()) {

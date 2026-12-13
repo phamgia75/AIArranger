@@ -114,6 +114,13 @@ int main(int argc, char** argv) {
             TEST(("native .stg rejects '" + extra + "' with exit 1 and zero files").c_str(),
                  run(q(pop) + " --format stg --dest " + q(nd) + " " + extra) == 1 && !fs::exists(nd));
         }
+        // R2 P2-2: explicit empty --target and --prefer-target-user-sounds without --target-kst fail closed.
+        for (const auto& extra : std::vector<std::string>{"--target \"\"", "--prefer-target-user-sounds"}) {
+            TEST(("native .stg rejects '" + extra + "' with exit 1 and zero files").c_str(),
+                 run(q(pop) + " --format stg --dest " + q(nd) + " " + extra) == 1 && !fs::exists(nd) &&
+                 run("--batch-dir " + q(pop.parent_path()) + " --format stg --dest " + q(nd) + " " + extra) == 1 &&
+                 !fs::exists(nd));
+        }
         TEST("native .stg rejects --batch-dir \"\" and --dest \"\" with exit 1 and zero files",
              run("--batch-dir \"\" --format stg --dest " + q(nd)) == 1 &&
              run(q(pop) + " --format stg --dest \"\"") == 1 && !fs::exists(nd) &&
