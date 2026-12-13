@@ -10,11 +10,13 @@
 #include "engine/uasf/types.h"
 #include "exporters/korg/cv_splitter.h"
 #include "exporters/korg/korg_style_smf.h"
+#include "exporters/korg/source_chord_normalizer.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <string>
 #include <vector>
@@ -40,6 +42,9 @@ struct SectionFingerprint {
     uint32_t tracks_excluded_by_mask = 0; // set aside because their chord mask excludes this CV's family
     uint32_t tracks_mask_absent = 0;      // no CASM metadata: mask unknown, treated as all-chords (explicit)
     uint32_t channel_mask_conflicts = 0;  // destination channels holding chord-disjoint alternatives (kept apart)
+    // Additive common-reference explanatory counters (populated by fingerprintSourceCommonReference).
+    uint32_t tracks_common_ref_normalized = 0; // selected source tracks normalized to the CV reference chord
+    uint32_t notes_common_ref_transposed = 0;  // selected source notes shifted/snapped to the CV reference chord
 };
 
 inline std::string fingerprintBaseOfMarker(const std::string& m) {
@@ -91,6 +96,88 @@ inline double cosine(const double* a, const double* b, size_t n) {
     double dot = 0, na = 0, nb = 0;
     for (size_t i = 0; i < n; ++i) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
     return (na > 0 && nb > 0) ? dot / std::sqrt(na * nb) : (na == nb ? 1.0 : 0.0);
+}
+inline bool isMelodicIntroOrEndingSection(uasf::SectionType t) noexcept {
+    using ST = uasf::SectionType;
+    return t == ST::Intro1 || t == ST::Intro2 || t == ST::Intro3 ||
+           t == ST::Ending1 || t == ST::Ending2 || t == ST::Ending3;
+}
+inline uint8_t inferKorgChForCommonRef(const uasf::TrackDefinition& t, int ch) noexcept {
+    if (t.is_drum || t.role == uasf::TrackRole::Drum) return kDrumCh;
+    if (t.role == uasf::TrackRole::Percussion) return kPercCh;
+    if (t.role == uasf::TrackRole::Bass || ch == 10) return kBassCh;
+    if (ch == 9) return kDrumCh;
+    if (ch == 8) {
+        return (t.role == uasf::TrackRole::Chord || t.role == uasf::TrackRole::Pad ||
+                t.role == uasf::TrackRole::Phrase1 || t.role == uasf::TrackRole::Phrase2)
+                   ? kAcc1Ch
+                   : kPercCh;
+    }
+    if (ch >= 11 && ch <= 15) return static_cast<uint8_t>(ch);
+    return kAcc1Ch;
+}
+inline CasmTrackView casmViewFromUasfTrack(const uasf::TrackDefinition& t) noexcept {
+    CasmTrackView c{};
+    c.has_casm = t.articulation.has_casm_meta;
+    c.ntr = t.articulation.ntr;
+    c.ntt = t.articulation.ntt;
+    c.ntt_bass = t.articulation.ntt_bass;
+    c.source_chord_root = t.articulation.source_chord_root;
+    c.source_chord_type = t.articulation.source_chord_type;
+    c.chord_mute_mask = t.articulation.chord_mute_mask;
+    c.note_mute_mask = t.articulation.note_mute_mask;
+    c.high_key = t.articulation.high_key;
+    c.note_low = t.articulation.note_low;
+    c.note_high = t.articulation.note_high;
+    c.rtr = t.articulation.rtr;
+    return c;
+}
+// 1-to-1 NoteOn extraction preserving exact original uint64_t ticks while pairing NoteOffs for
+// non-colliding chord-quality normalization. Never drops or splits any NoteOn (data2 > 0).
+inline std::vector<NoteSpan> extractTrackSpansForCommonRef(const std::vector<uasf::MidiEvent>& events,
+                                                           std::vector<uint64_t>& origTicksOut) {
+    origTicksOut.clear();
+    std::vector<const uasf::MidiEvent*> ordered;
+    ordered.reserve(events.size());
+    for (const auto& e : events) ordered.push_back(&e);
+    std::stable_sort(ordered.begin(), ordered.end(), [](const uasf::MidiEvent* a, const uasf::MidiEvent* b) {
+        return a->tick < b->tick;
+    });
+
+    std::vector<NoteSpan> spans;
+    std::map<uint8_t, std::deque<size_t>> open;
+    uint32_t maxTick32 = 0;
+    for (const auto* e : ordered) {
+        const uint32_t t32 = static_cast<uint32_t>(std::min<uint64_t>(e->tick, 0x0FFFFFFFu));
+        if (t32 > maxTick32) maxTick32 = t32;
+        const bool isOn = (e->type == uasf::MidiEventType::NoteOn && e->data2 > 0);
+        const bool isOff = (e->type == uasf::MidiEventType::NoteOff) ||
+                           (e->type == uasf::MidiEventType::NoteOn && e->data2 == 0);
+        if (isOn) {
+            open[e->data1].push_back(spans.size());
+            NoteSpan ns{};
+            ns.on_tick = t32;
+            ns.off_tick = 0;
+            ns.pitch = std::min<uint8_t>(e->data1, 127u);
+            ns.vel = std::clamp<uint8_t>(e->data2, 1u, 127u);
+            spans.push_back(ns);
+            origTicksOut.push_back(e->tick);
+        } else if (isOff) {
+            auto it = open.find(e->data1);
+            if (it != open.end() && !it->second.empty()) {
+                const size_t idx = it->second.front();
+                it->second.pop_front();
+                spans[idx].off_tick = (t32 > spans[idx].on_tick) ? t32 : (spans[idx].on_tick + 1u);
+            }
+        }
+    }
+    const uint32_t fallbackEnd = maxTick32 + 1u;
+    for (auto& ns : spans) {
+        if (ns.off_tick <= ns.on_tick) {
+            ns.off_tick = std::max<uint32_t>(fallbackEnd, ns.on_tick + 1u);
+        }
+    }
+    return spans;
 }
 }  // namespace fingerprint_detail
 
@@ -196,6 +283,81 @@ inline std::vector<SectionFingerprint> fingerprintSourceConditioned(const uasf::
     return out;
 }
 
+// Additive explanatory baseline: exact same CV-conditioned source tracks as fingerprintSourceConditioned(),
+// with chord-driven tracks deterministically normalized to the CV's common reference chord (C Major for CV1)
+// via normalizeTrackToPa5xReference() (quality snap enabled, register clamping disabled, Intro/Ending exempt
+// by default). Never alters authoritative gate verdicts; isolates expected common-reference transposition
+// from genuine rhythmic/density loss.
+inline std::vector<SectionFingerprint> fingerprintSourceCommonReference(
+    const uasf::StyleDefinition& st,
+    uint8_t cv_index = 1,
+    bool exempt_intro_ending_rewrite = true) {
+    std::vector<SectionFingerprint> out;
+    for (const auto& sec : st.sections) {
+        const uint32_t res = sec.resolution ? sec.resolution : (st.resolution ? st.resolution : 480);
+        const uint64_t bar = uint64_t{res} * 4u * std::max<uint32_t>(sec.beats_per_bar, 1) / std::max<uint32_t>(sec.beat_note, 1);
+        const uint8_t maxCv = maxCvCountFor(sec.type);
+        const uint8_t want = sec.type == uasf::SectionType::Break ? uint8_t{1} : cv_index;
+        const arranger::ChordType targetChord =
+            (want >= 1 && want <= 6) ? cv_detail::kCvSlots[want - 1].reference_chord : arranger::ChordType::Major;
+        const bool exemptSection =
+            exempt_intro_ending_rewrite && fingerprint_detail::isMelodicIntroOrEndingSection(sec.type);
+
+        fingerprint_detail::Acc a;
+        uint32_t total = 0, selected = 0, excluded = 0, absent = 0;
+        uint32_t normTracks = 0, normNotes = 0;
+        std::map<int, std::vector<uint64_t>> masksByDest;
+        std::vector<uint64_t> origTicks;
+        for (const auto& t : sec.tracks) {
+            bool hasNote = false;
+            for (const auto& e : t.events) if (e.type == uasf::MidiEventType::NoteOn && e.data2 > 0) { hasNote = true; break; }
+            if (!hasNote) continue;
+            ++total;
+            if (!t.articulation.has_casm_meta) ++absent;
+            const int ch = t.articulation.dest_channel <= 15 ? t.articulation.dest_channel : t.midi_channel;
+            const uint64_t cm = t.articulation.has_casm_meta ? t.articulation.chord_mute_mask : kMaskAllChords;
+            masksByDest[ch].push_back(cm & kMaskAllChords);
+            if (!sourceTrackActiveInCv(cm, want, maxCv)) { ++excluded; continue; }
+            ++selected;
+
+            const auto spans = fingerprint_detail::extractTrackSpansForCommonRef(t.events, origTicks);
+            const uint8_t kch = fingerprint_detail::inferKorgChForCommonRef(t, ch);
+            const CasmTrackView casm = fingerprint_detail::casmViewFromUasfTrack(t);
+            NormalizeOptions nopt{};
+            nopt.snap_quality = true;
+            nopt.clamp_register = false;
+            nopt.exempt_all_rewrite = exemptSection;
+            const auto normRes = normalizeTrackToPa5xReference(
+                spans, kch, t.role, casm, targetChord, /*exempt_melodic_clamping=*/true, nopt);
+            if (normRes.normalized_from_non_c || normRes.notes_transposed > 0 || normRes.quality_remapped > 0) {
+                ++normTracks;
+                normNotes += normRes.notes_transposed + normRes.quality_remapped;
+            }
+            for (size_t i = 0; i < normRes.notes.size() && i < origTicks.size(); ++i) {
+                a.note(origTicks[i], bar, normRes.notes[i].pitch, normRes.notes[i].vel, ch);
+            }
+        }
+        uint32_t conflicts = 0;
+        for (const auto& [ch, masks] : masksByDest) {
+            (void)ch;
+            bool disjoint = false;
+            for (size_t i = 0; i < masks.size() && !disjoint; ++i)
+                for (size_t j = i + 1; j < masks.size(); ++j) if ((masks[i] & masks[j]) == 0) { disjoint = true; break; }
+            if (disjoint) ++conflicts;
+        }
+        auto f = a.finish(sec.bars);
+        f.base = fingerprintBaseOfSection(sec.type);
+        f.marker = sec.name;
+        f.cv_index = want;
+        f.tracks_total = total; f.tracks_selected = selected; f.tracks_excluded_by_mask = excluded;
+        f.tracks_mask_absent = absent; f.channel_mask_conflicts = conflicts;
+        f.tracks_common_ref_normalized = normTracks;
+        f.notes_common_ref_transposed = normNotes;
+        out.push_back(f);
+    }
+    return out;
+}
+
 // Weighted components (each already multiplied by its weight; they sum to the total).
 struct FingerprintComponents {
     double onset = 0, low_onset = 0, pitch_class = 0, density = 0, channel_count = 0, total = 0;
@@ -219,11 +381,120 @@ inline double fingerprintSimilarity(const SectionFingerprint& a, const SectionFi
     return fingerprintComponents(a, b).total;
 }
 
+// Detects the degenerate both-empty sentinel returned by fingerprintComponents() when both sections
+// have note_count == 0 (total == 1.0 with all five weighted component scores equal to 0.0).
+inline bool isBothEmptySentinel(const FingerprintComponents& c) noexcept {
+    const double sum = c.onset + c.low_onset + c.pitch_class + c.density + c.channel_count;
+    return c.total > 0.5 && std::fabs(c.total - sum) > 1e-6;
+}
+
+// Additive explanatory driver classification for Dim #7 collapsed pairs.
+enum class CollapseDriverClass : uint8_t {
+    None = 0,
+    PitchOnlyConvergence,
+    RhythmicOrDensityLoss,
+    Mixed,
+    EmptyOutputCollapse
+};
+
+inline const char* collapseDriverClassName(CollapseDriverClass c) noexcept {
+    switch (c) {
+        case CollapseDriverClass::None: return "NONE";
+        case CollapseDriverClass::PitchOnlyConvergence: return "PITCH_ONLY_CONVERGENCE";
+        case CollapseDriverClass::RhythmicOrDensityLoss: return "RHYTHMIC_OR_DENSITY_LOSS";
+        case CollapseDriverClass::Mixed: return "MIXED";
+        case CollapseDriverClass::EmptyOutputCollapse: return "EMPTY_OUTPUT_COLLAPSE";
+    }
+    return "NONE";
+}
+
+// Additive weighted component deltas (output minus source).
+// When decomposition_applicable == true, the 5 component deltas sum to total_delta exactly.
+// When either the source or output pair hits the both-empty sentinel (note_count == 0 on both
+// sections, where fingerprintComponents assigns total = 1.0 with 0.0 components),
+// decomposition_applicable is false and the 5 component deltas are zeroed rather than falsely
+// claiming to sum to total_delta.
+struct FingerprintComponentDeltas {
+    double onset_delta = 0.0;
+    double low_onset_delta = 0.0;
+    double pitch_class_delta = 0.0;
+    double density_delta = 0.0;
+    double channel_count_delta = 0.0;
+    double total_delta = 0.0;
+    bool decomposition_applicable = true;
+    bool both_outputs_empty = false;
+    bool both_sources_empty = false;
+};
+
+inline FingerprintComponentDeltas fingerprintComponentDeltas(const FingerprintComponents& src,
+                                                             const FingerprintComponents& out,
+                                                             bool src_both_empty = false,
+                                                             bool out_both_empty = false) noexcept {
+    FingerprintComponentDeltas d;
+    d.total_delta = out.total - src.total;
+    d.both_sources_empty = src_both_empty || isBothEmptySentinel(src);
+    d.both_outputs_empty = out_both_empty || isBothEmptySentinel(out);
+    if (d.both_sources_empty || d.both_outputs_empty) {
+        d.decomposition_applicable = false;
+        return d;
+    }
+    d.decomposition_applicable = true;
+    d.onset_delta = out.onset - src.onset;
+    d.low_onset_delta = out.low_onset - src.low_onset;
+    d.pitch_class_delta = out.pitch_class - src.pitch_class;
+    d.density_delta = out.density - src.density;
+    d.channel_count_delta = out.channel_count - src.channel_count;
+    return d;
+}
+
+// Classifies what drove a collapsed pair's similarity increase without altering collapse detection.
+// - EMPTY_OUTPUT_COLLAPSE: both output sections were wiped empty (note_count == 0) while source had notes,
+//   causing the both-empty sentinel (total = 1.0) without component-level convergence.
+// - PITCH_ONLY_CONVERGENCE: pitch-class convergence accounts for >= 80% of positive convergence while
+//   onset+density remain stable (<= 0.01) and total rhythm/density + channel shifts remain negligible.
+// - RHYTHMIC_OR_DENSITY_LOSS: onset + low_onset + density convergence drives the collapse (>= 70% share,
+//   or >= 60% share with negligible pitch-class convergence <= 0.015).
+// - MIXED: both pitch-class and rhythmic/density (or channel-count) convergence contribute materially.
+inline CollapseDriverClass classifyCollapseDriver(const FingerprintComponentDeltas& d,
+                                                  bool collapsed) noexcept {
+    if (!collapsed) return CollapseDriverClass::None;
+    if (d.both_outputs_empty && !d.both_sources_empty) return CollapseDriverClass::EmptyOutputCollapse;
+    if (!d.decomposition_applicable) return CollapseDriverClass::Mixed;
+    constexpr double kEps = 1e-6;
+    const double posOnset = std::max(0.0, d.onset_delta);
+    const double posLowOnset = std::max(0.0, d.low_onset_delta);
+    const double posPitch = std::max(0.0, d.pitch_class_delta);
+    const double posDensity = std::max(0.0, d.density_delta);
+    const double posChan = std::max(0.0, d.channel_count_delta);
+    const double posRhythmDensity = posOnset + posLowOnset + posDensity;
+    const double posSum = posPitch + posRhythmDensity + posChan;
+    if (posSum <= kEps) return CollapseDriverClass::Mixed;
+
+    const double pitchShare = posPitch / posSum;
+    const double rhythmDensityShare = posRhythmDensity / posSum;
+
+    if (posPitch > kEps &&
+        pitchShare >= 0.80 &&
+        (posOnset + posDensity) <= 0.01 &&
+        posRhythmDensity <= 0.015 &&
+        posChan <= 0.01) {
+        return CollapseDriverClass::PitchOnlyConvergence;
+    }
+    if (posRhythmDensity > kEps &&
+        (rhythmDensityShare >= 0.70 || (rhythmDensityShare >= 0.60 && posPitch <= 0.015))) {
+        return CollapseDriverClass::RhythmicOrDensityLoss;
+    }
+    return CollapseDriverClass::Mixed;
+}
+
 struct SectionCollapseFinding {
     std::string a, b;               // base sections, e.g. "v3","v4"
     double source_similarity = 0.0;
     double output_similarity = 0.0;
     bool collapsed = false;
+    // Additive Dim #7 explanatory decomposition (output minus source weighted component deltas).
+    FingerprintComponentDeltas component_deltas;
+    CollapseDriverClass driver = CollapseDriverClass::None;
 };
 
 struct SectionCollapseReport {
@@ -232,6 +503,11 @@ struct SectionCollapseReport {
     uint32_t compared_pairs = 0;
     std::vector<std::string> missing_in_output;     // source sections with notes that have no converted element
     double max_delta = 0.0;
+    // Additive driver-classification totals across collapsed pairs.
+    uint32_t pitch_only_collapsed_pairs = 0;
+    uint32_t rhythmic_or_density_collapsed_pairs = 0;
+    uint32_t mixed_collapsed_pairs = 0;
+    uint32_t empty_output_collapsed_pairs = 0;
 };
 
 struct CollapseOptions {
@@ -260,12 +536,24 @@ inline SectionCollapseReport compareSectionDistinction(const std::vector<Section
             if (oa == O.end() || ob == O.end()) continue;
             SectionCollapseFinding c;
             c.a = ia->first; c.b = ib->first;
-            c.source_similarity = fingerprintSimilarity(*ia->second, *ib->second);
-            c.output_similarity = fingerprintSimilarity(*oa->second, *ob->second);
+            const auto srcComp = fingerprintComponents(*ia->second, *ib->second);
+            const auto outComp = fingerprintComponents(*oa->second, *ob->second);
+            const bool srcBothEmpty = (ia->second->note_count == 0 && ib->second->note_count == 0);
+            const bool outBothEmpty = (oa->second->note_count == 0 && ob->second->note_count == 0);
+            c.source_similarity = srcComp.total;
+            c.output_similarity = outComp.total;
             c.collapsed = c.output_similarity >= opt.min_output_similarity && (c.output_similarity - c.source_similarity) >= opt.min_delta;
+            c.component_deltas = fingerprintComponentDeltas(srcComp, outComp, srcBothEmpty, outBothEmpty);
+            c.driver = classifyCollapseDriver(c.component_deltas, c.collapsed);
             r.max_delta = std::max(r.max_delta, c.output_similarity - c.source_similarity);
             ++r.compared_pairs;
-            if (c.collapsed) ++r.collapsed_pairs;
+            if (c.collapsed) {
+                ++r.collapsed_pairs;
+                if (c.driver == CollapseDriverClass::PitchOnlyConvergence) ++r.pitch_only_collapsed_pairs;
+                else if (c.driver == CollapseDriverClass::RhythmicOrDensityLoss) ++r.rhythmic_or_density_collapsed_pairs;
+                else if (c.driver == CollapseDriverClass::EmptyOutputCollapse) ++r.empty_output_collapsed_pairs;
+                else if (c.driver == CollapseDriverClass::Mixed) ++r.mixed_collapsed_pairs;
+            }
             r.pairs.push_back(std::move(c));
         }
     }

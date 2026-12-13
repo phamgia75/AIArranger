@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -1651,6 +1652,541 @@ void testRound1AuditRegressions() {
     }
 }
 
+// ── Suite 6: Independent End-to-End Native Note & NF-06 Resource Parity Regression Lock ──
+// Verifies across all 12 tracked synthetic fixtures + a synthetic 3/4 multi-section style
+// (covering 4/4, 3/4, 6/8, mixed-meter rubato, MegaVoice, chord-mute split, non-C source chord)
+// that every emitted .pdc/Main.mid matches the diagnostic/CCR marker SMF 1-to-1 on note timing,
+// pitch, attack velocity, note-off timing, and MIDI time signature; every Track 0 tick-0
+// (CC0, CC32, PC) matches the NF-06 resolved factory triple; structural .stg generation is
+// byte-identical across repeated runs; and every output passes validateNativeStg + byte-exact
+// RootTree round-trip.
+
+struct ParityNoteEvent {
+    uint32_t onTick = 0;
+    uint32_t offTick = 0;
+    uint8_t pitch = 0;
+    uint8_t velocity = 0;
+
+    bool operator==(const ParityNoteEvent& o) const {
+        return std::tie(onTick, offTick, pitch, velocity) ==
+               std::tie(o.onTick, o.offTick, o.pitch, o.velocity);
+    }
+    bool operator<(const ParityNoteEvent& o) const {
+        return std::tie(onTick, pitch, offTick, velocity) <
+               std::tie(o.onTick, o.pitch, o.offTick, o.velocity);
+    }
+};
+
+struct ParityLeafSmf {
+    bool ok = false;
+    uint16_t format = 0;
+    uint16_t trackCount = 0;
+    uint16_t ppqn = 0;
+    uint8_t timeSigNum = 0;
+    uint8_t timeSigDen = 0;
+    uint32_t endTick = 0;
+    // Track 0 tick-0 sound selection (strictly checked on trackIdx == 0, tick == 0).
+    int trk0BankMsb = -1;
+    int trk0BankLsb = -1;
+    int trk0Program = -1;
+    std::vector<ParityNoteEvent> notes;
+};
+
+ParityLeafSmf parseLeafSmfTrack0Strict(const std::string& bytes) {
+    ParityLeafSmf out;
+    const auto* p = reinterpret_cast<const uint8_t*>(bytes.data());
+    const size_t n = bytes.size();
+    if (n < 14 || std::memcmp(p, "MThd", 4) != 0) return out;
+    auto be16 = [&](size_t i) -> uint16_t {
+        return static_cast<uint16_t>((uint16_t(p[i]) << 8) | p[i + 1]);
+    };
+    auto be32 = [&](size_t i) -> uint32_t {
+        return (uint32_t(p[i]) << 24) | (uint32_t(p[i + 1]) << 16) | (uint32_t(p[i + 2]) << 8) | uint32_t(p[i + 3]);
+    };
+    auto vlq = [&](size_t& o, size_t end, uint32_t& v) -> bool {
+        v = 0;
+        for (int i = 0; i < 4 && o < end; ++i) {
+            const uint8_t c = p[o++];
+            v = (v << 7) | (c & 0x7Fu);
+            if (!(c & 0x80u)) return true;
+        }
+        return false;
+    };
+    const uint32_t hl = be32(4);
+    if (hl < 6 || 8 + hl > n) return out;
+    out.format = be16(8);
+    out.trackCount = be16(10);
+    out.ppqn = be16(12);
+
+    size_t o = 8 + hl;
+    size_t trackIdx = 0;
+    std::map<uint8_t, std::deque<std::pair<uint32_t, uint8_t>>> active;
+    while (o + 8 <= n) {
+        if (std::memcmp(p + o, "MTrk", 4) != 0) return out;
+        const uint32_t len = be32(o + 4);
+        o += 8;
+        if (len > n - o) return out;
+        const size_t end = o + len;
+        uint32_t tick = 0;
+        uint8_t status = 0;
+        while (o < end) {
+            uint32_t delta = 0;
+            if (!vlq(o, end, delta) || o >= end) return out;
+            tick += delta;
+            const uint8_t b0 = p[o];
+            if (b0 == 0xFF) {
+                if (end - o < 2) return out;
+                const uint8_t metaType = p[o + 1];
+                o += 2;
+                uint32_t mlen = 0;
+                if (!vlq(o, end, mlen) || mlen > end - o) return out;
+                if (metaType == 0x58 && mlen == 4 && trackIdx == 0) {
+                    out.timeSigNum = p[o];
+                    out.timeSigDen = static_cast<uint8_t>(1u << p[o + 1]);
+                } else if (metaType == 0x2F && mlen == 0) {
+                    out.endTick = std::max(out.endTick, tick);
+                }
+                o += mlen;
+                status = 0;
+            } else if (b0 == 0xF0 || b0 == 0xF7) {
+                ++o;
+                uint32_t slen = 0;
+                if (!vlq(o, end, slen) || slen > end - o) return out;
+                o += slen;
+                status = 0;
+            } else {
+                if (b0 & 0x80u) {
+                    status = b0;
+                    ++o;
+                }
+                const uint8_t hi = status & 0xF0u;
+                const size_t count = (hi == 0xC0u || hi == 0xD0u) ? 1u : 2u;
+                if (count > end - o) return out;
+                if (hi == 0xB0u) {
+                    if (trackIdx == 0 && tick == 0) {
+                        if (p[o] == 0) out.trk0BankMsb = p[o + 1];
+                        else if (p[o] == 32) out.trk0BankLsb = p[o + 1];
+                    }
+                } else if (hi == 0xC0u) {
+                    if (trackIdx == 0 && tick == 0) out.trk0Program = p[o];
+                } else if (hi == 0x90u && p[o + 1] > 0) {
+                    active[p[o]].emplace_back(tick, p[o + 1]);
+                } else if (hi == 0x80u || (hi == 0x90u && p[o + 1] == 0)) {
+                    auto it = active.find(p[o]);
+                    if (it == active.end() || it->second.empty()) return out;
+                    const auto [onTk, vel] = it->second.front();
+                    it->second.pop_front();
+                    if (it->second.empty()) active.erase(it);
+                    out.notes.push_back({onTk, tick, p[o], vel});
+                }
+                o += count;
+            }
+        }
+        ++trackIdx;
+    }
+    if (!active.empty() || o != n || trackIdx != out.trackCount) return out;
+    std::sort(out.notes.begin(), out.notes.end());
+    out.ok = true;
+    return out;
+}
+
+std::vector<uint8_t> buildSyntheticWaltz34MultiSectionSty() {
+    constexpr uint16_t kSrcPpqn = 480;
+    constexpr uint32_t kBar34 = kSrcPpqn * 3; // 3/4 bar = 1440 ticks at 480 PPQN (1152 at 384 PPQN)
+    std::vector<RawMidiEv> evs;
+
+    addMeta(evs, 0, 0x03, "SYNTH_WALTZ_34_PARITY");
+    addTimeSig(evs, 0, 3, 4);
+    addTempo(evs, 0, 108.0);
+    addMeta(evs, 0, 0x06, "SFF1");
+    addMeta(evs, 0, 0x06, "SInt");
+
+    addVoice(evs, 0, 9, 127, 0, 0);   // Drum
+    addVoice(evs, 0, 10, 0, 0, 32);   // Acoustic Bass
+    addVoice(evs, 0, 11, 0, 0, 0);    // Piano (Chord1)
+    addVoice(evs, 0, 13, 0, 0, 48);   // Strings (Pad)
+    for (uint8_t ch : {uint8_t{9}, uint8_t{10}, uint8_t{11}, uint8_t{13}}) {
+        addCc(evs, 0, ch, 7, 102);
+        addCc(evs, 0, ch, 10, 64);
+    }
+
+    uint32_t cursor = kBar34;
+    auto addWaltzBar = [&](uint32_t base, uint8_t bassPitch, uint8_t chordRoot, uint8_t velShift) {
+        addNote(evs, base + 0, base + 240, 9, 36, static_cast<uint8_t>(100 + velShift));
+        addNote(evs, base + 480, base + 720, 9, 42, static_cast<uint8_t>(82 + velShift));
+        addNote(evs, base + 960, base + 1200, 9, 42, static_cast<uint8_t>(78 + velShift));
+        addNote(evs, base + 0, base + 1200, 10, bassPitch, static_cast<uint8_t>(96 + velShift));
+        addNote(evs, base + 480, base + 840, 11, chordRoot, static_cast<uint8_t>(86 + velShift));
+        addNote(evs, base + 480, base + 840, 11, static_cast<uint8_t>(chordRoot + 4), static_cast<uint8_t>(84 + velShift));
+        addNote(evs, base + 960, base + 1320, 11, static_cast<uint8_t>(chordRoot + 7), static_cast<uint8_t>(80 + velShift));
+        addNote(evs, base + 0, base + 1380, 13, static_cast<uint8_t>(chordRoot + 12), static_cast<uint8_t>(76 + velShift));
+    };
+
+    // Intro A (2 bars of 3/4)
+    addMeta(evs, cursor, 0x06, "Intro A");
+    addWaltzBar(cursor, 36, 60, 0);
+    addWaltzBar(cursor + kBar34, 43, 60, 2);
+    cursor += 2 * kBar34;
+
+    // Main A (2 bars of 3/4)
+    addMeta(evs, cursor, 0x06, "Main A");
+    addWaltzBar(cursor, 36, 60, 4);
+    addWaltzBar(cursor + kBar34, 40, 60, 4);
+    cursor += 2 * kBar34;
+
+    // Main B (2 bars of 3/4, higher rhythmic activity)
+    addMeta(evs, cursor, 0x06, "Main B");
+    addWaltzBar(cursor, 36, 60, 8);
+    addNote(evs, cursor + 240, cursor + 420, 11, 67, 82);
+    addWaltzBar(cursor + kBar34, 43, 60, 8);
+    addNote(evs, cursor + kBar34 + 720, cursor + kBar34 + 900, 11, 72, 86);
+    cursor += 2 * kBar34;
+
+    // Fill In AA (1 bar of 3/4)
+    addMeta(evs, cursor, 0x06, "Fill In AA");
+    addNote(evs, cursor + 0, cursor + 240, 9, 36, 108);
+    addNote(evs, cursor + 480, cursor + 720, 9, 45, 104);
+    addNote(evs, cursor + 960, cursor + 1200, 9, 41, 106);
+    addNote(evs, cursor + 0, cursor + 960, 10, 43, 98);
+    cursor += kBar34;
+
+    // Ending A (2 bars of 3/4)
+    addMeta(evs, cursor, 0x06, "Ending A");
+    addWaltzBar(cursor, 43, 60, 0);
+    addNote(evs, cursor + kBar34, cursor + kBar34 + 1200, 9, 49, 102);
+    addNote(evs, cursor + kBar34, cursor + kBar34 + 1320, 10, 36, 92);
+    addNote(evs, cursor + kBar34, cursor + kBar34 + 1320, 11, 60, 88);
+    addNote(evs, cursor + kBar34, cursor + kBar34 + 1320, 13, 72, 82);
+    cursor += 2 * kBar34;
+
+    std::stable_sort(evs.begin(), evs.end(), [](const RawMidiEv& a, const RawMidiEv& b) { return a.tick < b.tick; });
+    std::vector<uint8_t> mtrk;
+    uint32_t cur = 0;
+    for (const auto& e : evs) {
+        const uint32_t dt = (e.tick >= cur) ? (e.tick - cur) : 0u;
+        appendVlq(mtrk, dt);
+        mtrk.insert(mtrk.end(), e.bytes.begin(), e.bytes.end());
+        if (e.tick > cur) cur = e.tick;
+    }
+    appendVlq(mtrk, (cursor >= cur) ? (cursor - cur) : 0u);
+    mtrk.insert(mtrk.end(), {0xFF, 0x2F, 0x00});
+
+    std::vector<uint8_t> out = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1,
+                                static_cast<uint8_t>((kSrcPpqn >> 8) & 0xFF),
+                                static_cast<uint8_t>(kSrcPpqn & 0xFF)};
+    out.insert(out.end(), {'M', 'T', 'r', 'k'});
+    appendBe32(out, static_cast<uint32_t>(mtrk.size()));
+    out.insert(out.end(), mtrk.begin(), mtrk.end());
+
+    const std::vector<Ctb2Spec> specs = {
+        {9,  "Rhythm2 ", 9,  0, 0, 1, 0},
+        {10, "Bass    ", 10, 0, 0, 0, 1},
+        {11, "Piano   ", 11, 0, 0, 0, 2},
+        {13, "Strings ", 13, 0, 0, 0, 2},
+    };
+    const auto cseg = buildCseg("Intro A,Main A,Main B,Fill In AA,Ending A", specs);
+    out.insert(out.end(), {'C', 'A', 'S', 'M'});
+    appendBe32(out, static_cast<uint32_t>(cseg.size()));
+    out.insert(out.end(), cseg.begin(), cseg.end());
+    return out;
+}
+
+void testEndToEndNativeNoteAndResourceParity() {
+    std::printf("\n[Suite 6] E2E Native Note & NF-06 Resource Parity Regression Lock (4/4, 3/4, 6/8, Mixed-Meter, MegaVoice, Chord-Mute, Non-C)\n");
+
+    auto markerToSceneIdx = [](const std::string& marker) -> int {
+        if (marker == "br") return 11;
+        if (marker.size() != 5 || marker.substr(2) != "cv1") return -1;
+        const int num = marker[1] - '1';
+        switch (marker[0]) {
+            case 'i': return (num >= 0 && num < 3) ? num : -1;
+            case 'v': return (num >= 0 && num < 4) ? (3 + num) : -1;
+            case 'f': return (num >= 0 && num < 4) ? (7 + num) : -1;
+            case 'e': return (num >= 0 && num < 3) ? (12 + num) : -1;
+            default: return -1;
+        }
+    };
+
+    size_t totalStylesVerified = 0;
+    size_t totalTracksVerified = 0;
+    size_t totalNotesVerified = 0;
+    bool sawMeter44 = false;
+    bool sawMeter34 = false;
+    bool sawMeter68 = false;
+    bool sawMixedMeterStyle = false;
+
+    auto verifyStyleParity = [&](const std::string& styleLabel, const std::vector<uint8_t>& styBytes) {
+        importers::sff1::Sff1Reader reader;
+        const auto parsed = reader.parseBuffer(styBytes, styleLabel + ".sty");
+        CHECK((styleLabel + " [parity]: SFF1 parses cleanly").c_str(), parsed.success);
+        if (!parsed.success) return;
+
+        importers::sff1::Sff1ToUasfMapper mapper;
+        const auto uasfRes = mapper.map(parsed);
+        CHECK((styleLabel + " [parity]: SFF1 -> UASF succeeds").c_str(), uasfRes.success);
+        if (!uasfRes.success) return;
+
+        MapOptions mapOpt = MapOptions::referenceTranslatorV1();
+        mapOpt.route = routeFromCasm(parsed);
+        mapOpt.section_tempos = sectionTemposFromSff1(parsed);
+        const auto mapped = mapToKorg(uasfRes.style, mapOpt);
+        CHECK((styleLabel + " [parity]: mapToKorg(referenceTranslatorV1()) succeeds at 384 PPQN").c_str(),
+              mapped.ok && mapped.style.ppqn == 384 && !mapped.style.elements.empty());
+        if (!mapped.ok) return;
+
+        // Independent standalone CCR marker SMF serialization.
+        const auto standaloneSmf = exporters::korg::write(mapped.style);
+        CHECK((styleLabel + " [parity]: standalone CCR marker SMF writes cleanly").c_str(),
+              standaloneSmf.ok && !standaloneSmf.bytes.empty());
+
+        NativeStgBridgeOptions optsDiag;
+        optsDiag.canonical.identity = styleLabel;
+        optsDiag.canonical.provenance = "REFERENCE_TRANSLATOR_V1";
+        optsDiag.canonical.source = SourceKind::YamahaSff;
+        optsDiag.emitDiagnosticSmf = true;
+
+        NativeStgBridgeOptions optsNoDiag = optsDiag;
+        optsNoDiag.emitDiagnosticSmf = false;
+
+        const auto run1 = exportKorgStyleToNativeStg(mapped.style, mapped.report, optsDiag);
+        const auto run2 = exportKorgStyleToNativeStg(mapped.style, mapped.report, optsNoDiag);
+        const auto run3 = exportKorgStyleToNativeStg(mapped.style, mapped.report, optsDiag);
+
+        CHECK((styleLabel + " [parity]: structural .stg export succeeds & is 100% deterministic across repeated runs").c_str(),
+              run1.ok() && run2.ok() && run3.ok() &&
+                  run1.stgBytes == run2.stgBytes &&
+                  run1.stgBytes == run3.stgBytes &&
+                  run1.resourceManifestJson == run2.resourceManifestJson &&
+                  run1.diagnosticSmfBytes == run3.diagnosticSmfBytes &&
+                  run1.diagnosticSmfBytes == standaloneSmf.bytes);
+        if (!run1.ok()) return;
+
+        // Independent validateNativeStg + validateStgBytes + byte-exact RootTree round-trip.
+        const auto nativeVal = validateNativeStg(run1.stgBytes, true);
+        const auto bridgeVal = validateStgBytes(run1.stgBytes);
+        auto tree = roottree::parse(
+            reinterpret_cast<const uint8_t*>(run1.stgBytes.data()), run1.stgBytes.size());
+        std::string reserialized;
+        std::string rtErr;
+        const bool rtWrote = tree.ok && roottree::write(tree.root, reserialized, rtErr);
+        CHECK((styleLabel + " [parity]: passes independent validateNativeStg, validateStgBytes & byte-exact RootTree round-trip").c_str(),
+              nativeVal.ok() && bridgeVal.ok() && tree.ok && rtWrote && reserialized == run1.stgBytes);
+        if (!tree.ok) return;
+
+        // Independently re-parse diagnostic/CCR marker SMF bytes into per-(sceneIdx, role) expected notes & meter.
+        const auto diagParsed = exporters::korg::parse(run1.diagnosticSmfBytes);
+        CHECK((styleLabel + " [parity]: diagnostic/CCR marker SMF re-parses cleanly at 384 PPQN").c_str(),
+              diagParsed.ok && diagParsed.style.ppqn == 384 && !diagParsed.style.elements.empty());
+        if (!diagParsed.ok) return;
+
+        struct DiagTrackExpectation {
+            std::vector<ParityNoteEvent> notes;
+            bool hasMusical = false;
+        };
+        std::map<int, std::tuple<uint8_t, uint8_t, uint32_t>> diagSceneMeta;
+        std::map<int, std::map<int, DiagTrackExpectation>> diagBySceneRole;
+        std::set<std::pair<uint8_t, uint8_t>> styleMeters;
+
+        bool diagNotesBalanced = true;
+        for (const auto& el : diagParsed.style.elements) {
+            const int sceneIdx = markerToSceneIdx(el.marker);
+            if (sceneIdx < 0 || sceneIdx >= 15) {
+                diagNotesBalanced = false;
+                continue;
+            }
+            diagSceneMeta[sceneIdx] = {el.num, el.den, el.length};
+            styleMeters.insert({el.num, el.den});
+            if (el.num == 4 && el.den == 4) sawMeter44 = true;
+            if (el.num == 3 && el.den == 4) sawMeter34 = true;
+            if (el.num == 6 && el.den == 8) sawMeter68 = true;
+
+            std::map<int, DiagTrackExpectation> tracks;
+            std::map<std::pair<int, uint8_t>, std::deque<std::pair<uint32_t, uint8_t>>> active;
+            for (const auto& ev : el.events) {
+                const uint8_t hi = ev.status & 0xF0u;
+                const uint8_t ch0 = ev.status & 0x0Fu;
+                if (ch0 < 8 || ch0 > 15) continue;
+                const int role = static_cast<int>(ch0) - 7; // ch0 8..15 -> role 1..8
+                auto& tr = tracks[role];
+                if (hi == 0x90u && ev.d2 > 0) {
+                    active[{role, ev.d1}].emplace_back(ev.tick, ev.d2);
+                } else if (hi == 0x80u || (hi == 0x90u && ev.d2 == 0)) {
+                    auto it = active.find({role, ev.d1});
+                    if (it == active.end() || it->second.empty()) {
+                        diagNotesBalanced = false;
+                    } else {
+                        const auto [onTk, vel] = it->second.front();
+                        it->second.pop_front();
+                        if (it->second.empty()) active.erase(it);
+                        tr.notes.push_back({onTk, ev.tick, ev.d1, vel});
+                        tr.hasMusical = true;
+                    }
+                } else if (hi == 0xB0u && !(ev.tick == 0 && (ev.d1 == 0 || ev.d1 == 32))) {
+                    tr.hasMusical = true;
+                } else if (hi == 0xE0u) {
+                    tr.hasMusical = true;
+                }
+            }
+            if (!active.empty()) diagNotesBalanced = false;
+            bool anyMusical = false;
+            for (const auto& [r, tr] : tracks) {
+                (void)r;
+                if (tr.hasMusical) anyMusical = true;
+            }
+            for (auto& [r, tr] : tracks) {
+                std::sort(tr.notes.begin(), tr.notes.end());
+                if (tr.hasMusical || !anyMusical) {
+                    diagBySceneRole[sceneIdx].emplace(r, std::move(tr));
+                }
+            }
+        }
+        if (styleMeters.size() >= 2) sawMixedMeterStyle = true;
+        CHECK((styleLabel + " [parity]: diagnostic SMF note-on/note-off pairs balanced across all elements").c_str(),
+              diagNotesBalanced && !diagBySceneRole.empty());
+
+        // Index NF-06 resolved factory triples by (elementName, roleName).
+        CHECK((styleLabel + " [parity]: NF-06 manifest valid with zero HOLD/invalid entries").c_str(),
+              run1.resourceManifest.canEmitNativeStg &&
+                  run1.resourceManifest.blockedUserBankCount == 0 &&
+                  run1.resourceManifest.invalidCount == 0 &&
+                  run1.resourceManifest.totalActiveTracks == run1.resourceManifest.entries.size() &&
+                  !run1.resourceManifest.entries.empty());
+
+        std::map<std::pair<std::string, std::string>, ResourceResolution> nf06ByElemRole;
+        bool nf06EntriesClean = true;
+        for (const auto& entry : run1.resourceManifest.entries) {
+            if (entry.cv != 1 || entry.hardwareVerified ||
+                (entry.status != ResourceStatus::FactoryCatalogMatch &&
+                 entry.status != ResourceStatus::FactoryGm2Fallback)) {
+                nf06EntriesClean = false;
+            }
+            const auto key = std::make_pair(entry.element, entry.role);
+            if (!nf06ByElemRole.emplace(key, entry).second) nf06EntriesClean = false;
+        }
+        CHECK((styleLabel + " [parity]: every NF-06 entry is unique CV1 factory-resolved with hardwareVerified=false").c_str(),
+              nf06EntriesClean);
+
+        // Compare EVERY emitted .pdc/Main.mid against diagnostic SMF + NF-06 resolved factory triples.
+        auto* session = findStyleSession(tree.root);
+        CHECK((styleLabel + " [parity]: RootTree style Main.ssn session exists").c_str(), session != nullptr);
+        if (!session) return;
+
+        bool allLeavesNoteAndMeterExact = true;
+        bool allLeavesNf06Exact = true;
+        bool zeroGhostTracks = true;
+        size_t styleTracksVerified = 0;
+        size_t styleNotesVerified = 0;
+
+        for (size_t i = 0; i < kElementMappings.size(); ++i) {
+            const std::string elName = kElementMappings[i].name;
+            auto* scene = findChild(*session, elName + ".scn");
+            if (!scene) {
+                allLeavesNoteAndMeterExact = false;
+                continue;
+            }
+            std::set<std::string> emittedPdcs;
+            for (auto& ch : scene->children) {
+                if (ch.kind == roottree::Node::Branch && ch.name.size() > 4 &&
+                    ch.name.compare(ch.name.size() - 4, 4, ".pdc") == 0) {
+                    emittedPdcs.insert(ch.name);
+                }
+            }
+
+            const auto diagIt = diagBySceneRole.find(static_cast<int>(i));
+            if (diagIt == diagBySceneRole.end()) {
+                for (const auto& pdcName : emittedPdcs) {
+                    auto* pdc = findChild(*scene, pdcName);
+                    auto* mid = pdc ? findChild(*pdc, "Main.mid") : nullptr;
+                    const auto leaf = mid ? parseLeafSmfTrack0Strict(mid->payload) : ParityLeafSmf{};
+                    if (!leaf.ok || !leaf.notes.empty()) zeroGhostTracks = false;
+                }
+                continue;
+            }
+
+            const auto [expNum, expDen, expLen] = diagSceneMeta.at(static_cast<int>(i));
+            std::set<std::string> expectedPdcs;
+            for (const auto& [role, expTrack] : diagIt->second) {
+                const std::string rName = roleTrackName(role);
+                const std::string pdcName = rName + ".pdc";
+                expectedPdcs.insert(pdcName);
+                auto* pdc = findChild(*scene, pdcName);
+                auto* mid = pdc ? findChild(*pdc, "Main.mid") : nullptr;
+                if (!mid) {
+                    allLeavesNoteAndMeterExact = false;
+                    allLeavesNf06Exact = false;
+                    continue;
+                }
+                const auto leaf = parseLeafSmfTrack0Strict(mid->payload);
+                if (!leaf.ok || leaf.format != 1 || leaf.trackCount < 2 || leaf.ppqn != 384 ||
+                    leaf.timeSigNum != expNum || leaf.timeSigDen != expDen ||
+                    leaf.endTick != expLen || leaf.notes != expTrack.notes) {
+                    allLeavesNoteAndMeterExact = false;
+                }
+                const auto nfIt = nf06ByElemRole.find({elName, rName});
+                if (nfIt == nf06ByElemRole.end() ||
+                    leaf.trk0BankMsb != nfIt->second.resolvedTriple.msb ||
+                    leaf.trk0BankLsb != nfIt->second.resolvedTriple.lsb ||
+                    leaf.trk0Program != nfIt->second.resolvedTriple.program) {
+                    allLeavesNf06Exact = false;
+                }
+                ++styleTracksVerified;
+                styleNotesVerified += leaf.notes.size();
+            }
+
+            for (const auto& pdcName : emittedPdcs) {
+                if (expectedPdcs.count(pdcName)) continue;
+                auto* pdc = findChild(*scene, pdcName);
+                auto* mid = pdc ? findChild(*pdc, "Main.mid") : nullptr;
+                const auto leaf = mid ? parseLeafSmfTrack0Strict(mid->payload) : ParityLeafSmf{};
+                if (!leaf.ok || !leaf.notes.empty()) zeroGhostTracks = false;
+            }
+        }
+
+        CHECK((styleLabel + " [parity]: 1-to-1 note timing/pitch/vel/note-off & MIDI time signature parity vs diagnostic SMF").c_str(),
+              allLeavesNoteAndMeterExact && zeroGhostTracks && styleTracksVerified > 0 && styleNotesVerified > 0);
+        CHECK((styleLabel + " [parity]: every emitted Track 0 tick-0 (CC0,CC32,PC) matches NF-06 resolved factory triple 1-to-1").c_str(),
+              allLeavesNf06Exact && styleTracksVerified == run1.resourceManifest.entries.size());
+
+        ++totalStylesVerified;
+        totalTracksVerified += styleTracksVerified;
+        totalNotesVerified += styleNotesVerified;
+    };
+
+    // 1. All 12 tracked synthetic fixtures (4/4, 6/8, mixed-meter rubato, MegaVoice, chord-mute split, non-C source chord, etc.)
+    static constexpr const char* kSyntheticFixtures[12] = {
+        "SYNTH_BREAK_TAIL.sty",
+        "SYNTH_CHORD_MUTE_SPLIT.sty",
+        "SYNTH_FULL_SFF2.sty",
+        "SYNTH_MEGAVOICE_GUITAR_BASS.sty",
+        "SYNTH_MIXED_METER_RUBATO.sty",
+        "SYNTH_MIX_SYSEX_CC_HYGIENE.sty",
+        "SYNTH_MULTI_ZONE_SART_OTS.sty",
+        "SYNTH_POP_SFF2.sty",
+        "SYNTH_REVO_XG_DRUMS.sty",
+        "SYNTH_SFF1_CTAB_CNTT.sty",
+        "SYNTH_SRC_CHORD_NON_C.sty",
+        "SYNTH_WALTZ_68.sty"
+    };
+    for (const char* fxName : kSyntheticFixtures) {
+        const fs::path fxPath = fs::path(REPO_DIR) / "fixtures" / "synthetic" / fxName;
+        std::ifstream in(fxPath, std::ios::binary);
+        CHECK((std::string(fxName) + " [parity]: fixture file readable").c_str(), static_cast<bool>(in));
+        if (!in) continue;
+        const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), {});
+        verifyStyleParity(fs::path(fxName).stem().string(), bytes);
+    }
+
+    // 2. Self-contained synthetic 3/4 multi-section waltz style
+    verifyStyleParity("SYNTH_WALTZ_34_PARITY", buildSyntheticWaltz34MultiSectionSty());
+
+    CHECK("Suite 6 parity matrix verified all 13 synthetic styles covering 4/4, 3/4, 6/8, mixed-meter, MegaVoice, chord-mute & non-C",
+          totalStylesVerified == 13 &&
+              sawMeter44 && sawMeter34 && sawMeter68 && sawMixedMeterStyle &&
+              totalTracksVerified >= 330 && totalNotesVerified >= 3000);
+    std::printf("  [Suite 6 Totals] styles=%zu, tracks=%zu, notes=%zu\n",
+                totalStylesVerified, totalTracksVerified, totalNotesVerified);
+}
+
 } // namespace
 
 int main() {
@@ -1659,6 +2195,7 @@ int main() {
     testRepoSyntheticFixtureEndToEnd();
     testAdversarialFailClosedGates();
     testRound1AuditRegressions();
+    testEndToEndNativeNoteAndResourceParity();
 
     std::printf("\n=== CCR-06 Canonical STG Bridge Test Summary ===\n");
     std::printf("Passed: %d, Failed: %d\n", g_passes, g_failures);
