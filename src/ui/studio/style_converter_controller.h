@@ -586,7 +586,8 @@ inline bool publishFilesTransactional(
         // Protect source / template files from ever being overwritten.
         for (const auto& forbidden : forbiddenOverwritePaths) {
             if (!forbidden.empty() && samePath(sp.dest, forbidden)) {
-                err = "Refused: output path would overwrite protected input file: " + sp.dest.filename().string();
+                err = "Refused: output path would overwrite a protected input or already-published output: " +
+                      sp.dest.filename().string();
                 return false;
             }
         }
@@ -1022,8 +1023,8 @@ inline bool cleanupNameProbeEntries(int dfd, const std::string& probePath, const
 }
 #endif
 
-inline bool probeDestinationNameAliases(const std::filesystem::path& destDir, const std::vector<std::string>& leaves,
-                                        std::string& err,
+inline bool probeDestinationNameAliases(const std::filesystem::path& destDir,
+                                        const std::vector<std::filesystem::path>& leafPaths, std::string& err,
                                         const std::function<void(const std::string& probePath)>& beforeCleanupForTesting = {}) {
     namespace fs = std::filesystem;
     // POSIX: private scratch dir; only entries this call created are removed, each identity-verified first. Windows: no
@@ -1032,35 +1033,55 @@ inline bool probeDestinationNameAliases(const std::filesystem::path& destDir, co
     bool identityMismatch = false;   // never recommend removing a pathname that may now name something else
     std::string cleanupErr;
 #ifdef _WIN32
-    // No scratch directory on Windows (no create->open provenance gap, no residue): compare the planned leaves in
-    // memory with the OS's UTF-16 ordinal case-insensitive comparison, which matches NTFS/FAT/exFAT name aliasing.
-    (void)destDir;
+    // No scratch directory on Windows (no create->open provenance gap, no residue). Names stay native UTF-16 end to end
+    // (path::wstring, never a narrow/ANSI round-trip) and are compared with the OS's ordinal case-insensitive
+    // comparison, which matches NTFS/FAT/exFAT name aliasing. Comparator errors fail closed.
     (void)beforeCleanupForTesting;
     (void)identityMismatch;
     const std::string probePath;
-    auto toWide = [](const std::string& u8, std::wstring& out) {
-        const int n = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, u8.data(), static_cast<int>(u8.size()), nullptr, 0);
-        if (n <= 0) return u8.empty();
-        out.assign(static_cast<size_t>(n), L'\0');
-        return ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, u8.data(), static_cast<int>(u8.size()), out.data(), n) == n;
+    auto u8 = [](const std::filesystem::path& p) {
+        const auto s8 = p.u8string();
+        return std::string(reinterpret_cast<const char*>(s8.data()), s8.size());
     };
-    std::vector<std::wstring> wide(leaves.size());
-    for (size_t i = 0; i < leaves.size() && ok; ++i) {
-        if (!toWide(leaves[i], wide[i])) {
+    std::vector<std::wstring> wide;
+    for (const auto& lp : leafPaths) wide.push_back(lp.filename().wstring());
+    for (size_t i = 0; i < wide.size() && ok; ++i) {
+        // 8.3 short names (e.g. FILENA~1.STG) can alias a different long name in the same folder without any case
+        // match; '~' is required in every generated short name, so refuse it whenever names could collide.
+        if (wide.size() >= 2u && wide[i].find(L'~') != std::wstring::npos) {
             ok = false;
-            err = "Refused: cannot probe output name '" + leaves[i] + "': not valid UTF-8";
+            err = "Refused: output name '" + u8(leafPaths[i]) +
+                  "' contains '~' and could be a Windows 8.3 short-name alias of another output in this batch";
             break;
         }
         for (size_t j = 0; j < i; ++j) {
-            if (::CompareStringOrdinal(wide[j].c_str(), -1, wide[i].c_str(), -1, TRUE) == CSTR_EQUAL) {
+            const int cmp = ::CompareStringOrdinal(wide[j].c_str(), -1, wide[i].c_str(), -1, TRUE);
+            if (cmp == 0) {
                 ok = false;
-                err = "Refused: '" + leaves[j] + "' and '" + leaves[i] +
+                err = "Refused: cannot compare output names '" + u8(leafPaths[j]) + "' and '" + u8(leafPaths[i]) +
+                      "' (Win32 error " + std::to_string(::GetLastError()) + ")";
+                break;
+            }
+            if (cmp != CSTR_LESS_THAN && cmp != CSTR_GREATER_THAN) {   // CSTR_EQUAL or anything unexpected
+                ok = false;
+                err = "Refused: '" + u8(leafPaths[j]) + "' and '" + u8(leafPaths[i]) +
                       "' are the same file name on the destination volume (case/Unicode alias)";
+                break;
+            }
+            // Existing entries: two planned names that already resolve to one file are aliases however they are spelled.
+            std::error_code e1, e2, eq;
+            const fs::path pj = destDir / leafPaths[j].filename(), pi = destDir / leafPaths[i].filename();
+            if (fs::exists(pj, e1) && fs::exists(pi, e2) && fs::equivalent(pj, pi, eq) && !eq) {
+                ok = false;
+                err = "Refused: '" + u8(leafPaths[j]) + "' and '" + u8(leafPaths[i]) +
+                      "' already name the same file on the destination volume (alias)";
                 break;
             }
         }
     }
 #else
+    std::vector<std::string> leaves;
+    for (const auto& lp : leafPaths) leaves.push_back(lp.string());
     std::string tmpl = (destDir / ".aiarr_name_probe_XXXXXX").string();
     std::vector<char> buf(tmpl.begin(), tmpl.end());
     buf.push_back('\0');
@@ -1682,7 +1703,8 @@ private:
                                 const std::filesystem::path& diagDir,
                                 const StyleConvertRequest& req,
                                 bool updateDetailedStage,
-                                const ProgressCallback& cb) {
+                                const ProgressCallback& cb,
+                                const std::vector<std::filesystem::path>& publishedEarlierInBatch = {}) {
         using namespace exporters::korg;
         SingleExecResult out{};
         const std::string baseName = inputPath.filename().string();
@@ -2013,6 +2035,8 @@ private:
             if (!req.stg_template_path.empty()) {
                 protectedInputs.push_back(req.stg_template_path);
             }
+            // Never replace an artifact this batch already published, even with allow_overwrite (identity-checked).
+            protectedInputs.insert(protectedInputs.end(), publishedEarlierInBatch.begin(), publishedEarlierInBatch.end());
 
             std::string pubErr;
             std::vector<std::string> postCommitWarnings;
@@ -2574,10 +2598,10 @@ private:
                 }
             }
             // The ASCII fold above misses non-ASCII case and Unicode-normalization aliases: ask the destination volume.
-            std::vector<std::string> leaves;
+            std::vector<std::filesystem::path> leaves;
             for (const auto& entry : discovered) {
-                leaves.push_back((batchNativeStg ? conv_detail::deriveOutputStgPath(entry.second, {})
-                                                 : conv_detail::deriveOutputMidPath(entry.second, {})).string());
+                leaves.push_back(batchNativeStg ? conv_detail::deriveOutputStgPath(entry.second, {})
+                                                : conv_detail::deriveOutputMidPath(entry.second, {}));
             }
             std::string aliasErr;
             if (!conv_detail::probeDestinationNameAliases(req.output_dir, leaves, aliasErr)) {
@@ -2603,6 +2627,7 @@ private:
         }
 
         std::set<std::string> usedStems;
+        std::vector<std::filesystem::path> publishedInBatch;   // every file this batch has published so far
         std::vector<NativeBatchItemEvidence> batchEvidence;   // parallel to batch.items
         uint32_t cancelledRemaining = 0;
         std::string lastTrackText, lastModeText, lastEditSheet;
@@ -2665,7 +2690,25 @@ private:
                 continue;
             }
 
-            const auto res = executeOne(fullPath, req.output_dir, itemDiagDir, req, false, cb);
+            // Same-batch identity guard (all formats): refuse an item whose output resolves to a file published
+            // earlier in this batch (e.g. a Windows 8.3 short-name alias), even with allow_overwrite.
+            bool hitsEarlier = false;
+            for (const auto& prev : publishedInBatch) hitsEarlier = hitsEarlier || conv_detail::samePath(itemOut, prev);
+            if (hitsEarlier) {
+                BatchItemSummary item{};
+                item.input_relative_path = relStr;
+                item.output_subdir = itemOut.filename().string();
+                item.ok = false;
+                item.error = "Refused: " + itemOut.filename().string() + " would overwrite an output published earlier in this batch";
+                ++batch.failed;
+                batch.items.push_back(std::move(item));
+                batchEvidence.emplace_back();
+                continue;
+            }
+            const auto res = executeOne(fullPath, req.output_dir, itemDiagDir, req, false, cb, publishedInBatch);
+            for (const auto* pp : {&res.stg_path, &res.mid_path, &res.diagnostic_midi_path, &res.resource_manifest_path}) {
+                if (res.ok && !pp->empty()) publishedInBatch.push_back(*pp);
+            }
             if (res.cancelled) {
                 cancelledRemaining = static_cast<uint32_t>(discovered.size() - i);
                 break;

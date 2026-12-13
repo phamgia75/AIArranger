@@ -2249,6 +2249,41 @@ void testSlice3Round3ReviewRegressions() {
               !ok && has(err, "probe cleanup incomplete") && has(err, "unverified") &&
                   !has(err, "retained for manual removal"));
     }
+    // R6 P1-1: even with allowOverwrite, publishing never replaces an output published earlier in the same batch,
+    // matched by file identity (a hard link stands in for a Windows 8.3 short-name alias).
+    {
+        StyleConverterController ctl;
+        StyleConvertRequest req;
+        req.source_path = fixturePath("SYNTH_FULL_SFF2.sty");
+        req.output_dir = work / "r6_pub";
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        const auto s1 = ctl.exportNativeStg(req);
+        const fs::path first = req.output_dir / "SYNTH_FULL_SFF2.stg";
+        const std::string firstBytes = slurpString(first);
+        const fs::path alias = req.output_dir / "OTHERN~1.stg";
+        std::error_code lec;
+        fs::create_hard_link(first, alias, lec);
+        StyleConverterController ctl2;
+        StyleConvertRequest req2 = req;
+        req2.source_path = fixturePath("SYNTH_POP_SFF2.sty");
+        req2.output_dir = work / "r6_pub2";
+        const auto s2 = ctl2.exportNativeStg(req2);
+        const std::string otherBytes = slurpString(req2.output_dir / "SYNTH_POP_SFF2.stg");
+        auto spec = [&](const fs::path& dest) {
+            conv_detail::PublishFileSpec sp;
+            sp.dest = dest;
+            sp.kind = conv_detail::PublishFileKind::NativeStg;
+            sp.bytes.assign(otherBytes.begin(), otherBytes.end());
+            return sp;
+        };
+        std::string errName, errAlias;
+        const bool byName = conv_detail::publishFilesTransactional({spec(first)}, true, errName, {first});
+        const bool byIdentity = !lec && !conv_detail::publishFilesTransactional({spec(alias)}, true, errAlias, {first});
+        CHECK("R6 P1-1: allowOverwrite publish refuses an already-published batch output (by name and by file identity)",
+              s1.ok && s2.ok && !otherBytes.empty() && otherBytes != firstBytes && !byName && byIdentity &&
+                  has(errName, "already-published output") && has(errAlias, "already-published output") &&
+                  slurpString(first) == firstBytes && slurpString(alias) == firstBytes);
+    }
     // P2-1: the normal path still removes everything it created.
     {
         const fs::path dest = work / "probe_ok";
