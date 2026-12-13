@@ -88,3 +88,17 @@ jobs:
         run: cmake --build build
       - name: CTest
         run: ctest --test-dir build --output-on-failure --parallel "$(nproc)" --timeout 300
+
+  portable-core-windows:
+    # Real MSVC x64 + NTFS execution of the CLI publish/probe primitives (UTF-16 names,
+    # case/Unicode/8.3 aliasing, Windows leaf rules, _wopen staging, MoveFileExW).
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (MSVC x64)
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --target test_win32_name_alias
+      - name: CTest
+        run: ctest --test-dir build -C Release -R "^test_win32_name_alias$" --output-on-failure -V --timeout 300

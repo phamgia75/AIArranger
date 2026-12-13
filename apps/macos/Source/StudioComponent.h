@@ -161,6 +161,9 @@ public:
     void setConverterAdvancedVisible(bool on);
     bool converterAdvancedVisible() const { return convAdvanced_.getToggleState(); }
     juce::String converterResultText() const { return convResult_.getText(); }   // "SUCCESS | REVIEW_REQUIRED | REJECTED - <stem>.mid"
+    // Result line / report heading for a finished run. Precedence: rollback-incomplete > cancelled > export status.
+    static juce::String converterResultLine(const ui::studio::StyleConvertSnapshot& s);
+    static std::string converterResultHeading(const ui::studio::StyleConvertSnapshot& s);
     // Asks before replacing an existing <stem>.mid; tests (non-interactive) install a hook, the app shows a dialog.
     std::function<void(const juce::String& fileName, std::function<void(bool)> answer)> confirmOverwrite;
     bool startStyleConversion(bool batchMode);
