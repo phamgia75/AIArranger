@@ -5,6 +5,8 @@
 //   - NF-10 CLI: Real `aiarranger-convert` subprocess tests for --format stg / --native-stg,
 //                <OriginalStem>.stg naming, --stg-template opaque preservation, opt-in sidecars,
 //                anti-disguise .stg guard, and fail-closed zero-file-on-error guarantees.
+//   - Slice 3 CLI: native .stg --batch-dir parity with the controller, fail-closed unused flags,
+//                  and REJECTED / NOT_PUBLISHED status on rejected attempts.
 //   - NF-10 GUI Controller: StyleConverterController NativePa5xStg structural + template export,
 //                           single-file default, opt-in sidecars, honest epistemic/blocker reporting,
 //                           anti-disguise MIDI->.stg guard, and fail-closed zero-file-on-error.
@@ -29,6 +31,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -1388,6 +1391,930 @@ void testRound2AuditRegressions() {
     fs::remove_all(work, ec);
 }
 
+// Slice 3: CLI native .stg batch parity with the shared controller, fail-closed unused flags,
+// and honest REJECTED / NOT_PUBLISHED status (never the structural-success label) on rejected attempts.
+void testSlice3CliNativeBatchAndHonestStatus() {
+    std::printf("\n[Slice 3] CLI Native .stg Batch Parity, Fail-Closed Flags & Honest Status\n");
+
+    const fs::path work = makeTempWorkDir("slice3");
+    const fs::path logDir = work / "logs";
+    fs::create_directories(logDir);
+    auto has = [](const std::string& hay, const char* needle) { return hay.find(needle) != std::string::npos; };
+    auto stgCount = [](const fs::path& dir) {
+        size_t n = 0;
+        std::error_code ec;
+        if (!fs::is_directory(dir, ec)) return n;
+        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().extension() == ".stg") ++n;
+        return n;
+    };
+
+    const fs::path cleanIn = work / "clean_in";
+    fs::create_directories(cleanIn / "sub");
+    fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), cleanIn / "StyleAlpha.sty");
+    fs::copy_file(fixturePath("SYNTH_WALTZ_68.sty"), cleanIn / "StyleBeta.S547.STY");
+    fs::copy_file(fixturePath("SYNTH_POP_SFF2.sty"), cleanIn / "sub" / "Nested.sty");
+
+    // 1. Clean deterministic flat batch matches the controller byte-for-byte.
+    const fs::path outA = work / "batch_a";
+    const fs::path outB = work / "batch_b";
+    const auto rA = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--dest", outA.string(), "--flat"}, logDir);
+    const auto rB = runConvertCli({"--batch-dir", cleanIn.string(), "--native-stg", "--dest", outB.string(), "--flat"}, logDir);
+    const std::string alphaA = slurpString(outA / "StyleAlpha.stg");
+    const std::string betaA = slurpString(outA / "StyleBeta.S547.stg");
+    CHECK("S3 batch: clean --flat batch exits 0 with exactly 2 validated flat <OriginalStem>.stg and honest counts",
+          rA.exitCode == 0 && countDirEntries(outA) == 2 &&
+              validateStgBytes(alphaA).ok() && validateStgBytes(betaA).ok() &&
+              has(rA.stdoutText, "BATCH: total=2 succeeded=2 failed=0 blocked=0") &&
+              has(rA.stdoutText, "MusicalGate=NOT_RUN") && has(rA.stdoutText, "NATIVE_SOUND_WRITE_HOLD=ACTIVE"));
+    CHECK("S3 batch: --native-stg rerun is byte-identical (deterministic)",
+          rB.exitCode == 0 && slurpString(outB / "StyleAlpha.stg") == alphaA &&
+              slurpString(outB / "StyleBeta.S547.stg") == betaA);
+    {
+        const fs::path outCtl = work / "batch_ctl";
+        StyleConverterController ctl;
+        StyleConvertRequest req;
+        req.source_path = cleanIn;
+        req.output_dir = outCtl;
+        req.batch_mode = true;
+        req.flat_batch = true;
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        std::string err;
+        const bool started = ctl.start(req, {}, &err);
+        ctl.waitForCompletion();
+        const auto snap = ctl.snapshot();
+        CHECK("S3 batch: CLI batch output is byte-identical to the controller native batch",
+              started && snap.ok && snap.batch_items.size() == 2u &&
+                  slurpString(outCtl / "StyleAlpha.stg") == alphaA &&
+                  slurpString(outCtl / "StyleBeta.S547.stg") == betaA);
+    }
+
+    // 2. Recursive discovery (default) includes nested styles; --flat excluded them above.
+    const fs::path outRec = work / "batch_rec";
+    const auto rRec = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--dest", outRec.string()}, logDir);
+    CHECK("S3 batch: default recursive discovery publishes nested Nested.stg flat; --flat does not",
+          rRec.exitCode == 0 && countDirEntries(outRec) == 3 && validateStgBytes(slurpString(outRec / "Nested.stg")).ok() &&
+              !fs::exists(outA / "Nested.stg"));
+
+    // 3. Colliding stems: refused before any write; existing outputs untouched even with --overwrite.
+    {
+        const fs::path dupIn = work / "dup_in";
+        fs::create_directories(dupIn / "a");
+        fs::create_directories(dupIn / "b");
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), dupIn / "a" / "Dup.sty");
+        fs::copy_file(fixturePath("SYNTH_POP_SFF2.sty"), dupIn / "b" / "DUP.sty");
+        const fs::path dupOut = work / "dup_out";
+        fs::create_directories(dupOut);
+        const std::string kSentinel = "S3_DUP_SENTINEL";
+        CHECK("S3 batch collision: seed existing Dup.stg sentinel", writeStringFile(dupOut / "Dup.stg", kSentinel));
+        const auto r = runConvertCli({"--batch-dir", dupIn.string(), "--format", "stg", "--dest", dupOut.string(), "--overwrite"}, logDir);
+        CHECK("S3 batch collision: colliding stems exit non-zero, zero partial overwrite, sentinel intact",
+              r.exitCode != 0 && countDirEntries(dupOut) == 1 && slurpString(dupOut / "Dup.stg") == kSentinel &&
+                  has(r.stdoutText, "REJECTED / NOT_PUBLISHED"));
+    }
+
+    // 4. Destination equal to / inside the source folder: refused, source folder unchanged.
+    {
+        const size_t before = countDirEntries(cleanIn);
+        const auto rSame = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--dest", cleanIn.string()}, logDir);
+        const auto rInside = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--dest", (cleanIn / "out").string()}, logDir);
+        CHECK("S3 batch: destination equal to or inside the source folder fails closed with zero files written",
+              rSame.exitCode == 1 && rInside.exitCode == 1 && countDirEntries(cleanIn) == before &&
+                  !fs::exists(cleanIn / "out") && stgCount(cleanIn) == 0);
+    }
+
+    // 5. Bad templates: forbidden USERDK leaf blocks every item; a non-.stg template is refused up front.
+    {
+        std::string badTpl;
+        const fs::path badTplPath = work / "bad_userdk.stg";
+        CHECK("S3 batch template: build USERDK template",
+              injectLeafInVar1Bass(alphaA, "USERDK_ref.xml", "<PARAMS bank=\"USERDK01\"/>", badTpl) &&
+                  writeStringFile(badTplPath, badTpl));
+        const fs::path outTpl = work / "batch_bad_tpl";
+        const auto r = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--flat", "--stg-template",
+                                      badTplPath.string(), "--dest", outTpl.string()}, logDir);
+        CHECK("S3 batch template: forbidden template publishes ZERO .stg, reports blocked items, never structural success",
+              r.exitCode != 0 && stgCount(outTpl) == 0 && countTempOrBackupFiles(outTpl) == 0 &&
+                  has(r.stdoutText, "succeeded=0 failed=0 blocked=2") &&
+                  has(r.stdoutText, "STATUS: REJECTED / NOT_PUBLISHED") &&
+                  !has(r.stdoutText, "PUBLISHED (STRUCTURALLY VALID"));
+        const fs::path txtTpl = work / "not_a_template.txt";
+        writeStringFile(txtTpl, "x");
+        const fs::path outTxt = work / "batch_txt_tpl";
+        const auto rTxt = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--stg-template",
+                                         txtTpl.string(), "--dest", outTxt.string()}, logDir);
+        CHECK("S3 batch template: non-.stg template refused before any write",
+              rTxt.exitCode == 1 && !fs::exists(outTxt));
+    }
+
+    // 6. Opt-in sidecars + per-item transactional rollback on a sidecar collision.
+    {
+        const fs::path outSide = work / "batch_side";
+        const auto r = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--flat", "--dest", outSide.string(),
+                                      "--diagnostic-midi", "--emit-resource-manifest"}, logDir);
+        const std::string mid = slurpString(outSide / "StyleAlpha.diagnostic.mid");
+        CHECK("S3 batch sidecars: opt-in sidecars written next to each .stg (6 files)",
+              r.exitCode == 0 && countDirEntries(outSide) == 6 && slurpString(outSide / "StyleAlpha.stg") == alphaA &&
+                  mid.size() >= 4 && std::memcmp(mid.data(), "MThd", 4) == 0 &&
+                  has(slurpString(outSide / "StyleBeta.S547.resource_manifest.json"), "\"canEmitNativeStg\":true"));
+        const fs::path outDefault = work / "batch_nosidecar";
+        runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--flat", "--dest", outDefault.string()}, logDir);
+        CHECK("S3 batch sidecars: default OFF writes .stg only", countDirEntries(outDefault) == 2);
+
+        const fs::path outRb = work / "batch_rollback";
+        fs::create_directories(outRb / "StyleAlpha.diagnostic.mid");   // directory collision on the sidecar
+        const std::string kSentinel = "S3_ROLLBACK_SENTINEL";
+        CHECK("S3 batch rollback: seed existing StyleAlpha.stg sentinel", writeStringFile(outRb / "StyleAlpha.stg", kSentinel));
+        const auto rRb = runConvertCli({"--batch-dir", cleanIn.string(), "--format", "stg", "--flat", "--dest", outRb.string(),
+                                        "--overwrite", "--diagnostic-midi"}, logDir);
+        CHECK("S3 batch rollback: colliding item rolls back (sentinel intact, zero temps), other item published, exit non-zero",
+              rRb.exitCode != 0 && slurpString(outRb / "StyleAlpha.stg") == kSentinel &&
+                  fs::is_directory(outRb / "StyleAlpha.diagnostic.mid") && countTempOrBackupFiles(outRb) == 0 &&
+                  slurpString(outRb / "StyleBeta.S547.stg") == betaA &&
+                  fs::is_regular_file(outRb / "StyleBeta.S547.diagnostic.mid") &&
+                  has(rRb.stdoutText, "succeeded=1 failed=1 blocked=0"));
+    }
+
+    // 7. Mixed valid + invalid: honest per-item report, non-zero exit, valid outputs intact, invalid writes nothing.
+    {
+        const fs::path mixIn = work / "mix_in";
+        fs::create_directories(mixIn);
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), mixIn / "StyleAlpha.sty");
+        writeStringFile(mixIn / "Broken.sty", "not a style");
+        const fs::path outMix = work / "batch_mix";
+        const auto r = runConvertCli({"--batch-dir", mixIn.string(), "--format", "stg", "--dest", outMix.string()}, logDir);
+        CHECK("S3 batch mixed: exit non-zero, valid .stg intact, Broken writes zero files, per-item honest lines",
+              r.exitCode != 0 && countDirEntries(outMix) == 1 && slurpString(outMix / "StyleAlpha.stg") == alphaA &&
+                  !fs::exists(outMix / "Broken.stg") &&
+                  has(r.stdoutText, "ITEM Broken.sty -> Broken.stg: FAILED / NOT_PUBLISHED") &&
+                  has(r.stdoutText, "ITEM StyleAlpha.sty -> StyleAlpha.stg: PUBLISHED") &&
+                  has(r.stdoutText, "succeeded=1 failed=1 blocked=0"));
+
+        const fs::path emptyIn = work / "empty_in";
+        fs::create_directories(emptyIn);
+        const fs::path outEmpty = work / "batch_empty";
+        const auto rEmpty = runConvertCli({"--batch-dir", emptyIn.string(), "--format", "stg", "--dest", outEmpty.string()}, logDir);
+        CHECK("S3 batch: empty batch exits non-zero with zero .stg", rEmpty.exitCode != 0 && stgCount(outEmpty) == 0);
+    }
+
+    // 8. Unsupported options in native batch mode fail closed before any write.
+    for (const std::vector<std::string>& extra : std::vector<std::vector<std::string>>{
+             {"--sound-map", (work / "x.map").string()}, {"--diagnostic-export", "--diagnostic-dir", (work / "dd").string()},
+             {"--p5-mode", "adapt"}, {"--mode", "enhance"}, {"--input", (cleanIn / "StyleAlpha.sty").string()},
+             {"--drum-remap", "off"}}) {
+        const fs::path outRej = work / "batch_rej";
+        std::vector<std::string> args = {"--batch-dir", cleanIn.string(), "--format", "stg", "--dest", outRej.string()};
+        args.insert(args.end(), extra.begin(), extra.end());
+        const auto r = runConvertCli(args, logDir);
+        CHECK(("S3 batch flags: " + extra.front() + " rejected fail-closed with zero files").c_str(),
+              r.exitCode == 1 && !fs::exists(outRej) && !fs::exists(work / "dd") && has(r.stderrText, "invalid flags"));
+    }
+
+    // 9. Pre-NF-06 UserBankRejected (sound-map User bank) never prints the structural-success label or fake counts.
+    {
+        const fs::path userMap = work / "user_bank.map";
+        writeStringFile(userMap, "acc1 121 64 1\n");
+        const fs::path outUb = work / "out_user_bank";
+        const auto r = runConvertCli({(cleanIn / "StyleAlpha.sty").string(), "--format", "stg", "--dest", outUb.string(),
+                                      "--sound-map", userMap.string()}, logDir);
+        const std::string all = r.stdoutText + r.stderrText;
+        CHECK("S3 honest status: pre-NF-06 UserBankRejected exits 2, zero files, REJECTED / NOT_PUBLISHED, nf06Executed=false",
+              r.exitCode == 2 && !fs::exists(outUb) && has(r.stderrText, "[UserBankRejected]") &&
+                  has(r.stderrText, "REJECTED / NOT_PUBLISHED") &&
+                  has(r.stderrText, "nf06Executed=false (not reached") &&
+                  !has(all, "STRUCTURALLY VALID") && !has(all, "activeTracks=0"));
+
+        const fs::path badDrumMap = work / "bad_drum.map";
+        writeStringFile(badDrumMap, "drum 120 1 127\n");
+        const fs::path outBd = work / "out_bad_drum";
+        const auto rBd = runConvertCli({(cleanIn / "StyleAlpha.sty").string(), "--format", "stg", "--dest", outBd.string(),
+                                        "--sound-map", badDrumMap.string()}, logDir);
+        CHECK("S3 honest status: NF-06-reached rejection reports measured counts (nf06Executed=true), never structural success",
+              rBd.exitCode == 2 && !fs::exists(outBd) && has(rBd.stderrText, "nf06Executed=true") &&
+                  has(rBd.stderrText, "REJECTED / NOT_PUBLISHED") && !has(rBd.stderrText, "STRUCTURALLY VALID"));
+    }
+
+    // 10. Controller single-file rejection: banner/label/summary say REJECTED / NOT_PUBLISHED.
+    {
+        std::string badTpl;
+        const fs::path badTplPath = work / "bad_userdk_ctl.stg";
+        injectLeafInVar1Bass(alphaA, "USERDK_ref.xml", "<PARAMS bank=\"USERDK01\"/>", badTpl);
+        writeStringFile(badTplPath, badTpl);
+        const fs::path outCtl = work / "ctl_rejected";
+        StyleConverterController ctl;
+        StyleConvertRequest req;
+        req.source_path = cleanIn / "StyleAlpha.sty";
+        req.output_dir = outCtl;
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        req.stg_template_path = badTplPath;
+        std::string err;
+        const bool started = ctl.start(req, {}, &err);
+        ctl.waitForCompletion();
+        const auto snap = ctl.snapshot();
+        CHECK("S3 honest status: controller rejected native export never carries the structural-success label",
+              started && snap.finished && !snap.ok && snap.status == ExportStatus::Rejected &&
+                  snap.epistemic_label == "REJECTED / NOT_PUBLISHED" &&
+                  has(snap.status_banner, "REJECTED / NOT_PUBLISHED") && !has(snap.status_banner, "STRUCTURALLY VALID") &&
+                  !has(snap.summary_report_text, "STRUCTURALLY VALID") &&
+                  has(snap.summary_report_text, "Musical Acceptance Gate") &&
+                  snap.nf06_executed && stgCount(outCtl) == 0);
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
+// Round-1 review regressions (Codex): source-alias guard, filesystem name aliases, safe UTF-8 leaves,
+// honest labels on rejected/cancelled states, per-item NF-06 evidence, ROLLBACK_INCOMPLETE status,
+// and fail-closed incomplete discovery.
+void testSlice3Round1ReviewRegressions() {
+    std::printf("\n[Slice 3 R1] Review Regressions (aliases, labels, evidence, rollback, discovery)\n");
+
+    const fs::path work = makeTempWorkDir("s3r1");
+    const fs::path logDir = work / "logs";
+    fs::create_directories(logDir);
+    auto has = [](const std::string& hay, const char* needle) { return hay.find(needle) != std::string::npos; };
+    auto stgCount = [](const fs::path& dir) {
+        size_t n = 0;
+        std::error_code ec;
+        if (!fs::is_directory(dir, ec)) return n;
+        for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().extension() == ".stg") ++n;
+        return n;
+    };
+    // Case-insensitive volume? (APFS default) — alias checks only apply there.
+    const fs::path ciProbe = work / "CaseProbe";
+    fs::create_directories(ciProbe);
+    std::error_code ciEc;
+    const bool caseInsensitive = fs::exists(work / "caseprobe", ciEc) && !ciEc;
+
+    // P1-1: destination under an alternate-cased alias of the source folder is refused.
+    {
+        const fs::path src = work / "SrcAlias";
+        fs::create_directories(src);
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), src / "StyleAlpha.sty");
+        const fs::path aliasDest = work / "srcalias" / "out";
+        const auto r = runConvertCli({"--batch-dir", src.string(), "--format", "stg", "--dest", aliasDest.string()}, logDir);
+        CHECK("R1 P1-1: batch dest inside a case alias of the source folder is refused with zero files",
+              !caseInsensitive || (r.exitCode == 1 && stgCount(src) == 0 && countDirEntries(src) == 1 &&
+                                   has(r.stderrText, "source")));
+    }
+
+    // P1-2: non-ASCII case aliases (Étoile / étoile) can never both report published.
+    {
+        const fs::path src = work / "uni_in";
+        fs::create_directories(src / "a");
+        fs::create_directories(src / "b");
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), src / "a" / "\xC3\x89toile.sty");
+        fs::copy_file(fixturePath("SYNTH_POP_SFF2.sty"), src / "b" / "\xC3\xA9toile.sty");
+        const fs::path out = work / "uni_out";
+        const auto r = runConvertCli({"--batch-dir", src.string(), "--format", "stg", "--dest", out.string(), "--overwrite"}, logDir);
+        if (caseInsensitive) {
+            CHECK("R1 P1-2: non-ASCII case-alias outputs refused before any write (zero .stg, overwrite on)",
+                  r.exitCode != 0 && stgCount(out) == 0 && countDirEntries(out) == 0 &&
+                      has(r.stderrText, "same file name on the destination volume"));
+        } else {
+            CHECK("R1 P1-2: case-sensitive volume publishes both distinct names",
+                  r.exitCode == 0 && stgCount(out) == 2);
+        }
+    }
+
+    // P2-4: safe UTF-8 and double-dot names export in batch exactly as they do singly.
+    {
+        const fs::path src = work / "names_in";
+        fs::create_directories(src);
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), src / "\xE5\xA4\x9C.sty");
+        fs::copy_file(fixturePath("SYNTH_POP_SFF2.sty"), src / "Song..Live.sty");
+        const fs::path out = work / "names_out";
+        const auto r = runConvertCli({"--batch-dir", src.string(), "--format", "stg", "--dest", out.string()}, logDir);
+        CHECK("R1 P2-4: batch publishes 夜.stg and Song..Live.stg",
+              r.exitCode == 0 && validateStgBytes(slurpString(out / "\xE5\xA4\x9C.stg")).ok() &&
+                  validateStgBytes(slurpString(out / "Song..Live.stg")).ok() && countDirEntries(out) == 2);
+
+        StyleConverterController ctl;
+        StyleConvertRequest req;
+        req.source_path = src;
+        req.output_dir = work / "names_out_diag";
+        req.batch_mode = true;
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        req.diagnostic_export = true;
+        req.diagnostic_dir = work / "names_diag";
+        std::string err;
+        const bool started = ctl.start(req, {}, &err);
+        ctl.waitForCompletion();
+        const auto snap = ctl.snapshot();
+        bool manifestsExist = snap.batch_items.size() == 2u;
+        for (const auto& it : snap.batch_items)
+            manifestsExist = manifestsExist && !it.manifest_relative_path.empty() &&
+                             fs::is_regular_file(req.diagnostic_dir / it.manifest_relative_path);
+        CHECK("R1 P2-4: diagnostic subfolders use sanitized/fallback names only for diagnostics",
+              started && snap.ok && snap.batch_succeeded == 2u && manifestsExist);
+    }
+
+    // P2-5: preflight refusal and cancellation never carry the structural-success label.
+    {
+        const fs::path src = work / "SrcAlias";
+        StyleConverterController ctl;
+        StyleConvertRequest req;
+        req.source_path = src;
+        req.output_dir = src / "inside";
+        req.batch_mode = true;
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        std::string err;
+        const bool started = ctl.start(req, {}, &err);
+        const auto snap = ctl.snapshot();
+        CHECK("R1 P2-5: native preflight refusal is labelled REJECTED / NOT_PUBLISHED",
+              !started && snap.epistemic_label == kNativeLabelRejected &&
+                  !has(snap.status_banner, "STRUCTURALLY VALID"));
+
+        StyleConverterController ctl2;
+        StyleConvertRequest req2;
+        req2.source_path = src / "StyleAlpha.sty";
+        req2.output_dir = work / "cancel_out";
+        req2.output_format = ExportOutputFormat::NativePa5xStg;
+        StyleConverterController* c2 = &ctl2;
+        const bool started2 = ctl2.start(req2, [c2]() { c2->cancel(); }, &err);   // cancel at the first progress update
+        ctl2.waitForCompletion();
+        const auto snap2 = ctl2.snapshot();
+        CHECK("R1 P2-5: cancelled native job is labelled CANCELLED and writes nothing",
+              started2 && snap2.cancelled && !snap2.ok && snap2.epistemic_label == kNativeLabelCancelled &&
+                  !has(snap2.status_banner, "STRUCTURALLY VALID") && stgCount(work / "cancel_out") == 0);
+    }
+
+    // P2-6: per-item NF-06 evidence in batch results and CLI output.
+    {
+        const fs::path src = work / "ev_in";
+        fs::create_directories(src);
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), src / "Good.sty");
+        writeStringFile(src / "Broken.sty", "not a style");
+        std::string tpl;
+        const std::string base = slurpString(work / "names_out" / "Song..Live.stg");
+        const fs::path badTpl = work / "ev_userdk.stg";
+        CHECK("R1 P2-6: build USERDK template",
+              injectLeafInVar1Bass(base, "USERDK_ref.xml", "<PARAMS bank=\"USERDK01\"/>", tpl) && writeStringFile(badTpl, tpl));
+        const fs::path out = work / "ev_out";
+        const auto r = runConvertCli({"--batch-dir", src.string(), "--format", "stg", "--dest", out.string(),
+                                      "--stg-template", badTpl.string()}, logDir);
+        CHECK("R1 P2-6: CLI prints per-item nf06Executed (true for the gate block, false for the import failure)",
+              r.exitCode != 0 && stgCount(out) == 0 &&
+                  has(r.stdoutText, "ITEM Good.sty -> Good.stg: BLOCKED / NOT_PUBLISHED nf06Executed=true code=") &&
+                  has(r.stdoutText, "ITEM Broken.sty -> Broken.stg: FAILED / NOT_PUBLISHED nf06Executed=false (not reached)") &&
+                  has(r.stdoutText, "nf06Executed=true\n") && has(r.stdoutText, "STATUS: REJECTED / NOT_PUBLISHED"));
+
+        StyleConverterController ctl;
+        StyleConvertRequest req;
+        req.source_path = src;
+        req.output_dir = work / "ev_out_ctl";
+        req.batch_mode = true;
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        req.stg_template_path = badTpl;
+        std::string err;
+        ctl.start(req, {}, &err);
+        ctl.waitForCompletion();
+        const auto snap = ctl.snapshot();
+        CHECK("R1 P2-6/P2-5: controller carries per-item evidence, aggregate nf06_executed, and no structural label",
+              snap.batch_items.size() == 2u && snap.batch_item_evidence.size() == 2u &&
+                  !snap.batch_item_evidence[0].nf06_executed &&                    // Broken.sty (sorted first)
+                  snap.batch_item_evidence[1].nf06_executed &&
+                  !snap.batch_item_evidence[1].native_error_code.empty() && snap.nf06_executed &&
+                  snap.epistemic_label == kNativeLabelRejected &&
+                  has(snap.batch_summary_text, "NATIVE_PA5X_STG_REJECTED_NOT_PUBLISHED") &&
+                  !has(snap.batch_summary_text, "STRUCTURALLY_VALID"));
+    }
+
+    // P2-7: an incomplete rollback is reported as FAILED / ROLLBACK_INCOMPLETE, never NOT_PUBLISHED.
+    {
+        conv_detail::TransactionalPublishHooks hooks;
+        hooks.injectCommitError = [](size_t index, const fs::path&) {
+            return index == 1u ? std::string("INJECTED_COMMIT_FAILURE") : std::string();
+        };
+        hooks.injectRollbackError = [](const fs::path&, const fs::path&) { return std::string("INJECTED_ROLLBACK_FAILURE"); };
+
+        StyleConverterController ctl;
+        ctl.setPublishHooksForTesting(hooks);
+        StyleConvertRequest req;
+        req.source_path = work / "SrcAlias" / "StyleAlpha.sty";
+        req.output_dir = work / "rb_single";
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        req.emit_diagnostic_midi = true;
+        std::string err;
+        ctl.start(req, {}, &err);
+        ctl.waitForCompletion();
+        const auto snap = ctl.snapshot();
+        CHECK("R1 P2-7: single-file incomplete rollback is FAILED / ROLLBACK_INCOMPLETE with retained details",
+              !snap.ok && snap.rollback_incomplete && snap.epistemic_label == kNativeLabelRollbackIncomplete &&
+                  has(snap.status_banner, "FAILED / ROLLBACK_INCOMPLETE") && has(snap.error, "ROLLBACK_INCOMPLETE") &&
+                  has(snap.summary_report_text, "FAILED / ROLLBACK_INCOMPLETE") &&
+                  !has(snap.summary_report_text, "NOT_PUBLISHED"));
+
+        StyleConverterController ctlB;
+        ctlB.setPublishHooksForTesting(hooks);
+        StyleConvertRequest reqB;
+        reqB.source_path = work / "SrcAlias";
+        reqB.output_dir = work / "rb_batch";
+        reqB.batch_mode = true;
+        reqB.output_format = ExportOutputFormat::NativePa5xStg;
+        reqB.emit_diagnostic_midi = true;
+        ctlB.start(reqB, {}, &err);
+        ctlB.waitForCompletion();
+        const auto snapB = ctlB.snapshot();
+        CHECK("R1 P2-7: batch incomplete rollback is carried per item and in the aggregate label",
+              !snapB.ok && snapB.batch_item_evidence.size() == 1u && snapB.batch_item_evidence[0].rollback_incomplete &&
+                  snapB.rollback_incomplete && snapB.epistemic_label == kNativeLabelRollbackIncomplete &&
+                  has(snapB.batch_summary_text, "NATIVE_PA5X_STG_FAILED_ROLLBACK_INCOMPLETE"));
+    }
+
+    // P2-8: an unreadable subfolder makes discovery incomplete -> batch refused, zero files written.
+    if (::geteuid() != 0) {
+        const fs::path src = work / "perm_in";
+        const fs::path locked = src / "locked";
+        fs::create_directories(locked);
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), src / "Visible.sty");
+        fs::copy_file(fixturePath("SYNTH_POP_SFF2.sty"), locked / "Hidden.sty");
+        struct PermRestore {   // RAII: always restore so cleanup can remove the folder
+            fs::path p;
+            ~PermRestore() { std::error_code e; fs::permissions(p, fs::perms::owner_all, fs::perm_options::replace, e); }
+        } restore{locked};
+        fs::permissions(locked, fs::perms::none, fs::perm_options::replace);
+        const fs::path out = work / "perm_out";
+        const auto r = runConvertCli({"--batch-dir", src.string(), "--format", "stg", "--dest", out.string()}, logDir);
+        CHECK("R1 P2-8: unreadable subfolder refuses the batch (non-zero, zero .stg, discovery incomplete reported)",
+              r.exitCode != 0 && stgCount(out) == 0 && has(r.stderrText, "discovery incomplete"));
+        const fs::path outFlat = work / "perm_out_flat";
+        const auto rFlat = runConvertCli({"--batch-dir", src.string(), "--format", "stg", "--dest", outFlat.string(), "--flat"}, logDir);
+        CHECK("R1 P2-8: --flat does not descend, so the readable top level still exports",
+              rFlat.exitCode == 0 && stgCount(outFlat) == 1);
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
+void testSlice3Round2ReviewRegressions() {
+    std::printf("\n[Slice 3 R2] Review Regressions (probe, slugs, scrub, cancel, hooks, rollback outcome, discovery)\n");
+
+    const fs::path work = makeTempWorkDir("s3r2");
+    const fs::path logDir = work / "logs";
+    fs::create_directories(logDir);
+    auto has = [](const std::string& hay, const char* needle) { return hay.find(needle) != std::string::npos; };
+    auto stgCount = [](const fs::path& dir) {
+        size_t n = 0;
+        std::error_code ec;
+        if (!fs::is_directory(dir, ec)) return n;
+        for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().extension() == ".stg") ++n;
+        return n;
+    };
+    // True if any regular file under dir contains needle.
+    auto anyFileHas = [](const fs::path& dir, const char* needle) {
+        std::error_code ec;
+        if (!fs::is_directory(dir, ec)) return false;
+        for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+            if (it->is_regular_file() && slurpString(it->path()).find(needle) != std::string::npos) return true;
+        }
+        return false;
+    };
+    const fs::path ciProbe = work / "CaseProbe";
+    fs::create_directories(ciProbe);
+    std::error_code ciEc;
+    const bool caseInsensitive = fs::exists(work / "caseprobe", ciEc) && !ciEc;
+
+    // P2-1: the name probe only ever removes its own private scratch entries.
+    {
+        const fs::path dest = work / "probe_dest";
+        fs::create_directories(dest);
+        writeStringFile(dest / ".aiarr_name_probe_keep", "sibling");
+        std::string err;
+        const bool okDistinct = conv_detail::probeDestinationNameAliases(dest, {"a.stg", "b.stg"}, err);
+        CHECK("R2 P2-1: distinct names pass and only the sibling remains",
+              okDistinct && err.empty() && countDirEntries(dest) == 1 &&
+                  slurpString(dest / ".aiarr_name_probe_keep") == "sibling");
+        err.clear();
+        const bool okFail = conv_detail::probeDestinationNameAliases(dest, {"a.stg", "missing_dir/b.stg"}, err);
+        CHECK("R2 P2-1: a failed probe create still removes its scratch dir (sibling untouched)",
+              !okFail && has(err, "cannot probe output name") && countDirEntries(dest) == 1 &&
+                  slurpString(dest / ".aiarr_name_probe_keep") == "sibling");
+        if (caseInsensitive) {
+            err.clear();
+            const bool okAlias = conv_detail::probeDestinationNameAliases(dest, {"Song.stg", "song.stg"}, err);
+            CHECK("R2 P2-1: case alias detected, names the colliding pair, scratch removed",
+                  !okAlias && has(err, "'Song.stg' and 'song.stg'") && countDirEntries(dest) == 1);
+        }
+        if (::geteuid() != 0) {
+            const fs::path ro = work / "probe_ro";
+            fs::create_directories(ro);
+            struct PermRestore {
+                fs::path p;
+                ~PermRestore() { std::error_code e; fs::permissions(p, fs::perms::owner_all, fs::perm_options::replace, e); }
+            } restore{ro};
+            fs::permissions(ro, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace);
+            err.clear();
+            CHECK("R2 P2-1: unwritable destination refuses the probe without creating anything",
+                  !conv_detail::probeDestinationNameAliases(ro, {"a.stg"}, err) && has(err, "name-probe folder") &&
+                      countDirEntries(ro) == 0);
+        }
+    }
+
+    // Reference 4/4 template built from a published structural export.
+    const fs::path tplDir = work / "tpl";
+    const auto rTpl = runConvertCli({fixturePath("SYNTH_FULL_SFF2.sty").string(), "--format", "stg", "--dest", tplDir.string()}, logDir);
+    const fs::path tpl44 = tplDir / "SYNTH_FULL_SFF2.stg";
+    CHECK("R2 setup: 4/4 template exported", rTpl.exitCode == 0 && fs::is_regular_file(tpl44));
+
+    // P2-3: diagnostic folder names are unique case-insensitively.
+    {
+        const fs::path src = work / "slug_in";
+        fs::create_directories(src);
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), src / "A!.sty");
+        fs::copy_file(fixturePath("SYNTH_POP_SFF2.sty"), src / "a+.sty");
+        StyleConverterController ctl;
+        StyleConvertRequest req;
+        req.source_path = src;
+        req.output_dir = work / "slug_out";
+        req.batch_mode = true;
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        req.diagnostic_export = true;
+        req.diagnostic_dir = work / "slug_diag";
+        std::string err;
+        const bool started = ctl.start(req, {}, &err);
+        ctl.waitForCompletion();
+        const auto snap = ctl.snapshot();
+        std::set<std::string> folded;
+        bool manifestsOk = snap.batch_items.size() == 2u;
+        for (const auto& it : snap.batch_items) {
+            const std::string m = it.manifest_relative_path;
+            manifestsOk = manifestsOk && it.ok && !m.empty() && fs::is_regular_file(req.diagnostic_dir / m);
+            folded.insert(conv_detail::toLowerAscii(m.substr(0, m.find('/'))));
+        }
+        CHECK("R2 P2-3: A!.sty and a+.sty get distinct case-folded diagnostic folders, each with its own manifest",
+              started && snap.ok && snap.batch_succeeded == 2u && folded.size() == 2u && manifestsOk);
+    }
+
+    // P2-4: a rejected template never surfaces the structural-success label anywhere.
+    {
+        const fs::path out = work / "meter_out";
+        const fs::path diag = work / "meter_diag";
+        const auto r = runConvertCli({fixturePath("SYNTH_WALTZ_68.sty").string(), "--format", "stg", "--stg-template",
+                                      tpl44.string(), "--dest", out.string(), "--diagnostic-dir", diag.string(),
+                                      "--diagnostic-midi", "--emit-resource-manifest"}, logDir);
+        CHECK("R2 P2-4: CLI 6/8-vs-4/4 rejection has no STRUCTURALLY VALID in stdout/stderr/files",
+              r.exitCode != 0 && stgCount(out) == 0 && !has(r.stdoutText, "STRUCTURALLY VALID") &&
+                  !has(r.stderrText, "STRUCTURALLY VALID") && !anyFileHas(out, "STRUCTURALLY VALID") &&
+                  !anyFileHas(diag, "STRUCTURALLY VALID"));
+
+        StyleConverterController ctl;
+        StyleConvertRequest req;
+        req.source_path = fixturePath("SYNTH_WALTZ_68.sty");
+        req.output_dir = work / "meter_ctl";
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        req.stg_template_path = tpl44;
+        req.diagnostic_export = true;
+        req.diagnostic_dir = work / "meter_ctl_diag";
+        req.emit_resource_manifest = true;
+        const auto s = ctl.exportNativeStg(req);
+        const std::string all = s.status_banner + s.epistemic_label + s.summary_report_text + s.track_inspection_text +
+                                s.mode_comparison_text + s.style_edit_sheet_text + s.resource_manifest_text +
+                                s.template_compatibility_json + s.error;
+        CHECK("R2 P2-4: controller 6/8-vs-4/4 rejection carries no STRUCTURALLY VALID in any report or file",
+              !s.ok && s.epistemic_label == kNativeLabelRejected && !has(all, "STRUCTURALLY VALID") &&
+                  !anyFileHas(req.output_dir, "STRUCTURALLY VALID") && !anyFileHas(req.diagnostic_dir, "STRUCTURALLY VALID"));
+
+        const fs::path src = work / "meter_batch_in";
+        fs::create_directories(src);
+        fs::copy_file(fixturePath("SYNTH_WALTZ_68.sty"), src / "Waltz.sty");
+        StyleConverterController ctlB;
+        StyleConvertRequest reqB = req;
+        reqB.source_path = src;
+        reqB.output_dir = work / "meter_batch_out";
+        reqB.batch_mode = true;
+        reqB.diagnostic_dir = work / "meter_batch_diag";
+        std::string err;
+        ctlB.start(reqB, {}, &err);
+        ctlB.waitForCompletion();
+        const auto sb = ctlB.snapshot();
+        CHECK("R2 P2-4: batch rejection of the 6/8 style carries no STRUCTURALLY VALID in reports or diagnostics",
+              !sb.ok && sb.batch_succeeded == 0u && !has(sb.track_inspection_text + sb.summary_report_text +
+                                                          sb.batch_summary_text + sb.status_banner, "STRUCTURALLY VALID") &&
+                  !anyFileHas(reqB.diagnostic_dir, "STRUCTURALLY VALID"));
+    }
+
+    // P2-4: cancelling a batch after 1+ published items is CANCELLED in aggregate; item records stay intact.
+    {
+        const fs::path src = work / "pcancel_in";
+        fs::create_directories(src);
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), src / "A.sty");
+        fs::copy_file(fixturePath("SYNTH_POP_SFF2.sty"), src / "B.sty");
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), src / "C.sty");
+        StyleConverterController ctl;
+        StyleConverterController* c = &ctl;
+        StyleConvertRequest req;
+        req.source_path = src;
+        req.output_dir = work / "pcancel_out";
+        req.batch_mode = true;
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        req.diagnostic_export = true;
+        req.diagnostic_dir = work / "pcancel_diag";
+        std::string err;
+        const bool started = ctl.start(req, [c]() { if (c->snapshot().current_index >= 2u) c->cancel(); }, &err);
+        ctl.waitForCompletion();
+        const auto snap = ctl.snapshot();
+        CHECK("R2 P2-4: partial cancellation -> aggregate CANCELLED, first item still recorded as published",
+              started && snap.cancelled && snap.batch_succeeded >= 1u && !snap.batch_items.empty() &&
+                  snap.batch_items[0].ok && fs::is_regular_file(req.output_dir / "A.stg") &&
+                  snap.epistemic_label == kNativeLabelCancelled && has(snap.status_banner, "CANCELLED") &&
+                  !has(snap.status_banner, "STRUCTURALLY VALID") &&
+                  has(snap.batch_summary_text, "NATIVE_PA5X_STG_CANCELLED") &&
+                  !has(snap.batch_summary_text, "STRUCTURALLY_VALID_UNVERIFIED"));
+    }
+
+    // P2-5: publish hooks are frozen per run; changes while running are refused.
+    {
+        StyleConverterController ctl;
+        StyleConverterController* c = &ctl;
+        std::atomic<int> refused{0}, accepted{0};
+        CHECK("R2 P2-5: hooks accepted while idle", ctl.setPublishHooksForTesting({}));
+        StyleConvertRequest req;
+        req.source_path = fixturePath("SYNTH_FULL_SFF2.sty");
+        req.output_dir = work / "hooks_out";
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        std::string err;
+        const bool started = ctl.start(req, [c, &refused, &accepted]() {
+            conv_detail::TransactionalPublishHooks h;
+            h.injectCommitError = [](size_t, const fs::path&) { return std::string("SHOULD_NOT_APPLY"); };
+            (c->setPublishHooksForTesting(h) ? accepted : refused).fetch_add(1);
+        }, &err);
+        ctl.waitForCompletion();
+        const auto snap = ctl.snapshot();
+        CHECK("R2 P2-5: mid-run hook changes are refused and never reach the running publish",
+              started && snap.ok && refused.load() >= 1 && stgCount(req.output_dir) == 1 &&
+                  !has(snap.error, "SHOULD_NOT_APPLY"));
+    }
+
+    // P2-6: rollback status is structured: a file *named* ROLLBACK_INCOMPLETE never sets it.
+    {
+        const fs::path src = work / "rbname_in";
+        fs::create_directories(src);
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), src / "ROLLBACK_INCOMPLETE.sty");
+        const fs::path out = work / "rbname_out";
+        fs::create_directories(out);
+        writeStringFile(out / "ROLLBACK_INCOMPLETE.diagnostic.mid", "existing");
+        StyleConverterController ctl;
+        StyleConvertRequest req;
+        req.source_path = src / "ROLLBACK_INCOMPLETE.sty";
+        req.output_dir = out;
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        req.emit_diagnostic_midi = true;
+        const auto s = ctl.exportNativeStg(req);
+        CHECK("R2 P2-6: ROLLBACK_INCOMPLETE.sty publish refusal is REJECTED / NOT_PUBLISHED, not rollback-incomplete",
+              !s.ok && has(s.error, "ROLLBACK_INCOMPLETE") && !s.rollback_incomplete && s.rollback_retained_paths.empty() &&
+                  s.epistemic_label == kNativeLabelRejected && stgCount(out) == 0 &&
+                  slurpString(out / "ROLLBACK_INCOMPLETE.diagnostic.mid") == "existing");
+
+        const auto r = runConvertCli({(src / "ROLLBACK_INCOMPLETE.sty").string(), "--format", "stg", "--dest", out.string(),
+                                      "--diagnostic-midi"}, logDir);
+        CHECK("R2 P2-6: CLI reports the same refusal as REJECTED / NOT_PUBLISHED",
+              r.exitCode != 0 && stgCount(out) == 0 && !has(r.stderrText, "Status: FAILED / ROLLBACK_INCOMPLETE") &&
+                  has(r.stderrText, "REJECTED / NOT_PUBLISHED"));
+
+        StyleConverterController ctlB;
+        StyleConvertRequest reqB = req;
+        reqB.source_path = src;
+        reqB.batch_mode = true;
+        std::string err;
+        ctlB.start(reqB, {}, &err);
+        ctlB.waitForCompletion();
+        const auto sb = ctlB.snapshot();
+        CHECK("R2 P2-6: batch item named ROLLBACK_INCOMPLETE is not flagged rollback-incomplete",
+              !sb.ok && sb.batch_item_evidence.size() == 1u && !sb.batch_item_evidence[0].rollback_incomplete &&
+                  !sb.rollback_incomplete && sb.epistemic_label == kNativeLabelRejected);
+
+        // A genuine injected rollback failure must set the structured flag and list retained paths.
+        conv_detail::TransactionalPublishHooks hooks;
+        hooks.injectCommitError = [](size_t index, const fs::path&) {
+            return index == 1u ? std::string("INJECTED_COMMIT_FAILURE") : std::string();
+        };
+        hooks.injectRollbackError = [](const fs::path&, const fs::path&) { return std::string("INJECTED_ROLLBACK_FAILURE"); };
+        StyleConverterController ctlR;
+        ctlR.setPublishHooksForTesting(hooks);
+        StyleConvertRequest reqR;
+        reqR.source_path = fixturePath("SYNTH_FULL_SFF2.sty");
+        reqR.output_dir = work / "rbreal_out";
+        reqR.output_format = ExportOutputFormat::NativePa5xStg;
+        reqR.emit_diagnostic_midi = true;
+        const bool startedR = ctlR.start(reqR, {}, &err);
+        ctlR.waitForCompletion();
+        const auto sr = ctlR.snapshot();
+        CHECK("R2 P2-6: injected rollback failure sets rollback_incomplete with retained recovery paths",
+              startedR && !sr.ok && sr.rollback_incomplete && !sr.rollback_retained_paths.empty() &&
+                  sr.epistemic_label == kNativeLabelRollbackIncomplete);
+    }
+
+    // P2-7: a listable but non-searchable (0400) subfolder refuses discovery instead of being skipped.
+    if (::geteuid() != 0) {
+        const fs::path src = work / "r400_in";
+        const fs::path locked = src / "listable";
+        fs::create_directories(locked);
+        fs::copy_file(fixturePath("SYNTH_FULL_SFF2.sty"), src / "Visible.sty");
+        fs::copy_file(fixturePath("SYNTH_POP_SFF2.sty"), locked / "Nested.sty");
+        struct PermRestore {
+            fs::path p;
+            ~PermRestore() { std::error_code e; fs::permissions(p, fs::perms::owner_all, fs::perm_options::replace, e); }
+        } restore{locked};
+        fs::permissions(locked, fs::perms::owner_read, fs::perm_options::replace);
+        const fs::path out = work / "r400_out";
+        const auto r = runConvertCli({"--batch-dir", src.string(), "--format", "stg", "--dest", out.string()}, logDir);
+        CHECK("R2 P2-7: 0400 nested folder refuses the batch (non-zero, zero files, discovery incomplete)",
+              r.exitCode != 0 && stgCount(out) == 0 && countDirEntries(out) == 0 &&
+                  has(r.stderrText, "discovery incomplete"));
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
+void testSlice3Round3ReviewRegressions() {
+    std::printf("\n[Slice 3 R3] Review Regressions (probe entry identity, cancellation state)\n");
+    const fs::path work = makeTempWorkDir("s3r3");
+    auto has = [](const std::string& hay, const char* needle) { return hay.find(needle) != std::string::npos; };
+    auto makeEntry = [](int dfd, const char* name, conv_detail::ProbeEntry& pe) {
+        const int fd = ::openat(dfd, name, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        struct stat st {};
+        pe.name = name;
+        pe.haveId = fd >= 0 && ::fstat(fd, &st) == 0;
+        pe.dev = st.st_dev;
+        pe.ino = st.st_ino;
+        if (fd >= 0) ::close(fd);
+        return pe.haveId;
+    };
+
+    // P2-1: an entry whose inode was replaced after creation is preserved and reported; verified ones are removed.
+    {
+        const fs::path probe = work / "probe_swap";
+        fs::create_directories(probe);
+        const int dfd = ::open(probe.c_str(), O_RDONLY | O_DIRECTORY);
+        struct stat probeId {};
+        ::fstat(dfd, &probeId);
+        std::vector<conv_detail::ProbeEntry> created(2);
+        const bool made = makeEntry(dfd, "a.stg", created[0]) && makeEntry(dfd, "b.stg", created[1]);
+        writeStringFile(probe / "intruder.tmp", "not ours");   // exists alongside b.stg, so its inode differs
+        fs::rename(probe / "intruder.tmp", probe / "b.stg");
+        std::string cleanupErr;
+        conv_detail::cleanupNameProbeEntries(dfd, probe.string(), probeId, created, cleanupErr);
+        ::close(dfd);
+        CHECK("R3 P2-1: replaced probe entry is preserved and surfaced; verified entry removed; scratch dir kept",
+              made && !fs::exists(probe / "a.stg") && slurpString(probe / "b.stg") == "not ours" &&
+                  has(cleanupErr, "unexpected entry") && has(cleanupErr, (probe / "b.stg").string().c_str()) &&
+                  fs::is_directory(probe));
+    }
+    // P2-1: a moved/replaced scratch dir removes nothing and reports every tracked entry as uncertain residue.
+    {
+        const fs::path probe = work / "probe_dir_swap";
+        fs::create_directories(probe);
+        const int dfd = ::open(probe.c_str(), O_RDONLY | O_DIRECTORY);
+        struct stat probeId {};
+        ::fstat(dfd, &probeId);
+        std::vector<conv_detail::ProbeEntry> created(1);
+        const bool made = makeEntry(dfd, "a.stg", created[0]);
+        fs::rename(probe, work / "probe_dir_moved");
+        fs::create_directories(probe);
+        writeStringFile(probe / "a.stg", "victim");
+        std::string cleanupErr;
+        conv_detail::cleanupNameProbeEntries(dfd, probe.string(), probeId, created, cleanupErr);
+        ::close(dfd);
+        CHECK("R3 P2-1: replaced scratch dir -> nothing removed, residue reported as uncertain",
+              made && slurpString(probe / "a.stg") == "victim" && fs::exists(work / "probe_dir_moved" / "a.stg") &&
+                  has(cleanupErr, "moved or replaced") && has(cleanupErr, (probe / "a.stg").string().c_str()));
+    }
+    // R4 P2-2: the wrapper never recommends removing a pathname whose identity no longer matches.
+    {
+        const fs::path dest = work / "probe_wrap_dir";
+        fs::create_directories(dest);
+        fs::path replaced;
+        std::string err;
+        const bool ok = conv_detail::probeDestinationNameAliases(dest, {"a.stg"}, err, [&](const std::string& probePath) {
+            replaced = probePath;
+            fs::rename(probePath, work / "probe_wrap_dir_moved");   // our scratch dir moves away...
+            fs::create_directories(probePath);                     // ...and an unrelated folder takes its name
+            writeStringFile(fs::path(probePath) / "a.stg", "unrelated");
+        });
+        CHECK("R4 P2-2: swapped scratch dir -> wrapper reports unverified former path, no manual-removal advice",
+              !ok && has(err, "identity mismatch") && has(err, "unverified") && has(err, replaced.string().c_str()) &&
+                  !has(err, "retained for manual removal") && slurpString(replaced / "a.stg") == "unrelated");
+
+        const fs::path dest2 = work / "probe_wrap_entry";
+        fs::create_directories(dest2);
+        fs::path probe2;
+        std::string err2;
+        const bool ok2 = conv_detail::probeDestinationNameAliases(dest2, {"a.stg"}, err2, [&](const std::string& probePath) {
+            probe2 = probePath;
+            writeStringFile(fs::path(probePath) / "swap.tmp", "unrelated");
+            fs::rename(fs::path(probePath) / "swap.tmp", fs::path(probePath) / "a.stg");
+        });
+        CHECK("R4 P2-2: swapped probe entry -> wrapper reports identity mismatch, no manual-removal advice, entry kept",
+              !ok2 && has(err2, "identity mismatch") && !has(err2, "retained for manual removal") &&
+                  slurpString(probe2 / "a.stg") == "unrelated");
+    }
+    // R5 P2-2: any cleanup failure (unowned contents, unverifiable entry) is reported neutrally, never as removal advice.
+    {
+        const fs::path dest = work / "probe_wrap_notempty";
+        fs::create_directories(dest);
+        fs::path probe;
+        std::string err;
+        const bool ok = conv_detail::probeDestinationNameAliases(dest, {"a.stg"}, err, [&](const std::string& probePath) {
+            probe = probePath;
+            writeStringFile(fs::path(probePath) / "sentinel.txt", "unowned");   // makes rmdir fail with ENOTEMPTY
+        });
+        CHECK("R5 P2-2 (ENOTEMPTY): unowned sentinel preserved; neutral 'unverified' wording, no manual-removal advice",
+              !ok && slurpString(probe / "sentinel.txt") == "unowned" && !fs::exists(probe / "a.stg") &&
+                  has(err, "probe cleanup incomplete") && has(err, "unverified") && has(err, "do not blindly remove") &&
+                  !has(err, "retained for manual removal"));
+    }
+    if (::geteuid() != 0) {
+        const fs::path dest = work / "probe_wrap_eacces";
+        fs::create_directories(dest);
+        fs::path probe;
+        struct PermRestore {
+            fs::path* p;
+            ~PermRestore() {
+                std::error_code e;
+                if (!p->empty()) fs::permissions(*p, fs::perms::owner_all, fs::perm_options::replace, e);
+            }
+        } restore{&probe};
+        std::string err;
+        const bool ok = conv_detail::probeDestinationNameAliases(dest, {"a.stg"}, err, [&](const std::string& probePath) {
+            probe = probePath;
+            fs::permissions(probe, fs::perms::none, fs::perm_options::replace);   // entries can no longer be verified
+        });
+        CHECK("R5 P2-2 (EACCES): unverifiable scratch dir -> cleanup incomplete, no manual-removal advice",
+              !ok && has(err, "probe cleanup incomplete") && has(err, "unverified") &&
+                  !has(err, "retained for manual removal"));
+    }
+    // R6 P1-1: even with allowOverwrite, publishing never replaces an output published earlier in the same batch,
+    // matched by file identity (a hard link stands in for a Windows 8.3 short-name alias).
+    {
+        StyleConverterController ctl;
+        StyleConvertRequest req;
+        req.source_path = fixturePath("SYNTH_FULL_SFF2.sty");
+        req.output_dir = work / "r6_pub";
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        const auto s1 = ctl.exportNativeStg(req);
+        const fs::path first = req.output_dir / "SYNTH_FULL_SFF2.stg";
+        const std::string firstBytes = slurpString(first);
+        const fs::path alias = req.output_dir / "OTHERN~1.stg";
+        std::error_code lec;
+        fs::create_hard_link(first, alias, lec);
+        StyleConverterController ctl2;
+        StyleConvertRequest req2 = req;
+        req2.source_path = fixturePath("SYNTH_POP_SFF2.sty");
+        req2.output_dir = work / "r6_pub2";
+        const auto s2 = ctl2.exportNativeStg(req2);
+        const std::string otherBytes = slurpString(req2.output_dir / "SYNTH_POP_SFF2.stg");
+        auto spec = [&](const fs::path& dest) {
+            conv_detail::PublishFileSpec sp;
+            sp.dest = dest;
+            sp.kind = conv_detail::PublishFileKind::NativeStg;
+            sp.bytes.assign(otherBytes.begin(), otherBytes.end());
+            return sp;
+        };
+        std::string errName, errAlias;
+        const bool byName = conv_detail::publishFilesTransactional({spec(first)}, true, errName, {first});
+        const bool byIdentity = !lec && !conv_detail::publishFilesTransactional({spec(alias)}, true, errAlias, {first});
+        CHECK("R6 P1-1: allowOverwrite publish refuses an already-published batch output (by name and by file identity)",
+              s1.ok && s2.ok && !otherBytes.empty() && otherBytes != firstBytes && !byName && byIdentity &&
+                  has(errName, "already-published output") && has(errAlias, "already-published output") &&
+                  slurpString(first) == firstBytes && slurpString(alias) == firstBytes);
+    }
+    // P2-1: the normal path still removes everything it created.
+    {
+        const fs::path dest = work / "probe_ok";
+        fs::create_directories(dest);
+        std::string err;
+        CHECK("R3 P2-1: clean probe leaves the destination empty",
+              conv_detail::probeDestinationNameAliases(dest, {"a.stg", "b.stg"}, err) && countDirEntries(dest) == 0);
+    }
+
+    // P2-2: a cancelled single-file run is finished + cancelled with no published output and no structural label.
+    {
+        StyleConverterController ctl;
+        StyleConverterController* c = &ctl;
+        StyleConvertRequest req;
+        req.source_path = fixturePath("SYNTH_FULL_SFF2.sty");
+        req.output_dir = work / "cancel_single";
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        std::string err;
+        const bool started = ctl.start(req, [c]() { c->cancel(); }, &err);
+        ctl.waitForCompletion();
+        const auto s = ctl.snapshot();
+        CHECK("R3 P2-2: cancelled single file -> finished, cancelled, no output path, CANCELLED label",
+              started && s.finished && s.cancelled && !s.ok && s.output_stg_path.empty() &&
+                  s.epistemic_label == kNativeLabelCancelled && !s.rollback_incomplete &&
+                  !has(s.status_banner, "STRUCTURALLY VALID") && countDirEntries(req.output_dir) == 0);
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
 } // namespace
 
 int main() {
@@ -1396,6 +2323,10 @@ int main() {
     testNf10GuiControllerNativeStgExport();
     testAuditP2ExclusiveStagingAndSymlinkSafety();
     testRound2AuditRegressions();
+    testSlice3CliNativeBatchAndHonestStatus();
+    testSlice3Round1ReviewRegressions();
+    testSlice3Round2ReviewRegressions();
+    testSlice3Round3ReviewRegressions();
 
     std::printf("\n=== NF-09 / NF-10 Native Export Integration Test Summary ===\n");
     std::printf("Passed: %d, Failed: %d\n", g_passes, g_failures);

@@ -1277,6 +1277,24 @@ void testCliOptInAndDefaultOffByteIdentity() {
                   readFileText(dummyTarget) == "untouched");
         }
     }
+
+    // (e) Native .stg batch mode MUST fail closed if --propose-fixes or --apply-verified-fixes is passed (PR #104 guard)
+    {
+        const fs::path batchIn = tmpRoot / "native_batch_in";
+        const fs::path batchDest1 = tmpRoot / "native_batch_dest1";
+        const fs::path batchDest2 = tmpRoot / "native_batch_dest2";
+        const fs::path batchPropDir = tmpRoot / "native_batch_prop_must_not_exist";
+        fs::create_directories(batchIn, ec);
+        fs::copy_file(sty, batchIn / "SYNTH_POP_SFF2.sty", fs::copy_options::overwrite_existing, ec);
+        const int rcBatchProp = runCmd(bin + " --batch-dir \"" + batchIn.string() + "\" --format stg --dest \"" +
+                                       batchDest1.string() + "\" --propose-fixes \"" + batchPropDir.string() +
+                                       "\" >/dev/null 2>&1");
+        const int rcBatchApply = runCmd(bin + " --batch-dir \"" + batchIn.string() + "\" --format stg --dest \"" +
+                                        batchDest2.string() + "\" --apply-verified-fixes >/dev/null 2>&1");
+        check("T11k_native_batch_guard: --format stg --batch-dir refuses --propose-fixes and --apply-verified-fixes with 0 writes",
+              rcBatchProp != 0 && rcBatchApply != 0 &&
+              !fs::exists(batchDest1) && !fs::exists(batchDest2) && !fs::exists(batchPropDir));
+    }
 }
 
 } // namespace

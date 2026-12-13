@@ -2124,6 +2124,22 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
             row.target = "not exported";
             row.match_status = "NOT_EXPORTED";
         } else {
+            const quality::TrackSoundMatch* mPtr = nullptr;
+            if (const auto mit = matchBySrcCh.find(ch); mit != matchBySrcCh.end()) {
+                mPtr = &mit->second;
+            } else if (const auto kit = matchByKorgCh.find(row.korg_ch); kit != matchByKorgCh.end()) {
+                mPtr = &kit->second;
+            }
+            if (mPtr) {
+                row.sourceFamilyHint = quality::sourceFamilyForHint(mPtr->profile);
+            } else if (opt.capture_soundmap_dump && !opt.enable_sound_matching) {
+                const auto match = std::find_if(stage5StyleMatch.tracks.begin(), stage5StyleMatch.tracks.end(),
+                    [ch](const auto& track) { return track.profile.src_ch == ch; });
+                if (match != stage5StyleMatch.tracks.end()) {
+                    row.sourceFamilyHint = quality::sourceFamilyForHint(match->profile);
+                }
+            }
+
             ++rep.sound_match_stats.tracks_evaluated;
             if (s != opt.sounds.end()) {
                 row.target = "MSB " + std::to_string(s->second.msb) + " LSB " + std::to_string(s->second.lsb) +
@@ -2137,13 +2153,6 @@ MapResult mapToKorg(const uasf::StyleDefinition& style, const MapOptions& opt) {
                 row.target_epistemic_tag = "USER_EXPLICIT";
                 ++rep.sound_match_stats.user_overrides;
             } else if (opt.enable_sound_matching) {
-                const quality::TrackSoundMatch* mPtr = nullptr;
-                if (const auto mit = matchBySrcCh.find(ch); mit != matchBySrcCh.end()) {
-                    mPtr = &mit->second;
-                } else if (const auto kit = matchByKorgCh.find(row.korg_ch); kit != matchByKorgCh.end()) {
-                    mPtr = &kit->second;
-                }
-
                 if (mPtr && row.family == "Unidentified" &&
                     mPtr->profile.inferred.family != quality::TimbreFamily::Unknown &&
                     mPtr->profile.confidence >= 40u) {

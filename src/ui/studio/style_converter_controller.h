@@ -50,12 +50,15 @@
 #include <sys/stat.h>
 #else
 #include <fcntl.h>
+#include <stdlib.h>    // mkdtemp
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 #ifdef __APPLE__
 #include <stdio.h>   // renamex_np, RENAME_EXCL
 #endif
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -76,6 +79,34 @@ namespace ai_arranger::ui::studio {
 
 namespace conv_detail {
 
+inline std::string replaceAllCopy(std::string s, std::string_view from, std::string_view to) {
+    if (from.empty()) return s;
+    for (size_t pos = s.find(from); pos != std::string::npos; pos = s.find(from, pos + to.size())) {
+        s.replace(pos, from.size(), to);
+    }
+    return s;
+}
+
+// Path -> UTF-8 std::string. POSIX: identical to path::string(). Windows: never the narrow ANSI conversion, which
+// throws std::system_error for names outside the active code page (e.g. 夜.stg on a CP1252 system).
+inline std::string pathStr(const std::filesystem::path& p) {
+#ifdef _WIN32
+    const auto u8 = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+#else
+    return p.string();
+#endif
+}
+
+inline std::string pathGenericStr(const std::filesystem::path& p) {
+#ifdef _WIN32
+    const auto u8 = p.generic_u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+#else
+    return p.generic_string();
+#endif
+}
+
 inline std::string toLowerAscii(std::string_view s) {
     std::string out(s);
     for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -83,7 +114,7 @@ inline std::string toLowerAscii(std::string_view s) {
 }
 
 inline bool isYamahaStyleExt(const std::filesystem::path& p) {
-    const std::string ext = toLowerAscii(p.extension().string());
+    const std::string ext = toLowerAscii(pathStr(p.extension()));
     return ext == ".sty" || ext == ".prs" || ext == ".sst" || ext == ".bcs" || ext == ".pcs" || ext == ".fps";
 }
 
@@ -115,11 +146,11 @@ inline std::filesystem::path deriveOutputMidPath(const std::filesystem::path& so
 }
 
 inline bool hasStgExtension(const std::filesystem::path& p) {
-    return toLowerAscii(p.extension().string()) == ".stg";
+    return toLowerAscii(pathStr(p.extension())) == ".stg";
 }
 
 inline bool hasMidExtension(const std::filesystem::path& p) {
-    const std::string ext = toLowerAscii(p.extension().string());
+    const std::string ext = toLowerAscii(pathStr(p.extension()));
     return ext == ".mid" || ext == ".midi";
 }
 
@@ -172,10 +203,16 @@ inline std::filesystem::path makeUniqueSiblingPath(const std::filesystem::path& 
     const uint64_t seq = stagingSequenceCounter().fetch_add(1u, std::memory_order_relaxed);
     const auto ts = std::chrono::steady_clock::now().time_since_epoch().count();
     const long pid = currentProcessIdForStaging();
-    const std::string name = "." + dest.filename().string() + "." + std::string(tag) + "." +
+    const std::string name = "." + pathStr(dest.filename()) + "." + std::string(tag) + "." +
                              std::to_string(pid) + "." + std::to_string(seq) + "." + std::to_string(ts);
     const auto parent = dest.parent_path();
-    return parent.empty() ? std::filesystem::path(name) : (parent / name);
+#ifdef _WIN32
+    // path(std::string) would decode `name` with the ANSI code page; it is UTF-8 (pathStr), so decode it as UTF-8.
+    const std::filesystem::path leaf(std::u8string(reinterpret_cast<const char8_t*>(name.data()), name.size()));
+#else
+    const std::filesystem::path leaf(name);
+#endif
+    return parent.empty() ? leaf : (parent / leaf);
 }
 
 inline bool writeExclusiveStagingFile(
@@ -200,9 +237,7 @@ inline bool writeExclusiveStagingFile(
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
         candidate = makeUniqueSiblingPath(dest, "tmp");
 #ifdef _WIN32
-        fd = ::_open(candidate.string().c_str(),
-                     _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
-                     _S_IREAD | _S_IWRITE);
+        fd = ::_wopen(candidate.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
 #else
         fd = ::open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, static_cast<mode_t>(0600));
 #endif
@@ -236,7 +271,7 @@ inline bool writeExclusiveStagingFile(
         if (rmEc || stillExists) {
             outStagePath = candidate;
             err += " [ROLLBACK_INCOMPLETE: partial or temporary files may remain; retained temp(s): " +
-                   candidate.string() + "; details: remove staged temp " + candidate.string() +
+                   pathStr(candidate) + "; details: remove staged temp " + pathStr(candidate) +
                    " failed (" + (rmEc ? rmEc.message() : std::string("file still exists after remove")) + ")]";
         } else {
             outStagePath.clear();
@@ -313,7 +348,7 @@ inline bool moveExistingToExclusiveBackup(const std::filesystem::path& dest,
             return true;
         }
         if (errno == EEXIST) continue;
-        err = "Cannot create rollback backup for " + dest.filename().string() + ": " + std::string(std::strerror(errno));
+        err = "Cannot create rollback backup for " + pathStr(dest.filename()) + ": " + std::string(std::strerror(errno));
         return false;
 #else
         std::error_code ec;
@@ -331,7 +366,7 @@ inline bool moveExistingToExclusiveBackup(const std::filesystem::path& dest,
                 if (clEc || bakStillExists) {
                     outBackupPath = bak;
                     err += " [ROLLBACK_INCOMPLETE: partial or temporary files may remain; retained backup(s): " +
-                           bak.string() + "; details: remove backup link failed (" +
+                           pathStr(bak) + "; details: remove backup link failed (" +
                            (clEc ? clEc.message() : std::string("file still exists after remove")) + ")]";
                 }
                 return false;
@@ -349,11 +384,11 @@ inline bool moveExistingToExclusiveBackup(const std::filesystem::path& dest,
             outBackupPath = bak;
             return true;
         }
-        err = "Cannot move existing " + dest.filename().string() + " to backup: " + ec.message();
+        err = "Cannot move existing " + pathStr(dest.filename()) + " to backup: " + ec.message();
         return false;
 #endif
     }
-    err = "Exhausted unique backup attempts for " + dest.filename().string();
+    err = "Exhausted unique backup attempts for " + pathStr(dest.filename());
     return false;
 }
 
@@ -367,13 +402,13 @@ inline bool replaceFileAtomic(const std::filesystem::path& src,
         return true;
     }
     const unsigned long code = static_cast<unsigned long>(::GetLastError());
-    err = "MoveFileExW failed for " + dst.filename().string() + " (Win32 error " + std::to_string(code) + ")";
+    err = "MoveFileExW failed for " + pathStr(dst.filename()) + " (Win32 error " + std::to_string(code) + ")";
     return false;
 #else
     std::error_code ec;
     std::filesystem::rename(src, dst, ec);
     if (ec) {
-        err = "rename failed for " + dst.filename().string() + ": " + ec.message();
+        err = "rename failed for " + pathStr(dst.filename()) + ": " + ec.message();
         return false;
     }
     return true;
@@ -390,7 +425,7 @@ inline bool publishStagedFile(const std::filesystem::path& stagePath,
     std::error_code ec;
     if (allowOverwrite) {
         if (!replaceFileAtomic(stagePath, dest, err)) {
-            err = "Cannot publish output file " + dest.filename().string() + ": " + err;
+            err = "Cannot publish output file " + pathStr(dest.filename()) + ": " + err;
             return false;
         }
         return true;
@@ -400,7 +435,7 @@ inline bool publishStagedFile(const std::filesystem::path& stagePath,
     // Atomic no-replace rename (also on FAT/exFAT sticks that lack hard links). EEXIST: someone created dest first.
     if (::renamex_np(stagePath.c_str(), dest.c_str(), RENAME_EXCL) == 0) return true;
     if (errno == EEXIST) {
-        err = "Refused to overwrite existing " + dest.filename().string();
+        err = "Refused to overwrite existing " + pathStr(dest.filename());
         return false;
     }
 #endif
@@ -412,17 +447,29 @@ inline bool publishStagedFile(const std::filesystem::path& stagePath,
         return false;
     }
     if (ec) {
-        err = "Refused to overwrite existing " + dest.filename().string() + " (" + ec.message() + ")";
+        err = "Refused to overwrite existing " + pathStr(dest.filename()) + " (" + ec.message() + ")";
         return false;
     }
     fs::remove(stagePath, rc);
     return true;
 }
 
+// Structured rollback evidence: callers never infer rollback status from error text.
+struct PublishOutcome {
+    bool rollbackIncomplete = false;                  // a failed publish left files behind (backup, temp or output)
+    std::vector<std::string> retainedRecoveryPaths;   // exact paths left on disk for manual recovery
+};
+
+inline void markRollbackIncomplete(PublishOutcome* outcome, const std::vector<std::string>& paths) {
+    if (outcome == nullptr) return;
+    outcome->rollbackIncomplete = true;
+    outcome->retainedRecoveryPaths.insert(outcome->retainedRecoveryPaths.end(), paths.begin(), paths.end());
+}
+
 // Same-directory exclusive staging + atomic publication. With allow_overwrite=false the final step is a no-clobber
 // rename/hard-link, so a file created by someone else after our pre-check is never replaced.
 inline bool publishFileAtomic(const std::filesystem::path& dest, const std::vector<uint8_t>& bytes,
-                              bool allowOverwrite, std::string& err) {
+                              bool allowOverwrite, std::string& err, PublishOutcome* outcome = nullptr) {
     namespace fs = std::filesystem;
     // Hard anti-disguise defense-in-depth: NEVER allow raw SMF/MIDI bytes to be published to any .stg path.
     if (hasStgExtension(dest) && bytes.size() >= 4u &&
@@ -433,17 +480,18 @@ inline bool publishFileAtomic(const std::filesystem::path& dest, const std::vect
     std::error_code stEc;
     const auto st = fs::symlink_status(dest, stEc);
     if (!stEc && fs::is_directory(st)) {
-        err = "Refused: destination path is a directory: " + dest.string();
+        err = "Refused: destination path is a directory: " + pathStr(dest);
         return false;
     }
     std::error_code tgtEc;
     const auto tgtSt = fs::status(dest, tgtEc);
     if (!tgtEc && fs::is_directory(tgtSt)) {
-        err = "Refused: destination path points to a directory: " + dest.string();
+        err = "Refused: destination path points to a directory: " + pathStr(dest);
         return false;
     }
     fs::path tmp;
     if (!writeExclusiveStagingFile(dest, bytes.data(), bytes.size(), tmp, err)) {
+        if (!tmp.empty()) markRollbackIncomplete(outcome, {pathStr(tmp)});   // staging temp survived its removal
         return false;
     }
     if (!publishStagedFile(tmp, dest, allowOverwrite, err)) {
@@ -453,8 +501,9 @@ inline bool publishFileAtomic(const std::filesystem::path& dest, const std::vect
         const auto exSt = fs::symlink_status(tmp, exEc);
         const bool stillExists = (!exEc && exSt.type() != fs::file_type::not_found);
         if (rc || stillExists) {
+            markRollbackIncomplete(outcome, {pathStr(tmp)});
             err += " [ROLLBACK_INCOMPLETE: partial or temporary files may remain; retained temp(s): " +
-                   tmp.string() + "; details: remove staged temp failed (" +
+                   pathStr(tmp) + "; details: remove staged temp failed (" +
                    (rc ? rc.message() : std::string("file still exists after remove")) + ")]";
         }
         return false;
@@ -464,17 +513,17 @@ inline bool publishFileAtomic(const std::filesystem::path& dest, const std::vect
 
 // Hard anti-disguise publisher for SMF/MIDI output: unconditionally refuses any .stg path (case-insensitive).
 inline bool publishSmfFileAtomic(const std::filesystem::path& dest, const std::vector<uint8_t>& bytes,
-                                 bool allowOverwrite, std::string& err) {
+                                 bool allowOverwrite, std::string& err, PublishOutcome* outcome = nullptr) {
     if (hasStgExtension(dest)) {
         err = "Refused: anti-disguise guard forbids writing raw SMF/MIDI bytes to a .stg path; use Native Pa5X .stg export";
         return false;
     }
-    return publishFileAtomic(dest, bytes, allowOverwrite, err);
+    return publishFileAtomic(dest, bytes, allowOverwrite, err, outcome);
 }
 
 // Fail-closed atomic publisher for validated Native Pa5X .stg output (NF-07 + HOLD validation mandatory).
 inline bool publishNativeStgFileAtomic(const std::filesystem::path& dest, const std::string& stgBytes,
-                                       bool allowOverwrite, std::string& err) {
+                                       bool allowOverwrite, std::string& err, PublishOutcome* outcome = nullptr) {
     if (!hasStgExtension(dest)) {
         err = "Refused: Native Pa5X .stg output path must end with .stg";
         return false;
@@ -491,7 +540,7 @@ inline bool publishNativeStgFileAtomic(const std::filesystem::path& dest, const 
     const std::vector<uint8_t> raw(
         reinterpret_cast<const uint8_t*>(stgBytes.data()),
         reinterpret_cast<const uint8_t*>(stgBytes.data()) + stgBytes.size());
-    return publishFileAtomic(dest, raw, allowOverwrite, err);
+    return publishFileAtomic(dest, raw, allowOverwrite, err, outcome);
 }
 
 // P1: Strict two-phase transactional all-or-nothing multi-file publisher.
@@ -536,7 +585,8 @@ inline bool publishFilesTransactional(
     std::string& err,
     const std::vector<std::filesystem::path>& forbiddenOverwritePaths = {},
     const TransactionalPublishHooks& hooks = {},
-    std::vector<std::string>* postCommitWarnings = nullptr) {
+    std::vector<std::string>* postCommitWarnings = nullptr,
+    PublishOutcome* outcome = nullptr) {
     namespace fs = std::filesystem;
     if (specs.empty()) {
         err = "Refused: empty transactional publish list";
@@ -553,14 +603,15 @@ inline bool publishFilesTransactional(
         // Check duplicate destination paths within this transaction.
         for (size_t j = 0; j < i; ++j) {
             if (samePath(sp.dest, specs[j].dest)) {
-                err = "Refused: duplicate destination path in transactional publish: " + sp.dest.filename().string();
+                err = "Refused: duplicate destination path in transactional publish: " + pathStr(sp.dest.filename());
                 return false;
             }
         }
         // Protect source / template files from ever being overwritten.
         for (const auto& forbidden : forbiddenOverwritePaths) {
             if (!forbidden.empty() && samePath(sp.dest, forbidden)) {
-                err = "Refused: output path would overwrite protected input file: " + sp.dest.filename().string();
+                err = "Refused: output path would overwrite a protected input or already-published output: " +
+                      pathStr(sp.dest.filename());
                 return false;
             }
         }
@@ -603,17 +654,17 @@ inline bool publishFilesTransactional(
         const bool entryExists = (!lstatEc && lstat.type() != fs::file_type::not_found);
         if (entryExists) {
             if (fs::is_directory(lstat)) {
-                err = "Refused: destination path is an existing directory: " + sp.dest.string();
+                err = "Refused: destination path is an existing directory: " + pathStr(sp.dest);
                 return false;
             }
             std::error_code statEc;
             const auto targetStat = fs::status(sp.dest, statEc);
             if (!statEc && fs::is_directory(targetStat)) {
-                err = "Refused: destination path points to a directory: " + sp.dest.string();
+                err = "Refused: destination path points to a directory: " + pathStr(sp.dest);
                 return false;
             }
             if (!allowOverwrite) {
-                err = "Refused to overwrite existing " + sp.dest.filename().string();
+                err = "Refused to overwrite existing " + pathStr(sp.dest.filename());
                 return false;
             }
         }
@@ -623,7 +674,7 @@ inline bool publishFilesTransactional(
             std::error_code pec;
             const auto pst = fs::status(parent, pec);
             if (!pec && pst.type() != fs::file_type::not_found && !fs::is_directory(pst)) {
-                err = "Refused: parent path exists and is not a directory: " + parent.string();
+                err = "Refused: parent path exists and is not a directory: " + pathStr(parent);
                 return false;
             }
         }
@@ -645,9 +696,9 @@ inline bool publishFilesTransactional(
             const bool stillExists = (!exEc && st.type() != fs::file_type::not_found);
             if (rc || stillExists) {
                 // Retain the path (do not clear sp) and report the surviving temp file honestly.
-                retainedTemps.push_back(sp.string());
+                retainedTemps.push_back(pathStr(sp));
                 cleanupFailures.push_back(
-                    "remove staged temp " + sp.string() + " failed (" +
+                    "remove staged temp " + pathStr(sp) + " failed (" +
                     (rc ? rc.message() : std::string("file still exists after remove")) + ")");
             } else {
                 sp.clear();
@@ -658,6 +709,9 @@ inline bool publishFilesTransactional(
                                         const std::vector<std::string>& retainedTemps,
                                         const std::vector<std::string>& failures) {
         if (failures.empty() && retainedBackups.empty() && retainedTemps.empty()) return;
+        std::vector<std::string> retained = retainedBackups;
+        retained.insert(retained.end(), retainedTemps.begin(), retainedTemps.end());
+        markRollbackIncomplete(outcome, retained);
         std::string rbReport = " [ROLLBACK_INCOMPLETE: partial or temporary files may remain";
         if (!retainedBackups.empty()) {
             rbReport += "; retained backup(s): ";
@@ -701,7 +755,7 @@ inline bool publishFilesTransactional(
             std::error_code pec;
             fs::create_directories(parent, pec);
             if (pec) {
-                err = "Cannot create output directory " + parent.string() + ": " + pec.message();
+                err = "Cannot create output directory " + pathStr(parent) + ": " + pec.message();
                 std::vector<std::string> retainedTemps;
                 std::vector<std::string> cleanupFailures;
                 cleanupStagedRange(i, retainedTemps, cleanupFailures);
@@ -720,6 +774,7 @@ inline bool publishFilesTransactional(
             // Note: writeExclusiveStagingFile already attempted removal of stagePaths[i], kept
             // stagePaths[i] non-empty if it survived, and appended ROLLBACK_INCOMPLETE + its path.
             // Clean up any earlier staged temp files 0..i-1 as well.
+            if (!stagePaths[i].empty()) markRollbackIncomplete(outcome, {pathStr(stagePaths[i])});
             std::vector<std::string> retainedTemps;
             std::vector<std::string> cleanupFailures;
             cleanupStagedRange(i, retainedTemps, cleanupFailures);
@@ -757,9 +812,9 @@ inline bool publishFilesTransactional(
                     rec.published = false;
                 } else {
                     // Never delete or discard the backup when restoration fails; surface its exact path.
-                    retainedBackups.push_back(rec.backup.string());
-                    rollbackFailures.push_back("restore " + rec.dest.string() +
-                                               " from backup " + rec.backup.string() +
+                    retainedBackups.push_back(pathStr(rec.backup));
+                    rollbackFailures.push_back("restore " + pathStr(rec.dest) +
+                                               " from backup " + pathStr(rec.backup) +
                                                " failed (" + rbErr + ")");
                 }
             } else if (rec.published) {
@@ -768,13 +823,15 @@ inline bool publishFilesTransactional(
                     rbErr = hooks.injectRollbackError(rec.dest, {});
                 }
                 if (!rbErr.empty()) {
-                    rollbackFailures.push_back("remove newly published " + rec.dest.string() +
+                    retainedTemps.push_back(pathStr(rec.dest));
+                    rollbackFailures.push_back("remove newly published " + pathStr(rec.dest) +
                                                " failed (" + rbErr + ")");
                 } else {
                     std::error_code rc;
                     fs::remove(rec.dest, rc);
                     if (rc) {
-                        rollbackFailures.push_back("remove newly published " + rec.dest.string() +
+                        retainedTemps.push_back(pathStr(rec.dest));
+                        rollbackFailures.push_back("remove newly published " + pathStr(rec.dest) +
                                                    " failed (" + rc.message() + ")");
                     } else {
                         rec.published = false;
@@ -801,11 +858,12 @@ inline bool publishFilesTransactional(
             const bool existsNow = (!lstatEc && lstat.type() != fs::file_type::not_found);
             if (existsNow) {
                 if (fs::is_directory(lstat)) {
-                    err = "Refused: destination path is a directory: " + specs[i].dest.string();
+                    err = "Refused: destination path is a directory: " + pathStr(specs[i].dest);
                     rollbackAll();
                     return false;
                 }
                 if (!moveExistingToExclusiveBackup(specs[i].dest, records[i].backup, err)) {
+                    if (!records[i].backup.empty()) markRollbackIncomplete(outcome, {pathStr(records[i].backup)});
                     rollbackAll();
                     return false;
                 }
@@ -832,7 +890,7 @@ inline bool publishFilesTransactional(
         if (rc || stillExists) {
             if (postCommitWarnings != nullptr) {
                 postCommitWarnings->push_back(
-                    "Post-commit backup cleanup left " + rec.backup.string() + " (" +
+                    "Post-commit backup cleanup left " + pathStr(rec.backup) + " (" +
                     (rc ? rc.message() : std::string("file still exists after remove")) + ")");
             }
         } else {
@@ -862,7 +920,7 @@ inline bool sanitizeStem(const std::filesystem::path& relPath, std::string& outS
     }
     std::filesystem::path withoutExt = relPath;
     withoutExt.replace_extension("");
-    const std::string raw = withoutExt.generic_string();
+    const std::string raw = pathGenericStr(withoutExt);
     std::string clean;
     clean.reserve(raw.size() + 4);
     for (unsigned char c : raw) {
@@ -903,11 +961,237 @@ inline bool pathEqualsOrInside(const std::filesystem::path& candidate, const std
     };
     const auto candParts = components(normalize(candidate));
     const auto baseParts = components(normalize(base));
-    if (baseParts.empty() || candParts.size() < baseParts.size()) return false;
-    for (size_t i = 0; i < baseParts.size(); ++i) {
-        if (candParts[i] != baseParts[i]) return false;
+    if (baseParts.empty()) return false;
+    if (candParts.size() >= baseParts.size() && std::equal(baseParts.begin(), baseParts.end(), candParts.begin())) {
+        return true;
     }
+    // Case-insensitive volumes: another spelling of `base` is the same directory while the strings differ. Compare
+    // filesystem identity of `base` with `candidate` and every existing ancestor; any identity-check error fails closed.
+    std::error_code bec;
+    const bool baseExists = std::filesystem::exists(base, bec);
+    if (bec) return true;
+    if (!baseExists) return false;
+    for (std::filesystem::path p = normalize(candidate);; p = p.parent_path()) {
+        std::error_code eec;
+        const bool exists = std::filesystem::exists(p, eec);
+        if (eec) return true;
+        if (exists) {
+            std::error_code qec;
+            const bool same = std::filesystem::equivalent(p, base, qec);
+            if (qec || same) return true;
+        }
+        if (!p.has_relative_path()) break;   // reached the root
+    }
+    return false;
+}
+
+// A primary output leaf only has to be a single, safe directory entry; any other UTF-8 name is kept verbatim.
+inline bool isSafeOutputLeaf(const std::string& leaf) {
+    if (leaf.empty() || leaf == "." || leaf == "..") return false;
+    for (unsigned char c : leaf) {
+        if (c == '/' || c == '\\' || c < 0x20u || c == 0x7Fu) return false;
+    }
+#ifdef _WIN32
+    // Windows-only rules: forbidden characters (':' would address an NTFS alternate data stream), trailing space/dot
+    // (silently stripped by Win32, so the file would land under a different name), and reserved device names.
+    for (unsigned char c : leaf) {
+        if (c == '<' || c == '>' || c == ':' || c == '"' || c == '|' || c == '?' || c == '*') return false;
+    }
+    if (leaf.back() == ' ' || leaf.back() == '.') return false;
+    // Conservative: a stem ending in space/dot ("name .stg") is trimmed or mis-handled by many Windows shells/tools.
+    const size_t lastDot = leaf.rfind('.');
+    if (lastDot != std::string::npos && lastDot > 0u && (leaf[lastDot - 1u] == ' ' || leaf[lastDot - 1u] == '.')) {
+        return false;
+    }
+    const std::string stem = toLowerAscii(leaf.substr(0, leaf.find('.')));
+    std::string base = stem;
+    while (!base.empty() && base.back() == ' ') base.pop_back();   // "CON .stg" also opens the device
+    if (base == "con" || base == "prn" || base == "aux" || base == "nul") return false;
+    if (base.size() == 4u && (base.compare(0, 3, "com") == 0 || base.compare(0, 3, "lpt") == 0) &&
+        base[3] >= '1' && base[3] <= '9') {
+        return false;
+    }
+#endif
     return true;
+}
+
+// Asks the destination filesystem itself whether two planned leaf names are one directory entry (case folding,
+// Unicode normalization): each leaf is created exclusively in a fresh scratch folder inside destDir, then removed.
+// Returns false with `err` set on an alias or on any probe error (fail closed).
+#ifndef _WIN32
+// One name-probe entry this invocation created, with the identity it had at creation.
+struct ProbeEntry {
+    std::string name;
+    dev_t       dev = 0;
+    ino_t       ino = 0;
+    bool        haveId = false;
+};
+
+// Removes only probe entries whose current (dev, ino, regular-file) identity still matches what this invocation
+// created, then rmdirs the scratch dir. Anything unexpected is preserved and reported in cleanupErr.
+// Returns true on an identity mismatch (moved/replaced scratch dir or swapped entry): the pathnames may then name
+// something unrelated, so callers must not recommend removing them.
+inline bool cleanupNameProbeEntries(int dfd, const std::string& probePath, const struct stat& probeId,
+                                    const std::vector<ProbeEntry>& created, std::string& cleanupErr) {
+    struct stat nowId {};
+    const bool sameDir = ::lstat(probePath.c_str(), &nowId) == 0 && S_ISDIR(nowId.st_mode) &&
+                         nowId.st_dev == probeId.st_dev && nowId.st_ino == probeId.st_ino;
+    if (!sameDir) {
+        cleanupErr += "; name-probe folder moved or replaced, nothing removed; uncertain residue:";
+        for (const auto& c : created) cleanupErr += " " + probePath + "/" + c.name;
+        return true;
+    }
+    bool allRemoved = true, mismatch = false;
+    for (const auto& c : created) {
+        struct stat st {};
+        if (::fstatat(dfd, c.name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (errno == ENOENT) continue;   // already gone
+            allRemoved = false;
+            cleanupErr += "; cannot verify " + probePath + "/" + c.name + " (" + std::strerror(errno) + "), preserved";
+            continue;
+        }
+        if (!c.haveId || !S_ISREG(st.st_mode) || st.st_dev != c.dev || st.st_ino != c.ino) {
+            allRemoved = false;
+            mismatch = true;
+            cleanupErr += "; unexpected entry " + probePath + "/" + c.name + " (identity changed), preserved";
+            continue;
+        }
+        if (::unlinkat(dfd, c.name.c_str(), 0) != 0 && errno != ENOENT) {
+            allRemoved = false;
+            cleanupErr += "; unlink " + probePath + "/" + c.name + " failed (" + std::strerror(errno) + ")";
+        }
+    }
+    if (allRemoved && ::rmdir(probePath.c_str()) != 0) {
+        cleanupErr += "; rmdir failed (" + std::string(std::strerror(errno)) + ")";
+    }
+    return mismatch;
+}
+#endif
+
+inline bool probeDestinationNameAliases(const std::filesystem::path& destDir,
+                                        const std::vector<std::filesystem::path>& leafPaths, std::string& err,
+                                        const std::function<void(const std::string& probePath)>& beforeCleanupForTesting = {}) {
+    namespace fs = std::filesystem;
+    // POSIX: private scratch dir; only entries this call created are removed, each identity-verified first. Windows: no
+    // disk access at all (in-memory ordinal case-folded comparison). No pathname remove_all anywhere.
+    bool ok = true;
+    bool identityMismatch = false;   // never recommend removing a pathname that may now name something else
+    std::string cleanupErr;
+#ifdef _WIN32
+    // No scratch directory on Windows (no create->open provenance gap, no residue). Names stay native UTF-16 end to end
+    // (path::wstring, never a narrow/ANSI round-trip) and are compared with the OS's ordinal case-insensitive
+    // comparison, which matches NTFS/FAT/exFAT name aliasing. Comparator errors fail closed.
+    (void)beforeCleanupForTesting;
+    (void)identityMismatch;
+    const std::string probePath;
+    const auto u8 = [](const std::filesystem::path& p) { return pathStr(p); };
+    std::vector<std::wstring> wide;
+    for (const auto& lp : leafPaths) wide.push_back(lp.filename().wstring());
+    for (size_t i = 0; i < wide.size() && ok; ++i) {
+        // 8.3 short names (e.g. FILENA~1.STG) can alias a different long name in the same folder without any case
+        // match; '~' is required in every generated short name, so refuse it whenever names could collide.
+        if (wide.size() >= 2u && wide[i].find(L'~') != std::wstring::npos) {
+            ok = false;
+            err = "Refused: output name '" + u8(leafPaths[i]) +
+                  "' contains '~' and could be a Windows 8.3 short-name alias of another output in this batch";
+            break;
+        }
+        for (size_t j = 0; j < i; ++j) {
+            const int cmp = ::CompareStringOrdinal(wide[j].c_str(), -1, wide[i].c_str(), -1, TRUE);
+            const DWORD cmpErr = ::GetLastError();   // captured before any allocation can reset it
+            if (cmp == 0) {
+                ok = false;
+                err = "Refused: cannot compare output names '" + u8(leafPaths[j]) + "' and '" + u8(leafPaths[i]) +
+                      "' (Win32 error " + std::to_string(cmpErr) + ")";
+                break;
+            }
+            if (cmp != CSTR_LESS_THAN && cmp != CSTR_GREATER_THAN) {   // CSTR_EQUAL or anything unexpected
+                ok = false;
+                err = "Refused: '" + u8(leafPaths[j]) + "' and '" + u8(leafPaths[i]) +
+                      "' are the same file name on the destination volume (case/Unicode alias)";
+                break;
+            }
+            // Existing entries: two planned names that already resolve to one file are aliases however they are spelled.
+            std::error_code e1, e2, eq;
+            const fs::path pj = destDir / leafPaths[j].filename(), pi = destDir / leafPaths[i].filename();
+            if (fs::exists(pj, e1) && fs::exists(pi, e2) && fs::equivalent(pj, pi, eq) && !eq) {
+                ok = false;
+                err = "Refused: '" + u8(leafPaths[j]) + "' and '" + u8(leafPaths[i]) +
+                      "' already name the same file on the destination volume (alias)";
+                break;
+            }
+        }
+    }
+#else
+    std::vector<std::string> leaves;
+    for (const auto& lp : leafPaths) leaves.push_back(lp.string());
+    std::string tmpl = (destDir / ".aiarr_name_probe_XXXXXX").string();
+    std::vector<char> buf(tmpl.begin(), tmpl.end());
+    buf.push_back('\0');
+    if (::mkdtemp(buf.data()) == nullptr) {   // mkdtemp creates exclusively with mode 0700
+        err = "Refused: cannot create a name-probe folder in " + pathStr(destDir) + ": " + std::strerror(errno);
+        return false;
+    }
+    const std::string probePath(buf.data());
+    struct stat probeId {};
+    const int dfd = ::open(probePath.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0 || ::fstat(dfd, &probeId) != 0) {
+        const int e = errno;
+        if (dfd >= 0) ::close(dfd);
+        err = "Refused: cannot open name-probe folder: " + std::string(std::strerror(e)) +
+              " [probe cleanup incomplete; former scratch path unverified (inspect contents manually; do not blindly"
+              " remove): " + probePath + "]";
+        return false;
+    }
+    std::vector<ProbeEntry> created;   // only names this invocation created
+    for (size_t i = 0; i < leaves.size() && ok; ++i) {
+        const int fd = ::openat(dfd, leaves[i].c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+            struct stat st {};
+            ProbeEntry pe;
+            pe.name = leaves[i];
+            pe.haveId = ::fstat(fd, &st) == 0;
+            const int se = errno;
+            ::close(fd);
+            if (pe.haveId) {
+                pe.dev = st.st_dev;
+                pe.ino = st.st_ino;
+            } else {
+                ok = false;
+                err = "Refused: cannot stat probe entry '" + leaves[i] + "': " + std::strerror(se);
+            }
+            created.push_back(pe);
+            continue;
+        }
+        const int e = errno;
+        ok = false;
+        if (e == EEXIST) {
+            std::string other = "an earlier output";
+            struct stat st {};
+            if (::fstatat(dfd, leaves[i].c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
+                for (const auto& c : created) {
+                    if (c.haveId && c.dev == st.st_dev && c.ino == st.st_ino) { other = c.name; break; }
+                }
+            }
+            err = "Refused: '" + other + "' and '" + leaves[i] +
+                  "' are the same file name on the destination volume (case/Unicode alias)";
+        } else {
+            err = "Refused: cannot probe output name '" + leaves[i] + "': " + std::strerror(e);
+        }
+    }
+    if (beforeCleanupForTesting) beforeCleanupForTesting(probePath);
+    identityMismatch = cleanupNameProbeEntries(dfd, probePath, probeId, created, cleanupErr);
+    ::close(dfd);
+#endif
+    if (!cleanupErr.empty()) {
+        if (ok) err = "Refused: cannot remove name-probe folder";
+        // Never advise deleting the scratch path: its contents/ownership are unverified once cleanup fails.
+        err += " [name-probe cleanup failed" + cleanupErr + "; probe cleanup incomplete; former scratch path unverified" +
+               (identityMismatch ? std::string(" (identity mismatch)") : std::string()) +
+               " (inspect contents manually; do not blindly remove): " + probePath + "]";
+        ok = false;
+    }
+    return ok;
 }
 
 } // namespace conv_detail
@@ -1103,6 +1387,20 @@ inline const char* exportStatusLabel(ExportStatus s) noexcept {
     return "NONE";
 }
 
+// Native .stg status labels. The structural-success label is reserved for an actual validated publication.
+inline constexpr const char* kNativeLabelRequested = "NATIVE_PA5X_STG_REQUESTED";
+inline constexpr const char* kNativeLabelCancelled = "CANCELLED";
+inline constexpr const char* kNativeLabelRejected = "REJECTED / NOT_PUBLISHED";
+inline constexpr const char* kNativeLabelRollbackIncomplete = "FAILED / ROLLBACK_INCOMPLETE";
+
+// Per-item native batch evidence, parallel to StyleConvertSnapshot::batch_items.
+struct NativeBatchItemEvidence {
+    bool        nf06_executed = false;       // NF-06 resource resolution actually ran for this item
+    std::string native_error_code;           // bridge error name when the native gate rejected the item
+    bool        rollback_incomplete = false; // structured publisher outcome: a failed rollback left files behind
+    std::vector<std::string> retained_recovery_paths;  // exact files left on disk for manual recovery
+};
+
 struct StyleConvertSnapshot {
     bool        running = false;
     bool        finished = false;
@@ -1162,6 +1460,8 @@ struct StyleConvertSnapshot {
     size_t                   gm2_fallback_tracks = 0;
     size_t                   blocked_user_bank_tracks = 0;
     size_t                   invalid_sound_tracks = 0;
+    // True only when NF-06 resource resolution actually ran; false means the counts above are from a stage never reached.
+    bool                     nf06_executed = false;
 
     // NF-12A Section 4 Template Compatibility Audit telemetry
     bool                     template_compatibility_audited = false;
@@ -1176,6 +1476,10 @@ struct StyleConvertSnapshot {
     uint32_t    batch_failed = 0;
     uint32_t    batch_skipped_unsupported = 0;
     uint32_t    batch_cancelled_remaining = 0;
+    std::vector<exporters::korg::BatchItemSummary> batch_items;   // per-item outcome, in sorted discovery order
+    std::vector<NativeBatchItemEvidence> batch_item_evidence;     // parallel to batch_items
+    bool        rollback_incomplete = false;                      // any publication left files after a failed rollback
+    std::vector<std::string> rollback_retained_paths;             // files left on disk by an incomplete rollback
 };
 
 class StyleConverterController {
@@ -1190,6 +1494,15 @@ public:
 
     StyleConverterController(const StyleConverterController&) = delete;
     StyleConverterController& operator=(const StyleConverterController&) = delete;
+
+    // Test-only fault injection for the native transactional publisher; never set in production. Synchronized
+    // under mu_; refused (returns false) while a run is active. start() captures a per-run copy for the worker.
+    bool setPublishHooksForTesting(conv_detail::TransactionalPublishHooks hooks) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (running_.load(std::memory_order_acquire)) return false;
+        publish_hooks_ = std::move(hooks);
+        return true;
+    }
 
     bool isRunning() const noexcept {
         return running_.load(std::memory_order_acquire);
@@ -1311,7 +1624,9 @@ public:
                 snap_.error = preErr;
                 snap_.summary_report_text = "Conversion refused: " + preErr + "\n";
                 if (isNativeStg) {
-                    snap_.epistemic_label = media::panative::kBridgeEpistemicLabel;
+                    snap_.epistemic_label = kNativeLabelRejected;
+                    snap_.status_banner = std::string(kNativeLabelRejected) +
+                                          " | hardwareVerified=false | l3Status=NOT_TESTED | NATIVE_SOUND_WRITE_HOLD=ACTIVE";
                     snap_.hardware_verified = false;
                     snap_.l3_status = media::panative::kBridgeL3Status;
                     snap_.native_sound_write_hold_active = true;
@@ -1327,6 +1642,7 @@ public:
         {
             std::lock_guard<std::mutex> lk(mu_);
             snap_ = StyleConvertSnapshot{};
+            run_hooks_ = publish_hooks_;   // immutable per-run copy, published to the worker by thread creation
             snap_.running = true;
             snap_.finished = false;
             snap_.batch_mode = effReq.batch_mode;
@@ -1338,12 +1654,12 @@ public:
             snap_.target_export_notice = nonPa5xExportNotice(effReq.target);
             snap_.output_dir = effReq.output_dir;
             if (isNativeStg) {
-                snap_.epistemic_label = media::panative::kBridgeEpistemicLabel;
+                snap_.epistemic_label = kNativeLabelRequested;
                 snap_.hardware_verified = false;
                 snap_.l3_status = media::panative::kBridgeL3Status;
                 snap_.native_sound_write_hold_active = true;
                 snap_.status_banner =
-                    "STRUCTURALLY VALID - NOT VERIFIED ON A PA5X | hardwareVerified=false | l3Status=NOT_TESTED | NATIVE_SOUND_WRITE_HOLD=ACTIVE";
+                    "IN_PROGRESS | hardwareVerified=false | l3Status=NOT_TESTED | NATIVE_SOUND_WRITE_HOLD=ACTIVE";
             }
         }
         if (on_update) on_update();
@@ -1383,6 +1699,10 @@ private:
         size_t gm2_fallback_tracks = 0;
         size_t blocked_user_bank_tracks = 0;
         size_t invalid_sound_tracks = 0;
+        bool nf06_executed = false;
+        std::string native_error_code;
+        bool rollback_incomplete = false;
+        std::vector<std::string> retained_recovery_paths;
         bool template_compatibility_audited = false;
         bool template_compatibility_ok = false;
         std::string template_compatibility_summary;
@@ -1390,6 +1710,22 @@ private:
         std::vector<std::string> template_blocked_families;
         std::vector<std::string> template_blocking_reasons;
     };
+
+    // Caller holds mu_. The structural-success label is stamped only when at least one item was actually published.
+    void setNativeBatchLabelLocked(const StyleConvertRequest& req, uint32_t succeeded, bool cancelled, bool rollbackIncomplete) {
+        if (req.output_format != ExportOutputFormat::NativePa5xStg) return;
+        // A cancelled batch is CANCELLED in aggregate even if some items were published (per-item records keep detail).
+        const char* label = rollbackIncomplete && (cancelled || succeeded == 0u) ? kNativeLabelRollbackIncomplete
+                            : cancelled                                         ? kNativeLabelCancelled
+                            : succeeded > 0u                                    ? media::panative::kBridgeEpistemicLabel
+                                                                                : kNativeLabelRejected;
+        snap_.epistemic_label = label;
+        snap_.rollback_incomplete = rollbackIncomplete;
+        const bool rbHidden = rollbackIncomplete && !cancelled && succeeded > 0u;
+        snap_.status_banner = std::string(label) + (rbHidden ? " | ROLLBACK_INCOMPLETE on some items" : "") +
+                              (cancelled && succeeded > 0u ? " | " + std::to_string(succeeded) + " item(s) published before cancel" : "") +
+                              " | hardwareVerified=false | l3Status=NOT_TESTED | NATIVE_SOUND_WRITE_HOLD=ACTIVE";
+    }
 
     void joinWorker() {
         if (worker_.joinable()) {
@@ -1410,7 +1746,8 @@ private:
                                 const std::filesystem::path& diagDir,
                                 const StyleConvertRequest& req,
                                 bool updateDetailedStage,
-                                const ProgressCallback& cb) {
+                                const ProgressCallback& cb,
+                                const std::vector<std::filesystem::path>& publishedEarlierInBatch = {}) {
         using namespace exporters::korg;
         SingleExecResult out{};
         const std::string baseName = inputPath.filename().string();
@@ -1542,7 +1879,7 @@ private:
 
         if (req.output_format == ExportOutputFormat::NativePa5xStg) {
             setStage("Resolving factory sounds & building Native Pa5X .stg...", 0.80);
-            out.epistemic_label = media::panative::kBridgeEpistemicLabel;
+            out.epistemic_label = kNativeLabelRequested;
             out.native_sound_write_hold_active = true;
             out.effective_mode_label = effModeStr;
             out.gate_decision_label = gateStr;
@@ -1572,7 +1909,7 @@ private:
             }
 
             const auto bridgeRes = media::panative::exportKorgStyleToNativeStg(*styleToWrite, mapped.report, bridgeOpts);
-            out.epistemic_label = bridgeRes.summary.epistemicLabel;
+            out.epistemic_label = bridgeRes.ok() ? bridgeRes.summary.epistemicLabel : std::string(kNativeLabelRejected);
             out.native_sound_write_hold_active = bridgeRes.summary.nativeSoundWriteHoldActive;
             out.unresolved_blockers = bridgeRes.summary.unresolvedBlockers;
             out.resource_manifest_json = bridgeRes.resourceManifestJson;
@@ -1581,6 +1918,7 @@ private:
             out.gm2_fallback_tracks = bridgeRes.resourceManifest.gm2FallbackCount;
             out.blocked_user_bank_tracks = bridgeRes.resourceManifest.blockedUserBankCount;
             out.invalid_sound_tracks = bridgeRes.resourceManifest.invalidCount;
+            out.nf06_executed = bridgeRes.resourceManifest.totalActiveTracks > 0u;
             out.template_compatibility_audited = bridgeRes.templateCompatibility.audited;
             out.template_compatibility_ok = bridgeRes.templateCompatibility.compatible;
             if (bridgeRes.templateCompatibility.audited) {
@@ -1590,22 +1928,42 @@ private:
                 out.template_blocked_families = bridgeRes.templateCompatibility.blockedFamilyNames;
                 out.template_blocking_reasons = bridgeRes.templateCompatibility.blockingReasons;
             }
+            // Reports embed the structural label even when the bridge rejects: never surface it then.
+            auto scrubRejected = [](std::string t) {
+                return conv_detail::replaceAllCopy(conv_detail::replaceAllCopy(std::move(t), media::panative::kBridgeEpistemicLabel,
+                                                                               kNativeLabelRejected),
+                                                   "STRUCTURALLY VALID", kNativeLabelRejected);
+            };
+            if (!bridgeRes.ok()) {
+                for (std::string* t : {&out.resource_manifest_json, &out.resource_manifest_text,
+                                       &out.template_compatibility_summary, &out.template_compatibility_json}) {
+                    *t = scrubRejected(std::move(*t));
+                }
+            }
 
+            // Status line is chosen per outcome: a rejected/unpublished export never carries the structural-success label.
+            // out.epistemic_label holds the outcome label (structural label only after a validated publication).
+            auto nsumHead = [&]() {
+                return "# Native Pa5X .stg Export Summary\n\n- **Input:** `" + baseName + "`\n- **Epistemic Status:** `" +
+                       out.epistemic_label + "`\n";
+            };
             std::ostringstream nsum;
-            nsum << "# Native Pa5X .stg Export Summary\n\n";
-            nsum << "- **Input:** `" << baseName << "`\n";
-            nsum << "- **Epistemic Status:** `" << out.epistemic_label << "`\n";
             nsum << "- **Hardware Verified:** `false` | **L3 Status:** `NOT_TESTED` | **NATIVE_SOUND_WRITE_HOLD:** `ACTIVE`\n";
             nsum << "- **Emit Mode:** `"
                  << (bridgeRes.summary.emitMode == media::panative::NativeStgEmitMode::TemplatePatcher
                          ? "TemplatePatcher (NF-12A strict compatibility enforced)"
                          : "StructuralBuilder")
                  << "`\n";
-            nsum << "- **NF-06 Resource Resolution:** activeTracks=" << bridgeRes.resourceManifest.totalActiveTracks
-                 << ", factoryCatalog=" << out.factory_catalog_tracks
-                 << ", gm2Fallback=" << out.gm2_fallback_tracks
-                 << ", blockedUserBank=" << out.blocked_user_bank_tracks
-                 << ", invalid=" << out.invalid_sound_tracks << "\n";
+            if (out.nf06_executed) {
+                nsum << "- **NF-06 Resource Resolution:** activeTracks=" << bridgeRes.resourceManifest.totalActiveTracks
+                     << ", factoryCatalog=" << out.factory_catalog_tracks
+                     << ", gm2Fallback=" << out.gm2_fallback_tracks
+                     << ", blockedUserBank=" << out.blocked_user_bank_tracks
+                     << ", invalid=" << out.invalid_sound_tracks << "\n";
+            } else {
+                nsum << "- **NF-06 Resource Resolution:** not reached — rejected earlier (`nf06Executed=false`)\n";
+            }
+            nsum << "- **Musical Acceptance Gate:** `NOT_RUN` (native .stg path reports structural validation only)\n";
             if (bridgeRes.templateCompatibility.audited) {
                 nsum << "- **NF-12A Template Compatibility Audit:** `" << out.template_compatibility_summary << "`\n";
                 for (const auto& br : out.template_blocking_reasons) {
@@ -1622,13 +1980,14 @@ private:
             if (!bridgeRes.ok()) {
                 out.ok = false;
                 out.status = ExportStatus::Rejected;
+                out.native_error_code = media::panative::bridgeErrorName(bridgeRes.error);
                 out.error = std::string("Native .stg export failed (") +
                             media::panative::bridgeErrorName(bridgeRes.error) + "): " + bridgeRes.message;
                 nsum << "\n**Status:** REJECTED — " << out.error << " (zero .stg file written)\n";
-                out.summary_text = nsum.str();
+                out.summary_text = nsumHead() + nsum.str();
                 out.track_text = out.resource_manifest_text;
                 out.mode_comp_text = out.summary_text;
-                out.edit_sheet_text = mapped.report.style_edit_sheet_md;
+                out.edit_sheet_text = scrubRejected(mapped.report.style_edit_sheet_md);
                 out.manifest.ok = false;
                 out.manifest.error = out.error;
                 return out;
@@ -1646,7 +2005,7 @@ private:
 
             // Prepare complete summary text before transactional publish so any diagnostic summary matches exact outputs.
             std::ostringstream nsumFinal;
-            nsumFinal << nsum.str();
+            nsumFinal << nsumHead() << nsum.str();
             nsumFinal << "- **Output File:** `" << stgTarget.filename().string() << "` (" << bridgeRes.stgBytes.size() << " bytes)\n";
             if (req.emit_diagnostic_midi) {
                 plannedDiagMidPath = conv_detail::deriveOutputSidecarPath(inputPath, sidecarBaseDir, ".diagnostic.mid");
@@ -1675,8 +2034,9 @@ private:
                     out.ok = false;
                     out.status = ExportStatus::Rejected;
                     out.error = "Diagnostic MIDI serialization produced empty bytes (zero files written)";
+                    out.epistemic_label = kNativeLabelRejected;
                     out.stg_path.clear();
-                    out.summary_text = nsum.str() + "\n**Status:** REJECTED — " + out.error + "\n";
+                    out.summary_text = nsumHead() + nsum.str() + "\n**Status:** REJECTED — " + out.error + "\n";
                     out.manifest.ok = false;
                     out.manifest.error = out.error;
                     return out;
@@ -1718,19 +2078,27 @@ private:
             if (!req.stg_template_path.empty()) {
                 protectedInputs.push_back(req.stg_template_path);
             }
+            // Never replace an artifact this batch already published, even with allow_overwrite (identity-checked).
+            protectedInputs.insert(protectedInputs.end(), publishedEarlierInBatch.begin(), publishedEarlierInBatch.end());
 
             std::string pubErr;
             std::vector<std::string> postCommitWarnings;
-            if (!conv_detail::publishFilesTransactional(txFiles, req.allow_overwrite, pubErr, protectedInputs, {}, &postCommitWarnings)) {
+            conv_detail::PublishOutcome pubOutcome;
+            if (!conv_detail::publishFilesTransactional(txFiles, req.allow_overwrite, pubErr, protectedInputs, run_hooks_, &postCommitWarnings, &pubOutcome)) {
                 out.ok = false;
                 out.status = ExportStatus::Rejected;
                 out.error = pubErr.empty() ? "Transactional native .stg publish failed" : pubErr;
+                // Retained backups/temps make the outcome uncertain: never report it as a clean NOT_PUBLISHED.
+                out.rollback_incomplete = pubOutcome.rollbackIncomplete;
+                out.retained_recovery_paths = pubOutcome.retainedRecoveryPaths;
+                out.epistemic_label = out.rollback_incomplete ? kNativeLabelRollbackIncomplete : kNativeLabelRejected;
                 out.stg_path.clear();
                 out.diagnostic_midi_path.clear();
                 out.resource_manifest_path.clear();
                 out.diagnostic_ok = false;
                 out.diagnostic_error = out.error;
-                out.summary_text = nsum.str() + "\n**Status:** REJECTED — " + out.error + "\n";
+                out.summary_text = nsumHead() + nsum.str() + "\n**Status:** " +
+                                   (out.rollback_incomplete ? "FAILED / ROLLBACK_INCOMPLETE" : "REJECTED") + " — " + out.error + "\n";
                 out.manifest.ok = false;
                 out.manifest.error = out.error;
                 return out;
@@ -2080,7 +2448,14 @@ private:
                 snap_.output_stg_path = res.stg_path;
                 snap_.diagnostic_midi_path = res.diagnostic_midi_path;
                 snap_.resource_manifest_path = res.resource_manifest_path;
-                snap_.epistemic_label = res.epistemic_label;
+                const bool isNative = req.output_format == ExportOutputFormat::NativePa5xStg;
+                const char* nativeLabel = res.cancelled ? kNativeLabelCancelled
+                                          : res.ok ? media::panative::kBridgeEpistemicLabel
+                                          : res.rollback_incomplete ? kNativeLabelRollbackIncomplete
+                                                                    : kNativeLabelRejected;
+                snap_.epistemic_label = isNative ? std::string(nativeLabel) : res.epistemic_label;
+                snap_.rollback_incomplete = res.rollback_incomplete;
+                snap_.rollback_retained_paths = res.retained_recovery_paths;
                 snap_.native_sound_write_hold_active = res.native_sound_write_hold_active;
                 snap_.unresolved_blockers = res.unresolved_blockers;
                 snap_.resource_manifest_json = res.resource_manifest_json;
@@ -2089,6 +2464,7 @@ private:
                 snap_.gm2_fallback_tracks = res.gm2_fallback_tracks;
                 snap_.blocked_user_bank_tracks = res.blocked_user_bank_tracks;
                 snap_.invalid_sound_tracks = res.invalid_sound_tracks;
+                snap_.nf06_executed = res.nf06_executed;
                 snap_.template_compatibility_audited = res.template_compatibility_audited;
                 snap_.template_compatibility_ok = res.template_compatibility_ok;
                 snap_.template_compatibility_summary = res.template_compatibility_summary;
@@ -2099,7 +2475,7 @@ private:
                     snap_.hardware_verified = false;
                     snap_.l3_status = media::panative::kBridgeL3Status;
                     snap_.status_banner =
-                        "STRUCTURALLY VALID - NOT VERIFIED ON A PA5X | hardwareVerified=false | l3Status=NOT_TESTED | NATIVE_SOUND_WRITE_HOLD=ACTIVE";
+                        std::string(nativeLabel) + " | hardwareVerified=false | l3Status=NOT_TESTED | NATIVE_SOUND_WRITE_HOLD=ACTIVE";
                 }
                 snap_.status = res.cancelled ? ExportStatus::None
                                              : (res.ok ? res.status : ExportStatus::Rejected);
@@ -2123,11 +2499,23 @@ private:
         std::error_code ec;
         std::vector<std::pair<std::string, std::filesystem::path>> discovered;
         std::vector<BatchUnsupportedFile> unsupported;
-        auto scanEntry = [&](const std::filesystem::directory_entry& de) {
+        // Uncached, error-checked stat of every entry: any entry-level error (e.g. a listable but non-searchable
+        // folder) is returned so discovery refuses instead of silently skipping the entry.
+        std::vector<std::filesystem::path> pending{req.source_path};
+        auto scanEntry = [&](const std::filesystem::directory_entry& de) -> std::string {
             std::error_code eec;
-            if (de.is_symlink(eec) || !de.is_regular_file(eec)) return;
+            const auto lst = std::filesystem::symlink_status(de.path(), eec);
+            if (eec) return de.path().string() + ": " + eec.message();
+            if (std::filesystem::is_symlink(lst)) return {};   // symlinks are never followed (as before)
+            if (std::filesystem::is_directory(lst)) {
+                if (!req.flat_batch) pending.push_back(de.path());
+                return {};
+            }
+            const auto st = std::filesystem::status(de.path(), eec);
+            if (eec) return de.path().string() + ": " + eec.message();
+            if (!std::filesystem::is_regular_file(st)) return {};
             const auto rel = std::filesystem::relative(de.path(), req.source_path, eec);
-            if (eec) return;
+            if (eec) return de.path().string() + ": " + eec.message();
             if (conv_detail::isYamahaStyleExt(de.path())) {
                 discovered.emplace_back(rel.generic_string(), de.path());
             } else {
@@ -2140,14 +2528,43 @@ private:
                     });
                 }
             }
+            return {};
         };
-        if (req.flat_batch) {
-            for (const auto& de : std::filesystem::directory_iterator(req.source_path, ec)) scanEntry(de);
-        } else {
-            for (const auto& de : std::filesystem::recursive_directory_iterator(
-                     req.source_path, std::filesystem::directory_options::skip_permission_denied, ec)) {
-                scanEntry(de);
+        // Any batch refusal before conversion: zero files written, honest native label.
+        auto finishRefused = [&](const std::string& stage, const std::string& error) {
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                snap_.running = false;
+                snap_.finished = true;
+                snap_.ok = false;
+                snap_.status = ExportStatus::Rejected;
+                snap_.stage_text = stage;
+                snap_.error = error;
+                snap_.batch_skipped_unsupported = static_cast<uint32_t>(unsupported.size());
+                snap_.summary_report_text = error + "\n";
+                setNativeBatchLabelLocked(req, 0u, false, false);
             }
+            running_.store(false, std::memory_order_release);
+            notifyUpdate(cb);
+        };
+        // Explicit error-checked traversal: an unreadable folder makes discovery incomplete, which refuses the batch
+        // instead of silently converting a subset. Directory symlinks are not followed (as before).
+        std::string discoveryErr;
+        while (!pending.empty() && discoveryErr.empty()) {
+            const auto dir = pending.back();
+            pending.pop_back();
+            std::error_code dec;
+            std::filesystem::directory_iterator it(dir, dec);
+            for (const std::filesystem::directory_iterator end; !dec && it != end; it.increment(dec)) {
+                discoveryErr = scanEntry(*it);
+                if (!discoveryErr.empty()) break;
+            }
+            if (dec && discoveryErr.empty()) discoveryErr = dir.string() + ": " + dec.message();
+        }
+        if (!discoveryErr.empty()) {
+            finishRefused("Refused: incomplete folder scan",
+                          "Refused: source folder discovery incomplete (" + discoveryErr + "); zero files written");
+            return;
         }
         std::sort(discovered.begin(), discovered.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
         std::sort(unsupported.begin(), unsupported.end(),
@@ -2163,6 +2580,7 @@ private:
                 snap_.error = "No Yamaha style files (.sty/.prs/.sst/.bcs/.pcs/.fps) found in " + req.source_path.string();
                 snap_.batch_skipped_unsupported = static_cast<uint32_t>(unsupported.size());
                 snap_.summary_report_text = snap_.error + "\n";
+                setNativeBatchLabelLocked(req, 0u, false, false);
             }
             running_.store(false, std::memory_order_release);
             notifyUpdate(cb);
@@ -2179,6 +2597,7 @@ private:
                 snap_.stage_text = "Failed";
                 snap_.error = "Cannot create output directory: " + ec.message();
                 snap_.summary_report_text = snap_.error + "\n";
+                setNativeBatchLabelLocked(req, 0u, false, false);
             }
             running_.store(false, std::memory_order_release);
             notifyUpdate(cb);
@@ -2214,11 +2633,23 @@ private:
                         snap_.stage_text = "Refused: duplicate output names";
                         snap_.error = "Refused: '" + ins.first->second + "' and '" + relStr + "' would both export as " + key;
                         snap_.summary_report_text = snap_.error + "\n";
+                        setNativeBatchLabelLocked(req, 0u, false, false);
                     }
                     running_.store(false, std::memory_order_release);
                     notifyUpdate(cb);
                     return;
                 }
+            }
+            // The ASCII fold above misses non-ASCII case and Unicode-normalization aliases: ask the destination volume.
+            std::vector<std::filesystem::path> leaves;
+            for (const auto& entry : discovered) {
+                leaves.push_back(batchNativeStg ? conv_detail::deriveOutputStgPath(entry.second, {})
+                                                : conv_detail::deriveOutputMidPath(entry.second, {}));
+            }
+            std::string aliasErr;
+            if (!conv_detail::probeDestinationNameAliases(req.output_dir, leaves, aliasErr)) {
+                finishRefused("Refused: duplicate output names", aliasErr);
+                return;
             }
         }
 
@@ -2233,12 +2664,14 @@ private:
         batch.p5_target_platform = targetProf.key;
         batch.p5_target_export_notice = targetNotice;
         if (batchNativeStg) {
-            batch.output_format = "NATIVE_PA5X_STG_STRUCTURALLY_VALID_UNVERIFIED_ON_PA5X";
+            batch.output_format = "NATIVE_PA5X_STG_REQUESTED";   // final value is set from the outcome after the loop
         } else if (!targetNotice.empty()) {
             batch.output_format = "TARGET_CAPABILITY_PLAN_ONLY — PA5X_SMF0_FORMAT_EXPORTED";
         }
 
         std::set<std::string> usedStems;
+        std::vector<std::filesystem::path> publishedInBatch;   // every file this batch has published so far
+        std::vector<NativeBatchItemEvidence> batchEvidence;   // parallel to batch.items
         uint32_t cancelledRemaining = 0;
         std::string lastTrackText, lastModeText, lastEditSheet;
         ExportStatus worstItem = ExportStatus::Success;   // REJECTED > REVIEW_REQUIRED > SUCCESS
@@ -2261,24 +2694,33 @@ private:
             }
             notifyUpdate(cb);
 
-            std::string stem;
-            if (!conv_detail::sanitizeStem(std::filesystem::path(relStr), stem)) {
-                BatchItemSummary item{};
-                item.input_relative_path = relStr;
-                item.ok = false;
-                item.error = "Rejected unsafe relative path stem";
-                ++batch.failed;
-                batch.items.push_back(std::move(item));
-                continue;
-            }
-            std::string uniqueStem = stem;
-            for (int suf = 2; !usedStems.insert(uniqueStem).second; ++suf) {
-                uniqueStem = stem + "_" + std::to_string(suf);
-            }
-            const std::filesystem::path itemDiagDir = req.diagnostic_dir / uniqueStem;
             const auto itemOut = batchNativeStg
                                      ? conv_detail::deriveOutputStgPath(fullPath, req.output_dir)
                                      : conv_detail::deriveOutputMidPath(fullPath, req.output_dir);
+            // The primary output keeps the source name verbatim; it only has to be one safe directory entry.
+            if (!conv_detail::isSafeOutputLeaf(conv_detail::pathStr(itemOut.filename()))) {
+                BatchItemSummary item{};
+                item.input_relative_path = relStr;
+                item.ok = false;
+                item.error = "Rejected unsafe output file name";
+                ++batch.failed;
+                batch.items.push_back(std::move(item));
+                batchEvidence.emplace_back();
+                continue;
+            }
+            // Restricted ASCII sanitization applies only to diagnostic subfolder names.
+            std::string uniqueStem;
+            std::filesystem::path itemDiagDir;
+            if (req.diagnostic_export) {
+                std::string stem;
+                if (!conv_detail::sanitizeStem(std::filesystem::path(relStr), stem)) stem = "item_" + std::to_string(i + 1u);
+                uniqueStem = stem;
+                // Reserved by ASCII-lowercased key: case-insensitive volumes must never merge two items' folders.
+                for (int suf = 2; !usedStems.insert(conv_detail::toLowerAscii(uniqueStem)).second; ++suf) {
+                    uniqueStem = stem + "_" + std::to_string(suf);
+                }
+                itemDiagDir = req.diagnostic_dir / uniqueStem;
+            }
             if (!req.allow_overwrite && std::filesystem::exists(itemOut, ec)) {
                 BatchItemSummary item{};
                 item.input_relative_path = relStr;
@@ -2287,10 +2729,29 @@ private:
                 item.error = "Refused to overwrite existing " + itemOut.filename().string();
                 ++batch.failed;
                 batch.items.push_back(std::move(item));
+                batchEvidence.emplace_back();
                 continue;
             }
 
-            const auto res = executeOne(fullPath, req.output_dir, itemDiagDir, req, false, cb);
+            // Same-batch identity guard (all formats): refuse an item whose output resolves to a file published
+            // earlier in this batch (e.g. a Windows 8.3 short-name alias), even with allow_overwrite.
+            bool hitsEarlier = false;
+            for (const auto& prev : publishedInBatch) hitsEarlier = hitsEarlier || conv_detail::samePath(itemOut, prev);
+            if (hitsEarlier) {
+                BatchItemSummary item{};
+                item.input_relative_path = relStr;
+                item.output_subdir = itemOut.filename().string();
+                item.ok = false;
+                item.error = "Refused: " + itemOut.filename().string() + " would overwrite an output published earlier in this batch";
+                ++batch.failed;
+                batch.items.push_back(std::move(item));
+                batchEvidence.emplace_back();
+                continue;
+            }
+            const auto res = executeOne(fullPath, req.output_dir, itemDiagDir, req, false, cb, publishedInBatch);
+            for (const auto* pp : {&res.stg_path, &res.mid_path, &res.diagnostic_midi_path, &res.resource_manifest_path}) {
+                if (res.ok && !pp->empty()) publishedInBatch.push_back(*pp);
+            }
             if (res.cancelled) {
                 cancelledRemaining = static_cast<uint32_t>(discovered.size() - i);
                 break;
@@ -2346,8 +2807,26 @@ private:
                 }
             }
             batch.items.push_back(std::move(item));
+            batchEvidence.push_back({res.nf06_executed, res.native_error_code, res.rollback_incomplete,
+                                     res.retained_recovery_paths});
         }
 
+        bool anyNf06 = false, anyRollbackIncomplete = false;
+        std::vector<std::string> retainedPaths;
+        for (const auto& ev : batchEvidence) {
+            anyNf06 = anyNf06 || ev.nf06_executed;
+            anyRollbackIncomplete = anyRollbackIncomplete || ev.rollback_incomplete;
+            retainedPaths.insert(retainedPaths.end(), ev.retained_recovery_paths.begin(), ev.retained_recovery_paths.end());
+        }
+        const bool wasCancelled = (cancelledRemaining > 0u) || cancelled();
+        if (batchNativeStg) {
+            batch.output_format = anyRollbackIncomplete && (wasCancelled || batch.succeeded == 0u)
+                                      ? "NATIVE_PA5X_STG_FAILED_ROLLBACK_INCOMPLETE"
+                                  : wasCancelled           ? "NATIVE_PA5X_STG_CANCELLED"
+                                  : batch.succeeded > 0u   ? "NATIVE_PA5X_STG_STRUCTURALLY_VALID_UNVERIFIED_ON_PA5X"
+                                  : anyRollbackIncomplete  ? "NATIVE_PA5X_STG_FAILED_ROLLBACK_INCOMPLETE"
+                                                           : "NATIVE_PA5X_STG_REJECTED_NOT_PUBLISHED";
+        }
         const std::string batchJson = formatBatchManifestJson(batch);
         const std::string batchMd   = formatBatchSummaryMd(batch);
         // Batch summaries are diagnostics: they exist on disk only in the isolated diagnostic folder.
@@ -2365,7 +2844,6 @@ private:
                 batchWriteErr = "Diagnostic batch summary could not be written";
         }
 
-        const bool wasCancelled = (cancelledRemaining > 0u) || cancelled();
         {
             std::lock_guard<std::mutex> lk(mu_);
             snap_.running = false;
@@ -2386,6 +2864,12 @@ private:
             snap_.batch_failed = batch.failed;
             snap_.batch_skipped_unsupported = batch.skipped_unsupported_count;
             snap_.batch_cancelled_remaining = cancelledRemaining;
+            snap_.batch_items = batch.items;
+            snap_.batch_item_evidence = batchEvidence;
+            snap_.nf06_executed = anyNf06;
+            snap_.rollback_incomplete = anyRollbackIncomplete;
+            snap_.rollback_retained_paths = retainedPaths;
+            setNativeBatchLabelLocked(req, batch.succeeded, wasCancelled, anyRollbackIncomplete);
             snap_.warnings = batchWarnings;
             snap_.status = batch.succeeded == 0u && !wasCancelled ? ExportStatus::Rejected
                            : (batch.failed > 0u || wasCancelled || worstItem != ExportStatus::Success)
@@ -2406,6 +2890,8 @@ private:
         notifyUpdate(cb);
     }
 
+    conv_detail::TransactionalPublishHooks publish_hooks_;   // fault injection for tests only; empty in production (guarded by mu_)
+    conv_detail::TransactionalPublishHooks run_hooks_;       // per-run copy; written under mu_ in start() before the worker exists
     mutable std::mutex mu_;
     StyleConvertSnapshot snap_;
     std::atomic<bool> running_{false};

@@ -3,6 +3,7 @@
 
 // Dual-include order verification (Order B: pa5x_sound_matcher.h -> timbre_profiler.h + Track A read-only adapter).
 #include "exporters/korg/pa5x_sound_matcher.h"
+#include "exporters/korg/conversion_manifest.h"
 #include "exporters/korg/target_kst_drum_adapter.h"
 #include "exporters/korg/timbre_profiler.h"
 #include "exporters/korg/cv_splitter.h"
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <limits>
+#include <locale>
 #include <map>
 #include <set>
 #include <sstream>
@@ -82,10 +84,176 @@ struct MockTargetOccupancyMap {
     MockPartialInspect partialInspect;
 };
 
+struct GroupedNumbers : std::numpunct<char> {
+    std::string do_grouping() const override { return "\1"; }
+};
+
+void testExp15SourceFamilyHint() {
+    using ai_arranger::uasf::MidiEventType;
+    using ai_arranger::uasf::SectionDefinition;
+    using ai_arranger::uasf::StyleDefinition;
+    using ai_arranger::uasf::TrackDefinition;
+
+    constexpr uint8_t channel = 13;
+    const std::vector<NoteSpan> chord{{0, 1680, 48}, {0, 1680, 52}, {0, 1680, 55}};
+    const auto profile = profileTrackTimbre(66, 7, 122, "Part 3", TrackRole::Accompaniment,
+                                            chord, {}, channel, channel);
+    SoundMatchOptions matchOptions;
+    matchOptions.enable_factory_catalog = true;
+    matchOptions.enable_gm2_family_fallback = true;
+    const auto match = matchTrackSound(profile, {}, nullptr, matchOptions);
+    TEST("EXP15 sustained chord supplies the matcher with the Strings hint",
+         std::string_view(match.sourceFamilyHint()) == "Strings");
+
+    TrackDefinition track;
+    track.name = "Part 3";
+    track.midi_channel = channel;
+    track.events = {
+        {MidiEventType::ControlChange, channel, 0, 66, 0},
+        {MidiEventType::ControlChange, channel, 32, 7, 0},
+        {MidiEventType::ProgramChange, channel, 122, 0, 0},
+    };
+    for (const auto& note : chord) {
+        track.events.push_back({MidiEventType::NoteOn, channel, note.pitch, 90, note.on_tick});
+    }
+    for (const auto& note : chord) {
+        track.events.push_back({MidiEventType::NoteOff, channel, note.pitch, 0, note.off_tick});
+    }
+    SectionDefinition section;
+    section.type = SectionType::Main1;
+    section.bars = 1;
+    section.resolution = 480;
+    section.beats_per_bar = 4;
+    section.beat_note = 4;
+    section.tracks.push_back(track);
+    StyleDefinition source;
+    source.tempo_bpm = 120;
+    source.resolution = 480;
+    source.sections.push_back(section);
+
+    const auto mapped = mapToKorg(source, MapOptions::referenceTranslatorV1());
+    TEST("EXP15 exported TrackRow retains the matcher's Strings hint",
+         mapped.ok && mapped.report.tracks.size() == 1 &&
+         mapped.report.tracks.front().sourceFamilyHint == TimbreFamily::Strings);
+    const auto manifest = buildConversionManifest("EXP15.sty", 0, "", {}, mapped.report, mapped.style, {}, 0, {});
+    TEST("EXP15 manifest track and JSON retain the matcher's Strings hint",
+         manifest.track_resolutions.size() == 1 &&
+         manifest.track_resolutions.front().sourceFamilyHint == match.sourceFamilyHint() &&
+         formatConversionManifestJson(manifest).find("\"sourceFamilyHint\": \"Strings\"") != std::string::npos);
+}
+
+void testFallbackLineage() {
+    const std::vector<NoteSpan> sustainedChord{{0, 1680, 48}, {0, 1680, 52}, {0, 1680, 55}};
+    struct Case {
+        int msb, lsb, pc;
+        const char* name;
+        TrackRole role;
+        uint8_t channel;
+        SoundRef target;
+        const char* lineage;
+        bool catalog;
+    };
+    const Case cases[] = {
+        {65, 12, 45, "Track 1", TrackRole::Accompaniment, 11, {121, 0, 0}, "GM2_FAMILY_FALLBACK", false},
+        {71, 33, 99, "CustomSy", TrackRole::Accompaniment, 12, {121, 0, 0}, "GM2_FAMILY_FALLBACK", false},
+        {66, 7, 122, "Part 3", TrackRole::Accompaniment, 13, {121, 0, 48}, "GM2_FAMILY_FALLBACK", false},
+        {0, 0, 125, "Track 4", TrackRole::Accompaniment, 14, {121, 0, 0}, "GM2_FAMILY_FALLBACK", false},
+        {-1, -1, -1, "User 5", TrackRole::Accompaniment, 15, {121, 0, 0}, "GM2_FAMILY_FALLBACK", false},
+        {0, 0, 88, "Bell", TrackRole::Accompaniment, 15, {121, 0, 11}, "GM2_FAMILY_FALLBACK", true},
+        {62, 100, 1, "Rhythm1", TrackRole::Drum, kDrumCh, {120, 0, 100}, "APPROX_SAME_FAMILY", true},
+        {63, 60, 23, "MegaBass", TrackRole::Bass, kBassCh, {121, 29, 33}, "APPROX_SAME_FAMILY", true},
+        {63, 120, 21, "MegaGtr", TrackRole::Chord, 12, {121, 47, 25}, "APPROX_SAME_FAMILY", true},
+    };
+    const std::vector<NoteSpan> noNotes;
+    SoundMatchOptions options;
+    options.enable_factory_catalog = true;
+    options.enable_gm2_family_fallback = true;
+    Report report;
+    for (const auto& c : cases) {
+        const bool conflict = c.msb == 0 && c.pc == 88;
+        const auto profile = profileTrackTimbre(c.msb, c.lsb, c.pc, c.name, c.role,
+                                                c.pc == 122 ? sustainedChord : noNotes,
+                                                {}, c.channel, c.channel);
+        const auto match = matchTrackSound(profile, {}, nullptr, options);
+        TEST(c.name, match.selected && matcher_detail::soundRefEquals(*match.selected, c.target) &&
+                     std::string_view(match.lineageKind()) == c.lineage &&
+                     match.targetCatalogAddress().has_value() == c.catalog &&
+                     match.isFallbackLandingOnCatalogAddress() == c.catalog &&
+                     match.hasSourceSignalConflict() == conflict);
+        if (conflict) {
+            TEST("P3_01 conflict keeps confidence 32 and the bell family hint",
+                 profile.confidence == 32 && std::string_view(match.sourceFamilyHint()) == "Mallet / Chromatic Perc");
+        }
+        TrackRow row;
+        row.korg_ch = c.channel;
+        row.role = c.role;
+        row.name = c.name;
+        row.msb = c.msb;
+        row.lsb = c.lsb;
+        row.pc = c.pc;
+        row.match_status = match.lineageKind();
+        row.family_conflict = match.hasSourceSignalConflict();
+        if (match.selected) {
+            row.target_msb = match.selected->msb;
+            row.target_lsb = match.selected->lsb;
+            row.target_pc = match.selected->pc;
+        }
+        report.tracks.push_back(row);
+        if (report.tracks.size() == 5) {
+            const auto exp15 = buildConversionManifest("EXP15.sty", 0, "", {}, report, {}, {}, 0, {});
+            TEST("EXP15 manifests five GM2 fallback tracks and no catalog landing",
+                 exp15.track_resolutions.size() == 5 && exp15.gm2FallbackTrackCount == 5 &&
+                 exp15.sourceSignalConflictTrackCount == 0 && exp15.fallbackToCatalogAddressTrackCount == 0 &&
+                 exp15.approxSameFamilyTrackCount == 0 && exp15.exactCatalogTrackCount == 0 &&
+                 exp15.verifiedSemanticTrackCount == 0);
+        }
+    }
+
+    for (const char* lineage : {"EXACT_CATALOG", "VERIFIED_SEMANTIC"}) {
+        auto row = report.tracks[5];
+        row.match_status = lineage;
+        row.family_conflict = false;
+        report.tracks.push_back(row);
+    }
+    const auto combined = buildConversionManifest("synthetic.sty", 0, "", {}, report, {}, {}, 0, {});
+    const auto& bell = combined.track_resolutions[5];
+    TEST("P3_01 manifest preserves lineage, conflict, family and catalog address",
+         bell.lineageKind == "GM2_FAMILY_FALLBACK" && bell.hasSourceSignalConflict &&
+         bell.sourceFamilyHint == "Mallet / Chromatic Perc" && bell.isFallbackLandingOnCatalogAddress &&
+         bell.targetCatalogAddress && matcher_detail::soundRefEquals(*bell.targetCatalogAddress, {121, 0, 11}));
+    TEST("shared catalog address preserves exact and semantic lineages and counters",
+         combined.exactCatalogTrackCount == 1 && combined.verifiedSemanticTrackCount == 1 &&
+         combined.fallbackToCatalogAddressTrackCount == 4 &&
+         !combined.track_resolutions[9].isFallbackLandingOnCatalogAddress &&
+         !combined.track_resolutions[10].isFallbackLandingOnCatalogAddress);
+    const auto json = formatConversionManifestJson(combined);
+    const auto originalLocale = std::locale();
+    std::locale::global(std::locale(originalLocale, new GroupedNumbers));
+    const auto localizedJson = formatConversionManifestJson(combined);
+    std::locale::global(originalLocale);
+    TEST("lineage JSON is locale independent and preserves existing status",
+         localizedJson == json && json.find("\"status\": \"GM2_FAMILY_FALLBACK\"") != std::string::npos &&
+         json.find("\"lineageKind\": \"GM2_FAMILY_FALLBACK\"") != std::string::npos &&
+         json.find("\"sourceFamilyHint\": \"Mallet / Chromatic Perc\"") != std::string::npos &&
+         json.find("\"targetCatalogAddress\": { \"msb\": 121, \"lsb\": 0, \"pc\": 11 }") != std::string::npos &&
+         json.find("\"targetCatalogAddress\": null") != std::string::npos &&
+         json.find("\"hasSourceSignalConflict\": true") != std::string::npos &&
+         json.find("\"isFallbackLandingOnCatalogAddress\": true") != std::string::npos);
+    TEST("lineage summary counters are serialized",
+         json.find("\"exactCatalogTrackCount\": 1") != std::string::npos &&
+         json.find("\"verifiedSemanticTrackCount\": 1") != std::string::npos &&
+         json.find("\"approxSameFamilyTrackCount\": 3") != std::string::npos &&
+         json.find("\"gm2FallbackTrackCount\": 6") != std::string::npos &&
+         json.find("\"sourceSignalConflictTrackCount\": 1") != std::string::npos &&
+         json.find("\"fallbackToCatalogAddressTrackCount\": 4") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
     std::printf("Test: Track B Q4a Pa5X Sound Matcher\n");
+    testFallbackLineage();
+    testExp15SourceFamilyHint();
 
     // ── 1. Factory Catalog Epistemic Audit & Full 22-Family Coverage ──
     {

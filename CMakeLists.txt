@@ -58,7 +58,7 @@ target_link_libraries(arranger-engine PUBLIC Threads::Threads)
 # GCC/Linux: std::atomic of a non-lock-free size (e.g. std::atomic<EngineSnapshot>)
 # lowers to libatomic's __atomic_load/__atomic_store. Apple's toolchain resolves
 # these from the system runtime, so only non-Apple hosts link libatomic.
-if(NOT APPLE)
+if(NOT APPLE AND NOT MSVC)
     target_link_libraries(arranger-engine PUBLIC atomic)
 endif()
 
@@ -638,6 +638,26 @@ function(aiarr_guard_midi_tests dir)
     endforeach()
 endfunction()
 aiarr_guard_midi_tests(${CMAKE_CURRENT_SOURCE_DIR})
+
+# ── Windows-only: real MSVC/NTFS execution of the CLI publish/probe primitives ──
+# Compiles only the sources the header's publisher odr-uses (validateStgBytes) instead of linking arranger-engine,
+# whose portable core uses GCC/Clang builtins and is not an MSVC target.
+if(WIN32)
+    add_executable(test_win32_name_alias
+        tests/win32/test_win32_name_alias.cpp
+        src/media/panative/canonical_style.cpp
+        src/media/panative/stg_template_audit.cpp
+        src/media/panative/stg_native_writer.cpp
+        src/media/panative/stg_validator.cpp
+        src/media/panative/stg_resource_resolver.cpp
+        src/media/panative/ccr_canonical_stg_bridge.cpp
+        src/exporters/korg/korg_style_smf.cpp
+        src/exporters/korg/genos_to_korg.cpp
+        src/exporters/korg/sound_map.cpp)
+    target_include_directories(test_win32_name_alias PRIVATE src)
+    target_compile_options(test_win32_name_alias PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8 /EHsc /permissive->)
+    add_test(NAME test_win32_name_alias COMMAND test_win32_name_alias)
+endif()
 
 # ── AIMT_ZONE_A_PURITY (configure-time): final transitive graph of the Zone A targets ──
 # Must stay at the very end so every target and property has been set.

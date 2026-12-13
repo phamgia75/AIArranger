@@ -487,7 +487,7 @@ inline uint32_t countPianoMudClustersOn(const Element& el,
             std::sort(low_pitches.begin(), low_pitches.end());
             for (size_t k = 1u; k < low_pitches.size(); ++k) {
                 if (low_pitches[k] > low_pitches[k - 1u] &&
-                    (low_pitches[k] - low_pitches[k - 1u]) <= 4u) {
+                    (low_pitches[k] - low_pitches[k - 1u]) <= 4) {
                     ++clusters;
                     break;
                 }
@@ -834,7 +834,7 @@ inline bool applyPianoMudClusterProposal(const CorrectionProposal& prop,
                     for (size_t k = 1u; k < cur_low.size(); ++k) {
                         const uint8_t p_prev = notes[cur_low[k - 1u]].pitch;
                         const uint8_t p_curr = notes[cur_low[k]].pitch;
-                        if (p_curr > p_prev && (p_curr - p_prev) <= 4u) {
+                        if (p_curr > p_prev && (p_curr - p_prev) <= 4) {
                             has_mud = true;
                             break;
                         }
@@ -845,7 +845,7 @@ inline bool applyPianoMudClusterProposal(const CorrectionProposal& prop,
                     for (size_t k = 1u; k < cur_low.size(); ++k) {
                         const size_t idx = cur_low[k];
                         const uint8_t p = notes[idx].pitch;
-                        if (p > prev_kept && (p - prev_kept) <= 4u) {
+                        if (p > prev_kept && (p - prev_kept) <= 4) {
                             const int lifted_i = static_cast<int>(p) + 12;
                             if (lifted_i <= 84 &&
                                 !hasSimultaneousPitchIn(notes, idx, t0, onset_win, static_cast<uint8_t>(lifted_i))) {

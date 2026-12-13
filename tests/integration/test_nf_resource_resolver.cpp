@@ -1,5 +1,6 @@
 #include "media/panative/stg_resource_resolver.h"
 #include "media/panative/stg_validator.h"
+#include "exporters/korg/pa5x_sound_matcher.h"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -8,6 +9,44 @@
 #include <algorithm>
 using namespace ai_arranger::media::panative;
 struct Grouping : std::numpunct<char> { char do_thousands_sep() const override { return chr(); } std::string do_grouping() const override { return "\1"; } static char chr() { return char(44); } };
+
+static void checkCatalogLineage(CanonicalStyle style) {
+    using namespace ai_arranger::exporters::korg;
+    using namespace ai_arranger::exporters::korg::quality;
+    using ai_arranger::uasf::TrackRole;
+
+    SoundMatchOptions options;
+    options.enable_factory_catalog = true;
+    options.enable_gm2_family_fallback = true;
+    const auto bell = matchTrackSound(
+        profileTrackTimbre(0, 0, 88, "Bell", TrackRole::Accompaniment, {}, {}, 15, 15), {}, nullptr, options);
+    const auto missing = matchTrackSound(
+        profileTrackTimbre(-1, -1, -1, "User 5", TrackRole::Accompaniment, {}, {}, 15, 15), {}, nullptr, options);
+    auto& acc5 = style.elements[0].cvs[0].tracks[7].sound;
+
+    assert(bell.selected && bell.hasSourceSignalConflict() && bell.isFallbackLandingOnCatalogAddress());
+    assert(std::string_view(bell.lineageKind()) == "GM2_FAMILY_FALLBACK");
+    acc5 = {bell.selected->msb, bell.selected->lsb, bell.selected->pc, true, false, {}, {}};
+    const auto catalog = resolveResourceDependencies(style);
+    assert(catalog.canEmitNativeStg && catalog.entries[7].status == ResourceStatus::FactoryCatalogMatch);
+    assert(catalog.entries[7].sourceTriple == SoundTriple({121, 0, 11}));
+    assert(catalog.entries[7].resolvedTriple == catalog.entries[7].sourceTriple);
+
+    assert(missing.selected && !missing.hasSourceSignalConflict() && !missing.isFallbackLandingOnCatalogAddress());
+    assert(std::string_view(missing.lineageKind()) == "GM2_FAMILY_FALLBACK");
+    acc5 = {missing.selected->msb, missing.selected->lsb, missing.selected->pc, true, false, {}, {}};
+    const auto fallback = resolveResourceDependencies(style);
+    assert(fallback.canEmitNativeStg && fallback.entries[7].status == ResourceStatus::FactoryGm2Fallback);
+    assert(fallback.entries[7].resolvedTriple == SoundTriple({121, 0, 0}));
+
+    acc5 = {-1, -1, -1, false, false, {}, {}};
+    const auto invalid = resolveResourceDependencies(style);
+    assert(!invalid.canEmitNativeStg && invalid.invalidCount == 1);
+    assert(invalid.entries[7].status == ResourceStatus::InvalidSoundAddress);
+    const auto write = resolveBeforeWrite(style);
+    assert(!write.ok() && write.bytes.empty());
+}
+
 int main() {
     CanonicalStyle s; s.identity="synthetic"; s.provenance="generated";
     for(int i: {0,3}) { auto& el=s.elements[i]; el.present=true; el.loop=(i==3); el.oneShot=!el.loop; el.bars=1; el.loopEnd=1536; CanonicalCv cv;
@@ -17,8 +56,13 @@ int main() {
     auto m=resolveResourceDependencies(s); assert(m.canEmitNativeStg && m.totalActiveTracks==16 && m.factoryCatalogCount==14 && m.gm2FallbackCount==2 && m.blockedUserBankCount==0 && m.invalidCount==0);
     assert(formatManifestJson(m)==formatManifestJson(resolveResourceDependencies(s))); assert(formatManifestText(m)==formatManifestText(resolveResourceDependencies(s)));
     auto copy=s; assert(applyResolvedFactorySounds(copy,m)); auto result=buildStructuralStg(copy); assert(result.ok()); assert(validateNativeStg(result.bytes).ok()); assert(resolveBeforeWrite(s).ok());
+    checkCatalogLineage(s);
     for(int lsb=64;lsb<=75;++lsb) for(int role: {1,2}) { auto bad=s; auto& t=bad.elements[0].cvs[0].tracks[role-1]; t.sound.bankMsb=role==1?121:120; t.sound.bankLsb=lsb;
         auto blocked=resolveResourceDependencies(bad,{{{t.sound.bankMsb,lsb,t.sound.program},"slot\"\\\n"}}); assert(!blocked.canEmitNativeStg && blocked.blockedUserBankCount==1 && blocked.entries[role-1].readOnlyObserved); assert(formatManifestJson(blocked).find("slot\\\"\\\\\\u000a")!=std::string::npos); assert(!applyResolvedFactorySounds(bad,blocked));
+        assert(blocked.entries[role-1].status == ResourceStatus::BlockedUserBankHold);
+        const auto write = resolveBeforeWrite(bad);
+        const auto patch = resolveBeforePatch(result.bytes, bad);
+        assert(!write.ok() && write.bytes.empty() && !patch.ok() && patch.bytes.empty());
     }
     auto bad=s; auto& sound=bad.elements[0].cvs[0].tracks[0].sound; sound={}; sound.isUserBank=true; auto blocked=resolveResourceDependencies(bad); assert(blocked.blockedUserBankCount==1 && !applyResolvedFactorySounds(bad,blocked));
     for(int value: {-1,128}) for(int field=0;field<3;++field) { bad=s; auto& x=bad.elements[0].cvs[0].tracks[0].sound; if(field==0)x.bankMsb=value; if(field==1)x.bankLsb=value; if(field==2)x.program=value; assert(resolveResourceDependencies(bad).invalidCount==1); }
