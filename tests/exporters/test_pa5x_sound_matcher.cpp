@@ -159,7 +159,7 @@ void testFallbackLineage() {
         {66, 7, 122, "Part 3", TrackRole::Accompaniment, 13, {121, 0, 48}, "GM2_FAMILY_FALLBACK", false},
         {0, 0, 125, "Track 4", TrackRole::Accompaniment, 14, {121, 0, 0}, "GM2_FAMILY_FALLBACK", false},
         {-1, -1, -1, "User 5", TrackRole::Accompaniment, 15, {121, 0, 0}, "GM2_FAMILY_FALLBACK", false},
-        {0, 0, 88, "Bell", TrackRole::Accompaniment, 15, {121, 0, 11}, "GM2_FAMILY_FALLBACK", true},
+        {0, 0, 48, "Bell", TrackRole::Accompaniment, 15, {121, 0, 11}, "GM2_FAMILY_FALLBACK", true},
         {62, 100, 1, "Rhythm1", TrackRole::Drum, kDrumCh, {120, 0, 100}, "APPROX_SAME_FAMILY", true},
         {63, 60, 23, "MegaBass", TrackRole::Bass, kBassCh, {121, 29, 33}, "APPROX_SAME_FAMILY", true},
         {63, 120, 21, "MegaGtr", TrackRole::Chord, 12, {121, 47, 25}, "APPROX_SAME_FAMILY", true},
@@ -170,7 +170,7 @@ void testFallbackLineage() {
     options.enable_gm2_family_fallback = true;
     Report report;
     for (const auto& c : cases) {
-        const bool conflict = c.msb == 0 && c.pc == 88;
+        const bool conflict = c.msb == 0 && c.pc == 48;
         const auto profile = profileTrackTimbre(c.msb, c.lsb, c.pc, c.name, c.role,
                                                 c.pc == 122 ? sustainedChord : noNotes,
                                                 {}, c.channel, c.channel);
@@ -181,7 +181,7 @@ void testFallbackLineage() {
                      match.isFallbackLandingOnCatalogAddress() == c.catalog &&
                      match.hasSourceSignalConflict() == conflict);
         if (conflict) {
-            TEST("P3_01 conflict keeps confidence 32 and the bell family hint",
+            TEST("Cross-family Strings/Bell conflict keeps confidence 32 and the bell family hint",
                  profile.confidence == 32 && std::string_view(match.sourceFamilyHint()) == "Mallet / Chromatic Perc");
         }
         TrackRow row;
@@ -1096,10 +1096,119 @@ int main() {
 
         const auto ovdGtrProf = profileTrackTimbre(0, 0, 29, "OvdGtr", TrackRole::Accompaniment, {}, {}, 14, 14);
         const auto mOvdGtr = matchTrackSound(ovdGtrProf, {}, nullptr, opt);
-        TEST("P4-M6 DEF-P4-002: OvdGtr/LeadGtr (0/0/29) maps to Distortion Guitar GM2 (121/0/30, NEVER Jazz Guitar)",
+        TEST("M3-3 / DEF-P4-002: OvdGtr (0/0/29) maps to Overdriven Guitar GM2 (121/0/29, NEVER Strat Cln / Jazz Guitar)",
              mOvdGtr.selected.has_value() &&
-             mOvdGtr.selected->msb == 121 && mOvdGtr.selected->lsb == 0 && mOvdGtr.selected->pc == 30 &&
-             mOvdGtr.top_candidates[0].display_name == "Distortion Guitar GM2");
+             mOvdGtr.selected->msb == 121 && mOvdGtr.selected->lsb == 0 && mOvdGtr.selected->pc == 29 &&
+             mOvdGtr.top_candidates[0].display_name == "Overdriven Guitar GM2" &&
+             mOvdGtr.selected_epistemic_tag == kEpistemicFactoryDocumented &&
+             !mOvdGtr.top_candidates[0].hardware_verified &&
+             mOvdGtr.top_candidates[0].l3_status == kL3StatusNotTested);
+    }
+
+    // ── 12. Mission 3 Slice M3-3: Bell-Attack Pad Rule & Documented GM2 Sub-Family Entries ──
+    {
+        SoundMatchOptions opt{};
+        opt.enable_factory_catalog = true;
+        opt.enable_gm2_family_fallback = true;
+
+        TEST("M3-3: isGmBellAttackPadProgram matches {88, 98, 100} and rejects others",
+             isGmBellAttackPadProgram(88) && isGmBellAttackPadProgram(98) && isGmBellAttackPadProgram(100) &&
+             !isGmBellAttackPadProgram(89) && !isGmBellAttackPadProgram(48) && !isGmBellAttackPadProgram(11));
+
+        // P3_01 Acc5: 0/0/88 "BellMel" -> corroborated SynthPad ("Bell / New Age Pad"), confidence 90,
+        // signal_conflict=false, EXACT_CATALOG -> 121/0/88 (New Age Pad GM2), NOT fallback 121/0/11!
+        const auto bellMel = profileTrackTimbre(0, 0, 88, "BellMel", TrackRole::Accompaniment, {}, {}, 15, 15);
+        const auto mBellMel = matchTrackSound(bellMel, {}, nullptr, opt);
+        TEST("M3-3: P3_01 Acc5 (0/0/88 'BellMel') resolves as corroborated SynthPad -> 121/0/88 New Age Pad GM2 (0 conflict)",
+             bellMel.inferred.family == TimbreFamily::SynthPad &&
+             bellMel.inferred.sub_family == "Bell / New Age Pad" &&
+             !bellMel.evidence.signal_conflict &&
+             bellMel.evidence.verification == VerificationStatus::PrimaryDocVerified &&
+             bellMel.confidence == 90 &&
+             mBellMel.selected.has_value() &&
+             mBellMel.selected->msb == 121 && mBellMel.selected->lsb == 0 && mBellMel.selected->pc == 88 &&
+             mBellMel.top_candidates[0].display_name == "New Age Pad GM2" &&
+             std::string_view(mBellMel.lineageKind()) == "EXACT_CATALOG" &&
+             !mBellMel.hasSourceSignalConflict() &&
+             !mBellMel.isFallbackLandingOnCatalogAddress() &&
+             mBellMel.selected_epistemic_tag == kEpistemicFactoryDocumented &&
+             !mBellMel.top_candidates[0].hardware_verified &&
+             mBellMel.top_candidates[0].l3_status == kL3StatusNotTested);
+
+        // PC 98 (Crystal) & PC 100 (Brightness) with Bell/Chime names also corroborate cleanly!
+        const auto crystalBell = profileTrackTimbre(0, 0, 98, "Chime", TrackRole::Accompaniment, {}, {}, 15, 15);
+        const auto mCrystal = matchTrackSound(crystalBell, {}, nullptr, opt);
+        TEST("M3-3: GM PC 98 ('Chime') resolves cleanly to 121/0/98 Crystal Pad GM2 (0 conflict)",
+             crystalBell.inferred.family == TimbreFamily::SynthPad &&
+             !crystalBell.evidence.signal_conflict &&
+             crystalBell.confidence == 90 &&
+             mCrystal.selected.has_value() &&
+             mCrystal.selected->msb == 121 && mCrystal.selected->lsb == 0 && mCrystal.selected->pc == 98 &&
+             mCrystal.top_candidates[0].display_name == "Crystal Pad GM2" &&
+             std::string_view(mCrystal.lineageKind()) == "EXACT_CATALOG");
+
+        const auto brightBell = profileTrackTimbre(0, 0, 100, "Bell", TrackRole::Accompaniment, {}, {}, 15, 15);
+        const auto mBright = matchTrackSound(brightBell, {}, nullptr, opt);
+        TEST("M3-3: GM PC 100 ('Bell') resolves cleanly to 121/0/88 New Age Pad GM2 (0 conflict)",
+             brightBell.inferred.family == TimbreFamily::SynthPad &&
+             !brightBell.evidence.signal_conflict &&
+             brightBell.confidence == 90 &&
+             mBright.selected.has_value() &&
+             mBright.selected->msb == 121 && mBright.selected->lsb == 0 && mBright.selected->pc == 88);
+
+        // Genuine cross-family conflicts STILL trigger ForbiddenCrossFamily fail-closed!
+        const auto nonBellPadConflict = profileTrackTimbre(0, 0, 89, "Bell", TrackRole::Accompaniment, {}, {}, 15, 15);
+        const auto padVsBrass = profileTrackTimbre(0, 0, 88, "Trumpet", TrackRole::Accompaniment, {}, {}, 15, 15);
+        const auto padVsGtr = profileTrackTimbre(0, 0, 88, "SteelGtr", TrackRole::Accompaniment, {}, {}, 15, 15);
+        TEST("M3-3: genuine cross-family conflicts (0/0/89 Bell, 0/0/88 Trumpet, 0/0/88 SteelGtr) still trigger ForbiddenCrossFamily",
+             nonBellPadConflict.evidence.signal_conflict && nonBellPadConflict.confidence == 32 &&
+             padVsBrass.evidence.signal_conflict && padVsBrass.confidence == 32 &&
+             padVsGtr.evidence.signal_conflict && padVsGtr.confidence == 32);
+
+        // DEF-P4-007: P3_08 FrHorns (0/0/60) -> 121/0/60 French Horn GM2
+        const auto frHorns = profileTrackTimbre(0, 0, 60, "FrHorns", TrackRole::Accompaniment, {}, {}, 14, 14);
+        const auto mFrHorns = matchTrackSound(frHorns, {}, nullptr, opt);
+        TEST("M3-3 / DEF-P4-007: P3_08 FrHorns (0/0/60) resolves to 121/0/60 French Horn GM2 (not Big Band Brass 1)",
+             frHorns.inferred.family == TimbreFamily::Brass &&
+             frHorns.inferred.sub_family == "French Horn" &&
+             mFrHorns.selected.has_value() &&
+             mFrHorns.selected->msb == 121 && mFrHorns.selected->lsb == 0 && mFrHorns.selected->pc == 60 &&
+             mFrHorns.top_candidates[0].display_name == "French Horn GM2" &&
+             std::string_view(mFrHorns.lineageKind()) == "EXACT_CATALOG" &&
+             mFrHorns.selected_epistemic_tag == kEpistemicFactoryDocumented &&
+             !mFrHorns.top_candidates[0].hardware_verified);
+
+        // Fretless Bass GM2 (121/0/35)
+        const auto fretless = profileTrackTimbre(0, 0, 35, "FrBs", TrackRole::Bass, {}, {}, 10, kBassCh);
+        const auto mFretless = matchTrackSound(fretless, {}, nullptr, opt);
+        TEST("M3-3: Fretless Bass (0/0/35 'FrBs') resolves to 121/0/35 Fretless Bass GM2",
+             mFretless.selected.has_value() &&
+             mFretless.selected->msb == 121 && mFretless.selected->lsb == 0 && mFretless.selected->pc == 35 &&
+             mFretless.top_candidates[0].display_name == "Fretless Bass GM2" &&
+             std::string_view(mFretless.lineageKind()) == "EXACT_CATALOG");
+
+        // Official Yamaha XG Drum Kit Data List entries on MSB=127 LSB=0
+        bool allXgDrumsDoc = true;
+        for (int pc : {0, 1, 8, 16, 24, 25, 32, 40, 48}) {
+            const auto* entry = lookupVerifiedYamahaVoice(127, 0, pc);
+            if (!entry || !entry->is_drum_kit || entry->verification != VerificationStatus::PrimaryDocVerified) {
+                allXgDrumsDoc = false;
+            }
+        }
+        TEST("M3-3: standard XG drum kit PCs {0,1,8,16,24,25,32,40,48} on 127/0 are PrimaryDocVerified in yamahaVerifiedCatalog",
+             allXgDrumsDoc);
+
+        // PR #112 R1 P1 regression: verified Revo! 127/8/17 (Revo! RockDrumKit) MUST NOT be
+        // overridden by a conflicting track name ("BrushKit") — Rock/Power kit stays selected!
+        const auto revoRockMisnamed = profileTrackTimbre(127, 8, 17, "BrushKit", TrackRole::Drum, {}, {}, 9, kDrumCh);
+        const auto mRevoRockMisnamed = matchTrackSound(revoRockMisnamed, {}, nullptr, opt);
+        TEST("M3-3 R1-P1: verified Revo! 127/8/17 ('BrushKit') keeps Rock / Power Drum Kit (120/0/16, never Brush 120/0/40)",
+             revoRockMisnamed.inferred.family == TimbreFamily::DrumKit &&
+             revoRockMisnamed.inferred.sub_family == "Rock / Power Drum Kit" &&
+             mRevoRockMisnamed.selected.has_value() &&
+             mRevoRockMisnamed.selected->msb == 120 && mRevoRockMisnamed.selected->lsb == 0 &&
+             mRevoRockMisnamed.selected->pc == 16 &&
+             mRevoRockMisnamed.top_candidates[0].display_name == "Rock / Power Kit GM2");
     }
 
     std::printf("\n%d passed, %d failed\n", passes, failures);

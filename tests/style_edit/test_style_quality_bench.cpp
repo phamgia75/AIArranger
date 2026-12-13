@@ -907,6 +907,284 @@ static void testMalformedFailClosed() {
     }
 }
 
+struct BenchGroupedLocale : std::numpunct<char> {
+    std::string do_grouping() const override { return "\1"; }
+};
+
+static void testM33ReferenceTranslatorAndRegressionGate() {
+    std::printf("9. M3-3 Reference Translator Mode, GM2 Extended M4 & Fail-Closed Regression Gate\n");
+
+    // 1. Frozen Q1 default emits NO gateSummary; --reference-translator emits full gateSummary & fixes M4 on SYNTH_REVO_XG_DRUMS.
+    bench::BenchOptions legacyOpt;
+    legacyOpt.targetPpqn = 384;
+    legacyOpt.breakYamaha1BarCap = true;
+
+    bench::BenchOptions refOpt = legacyOpt;
+    refOpt.useReferenceTranslator = true;
+
+    const std::string revoPath = fx("SYNTH_REVO_XG_DRUMS.sty");
+    const auto revoLegacy = bench::evaluateStyleFile(revoPath, legacyOpt);
+    const auto revoRef = bench::evaluateStyleFile(revoPath, refOpt);
+    const std::string revoLegacyJson = bench::toJson(revoLegacy);
+    const std::string revoRefJson = bench::toJson(revoRef);
+
+    TEST("M3-3 Q1 freeze: default BenchOptions emits no gateSummary and preserves legacy M4",
+         revoLegacy.ok && !revoLegacy.gateSummary.present &&
+         revoLegacyJson.find("\"gateSummary\"") == std::string::npos);
+
+    TEST("M3-3 --reference-translator: SYNTH_REVO_XG_DRUMS lifts M4 >= 95 with unmappedHitRate == 0 and attaches gateSummary",
+         revoRef.ok && revoRef.structuralValid && revoRef.gateSummary.present &&
+         revoRef.m4.unmappedHitRate == 0.0 && revoRef.m4.score >= 95.0 &&
+         revoRef.gateSummary.ksvFailCount == 0 && revoRef.gateSummary.conservationOk &&
+         revoRef.gateSummary.unaccountedSilentDrops == 0 &&
+         revoRef.gateSummary.dim2Verdict == "PASS" &&
+         revoRefJson.find("\"gateSummary\"") != std::string::npos &&
+         revoRefJson.find("\"dim7ExplanatorySummary\"") != std::string::npos &&
+         revoRefJson.find("\"fidelityLedger\"") != std::string::npos &&
+         revoRefJson.find("\"ksv\"") != std::string::npos);
+
+    // 2. Negative control under --reference-translator: out-of-range drum keys (<24 and >=100) STILL penalize M4!
+    {
+        const auto rawBytes = readFileBytes(revoPath);
+        const auto pr = Sff1Reader().parseBuffer(rawBytes, "SYNTH_REVO_XG_DRUMS.sty");
+        const auto mr = Sff1ToUasfMapper().map(pr);
+        korg::MapOptions kopt = korg::MapOptions::referenceTranslatorV1();
+        kopt.ppqn = 384;
+        kopt.route = korg::routeFromCasm(pr);
+        kopt.break_policy = korg::BreakPolicy::Yamaha1BarCap;
+        auto kr = korg::mapToKorg(mr.style, kopt);
+        korg::Style corrupted = kr.style;
+        for (auto& el : corrupted.elements) {
+            for (auto& ev : el.events) {
+                uint8_t ch = ev.status & 0x0F;
+                uint8_t hi = ev.status & 0xF0;
+                if ((ch == korg::kDrumCh || ch == korg::kPercCh) && (hi == 0x90 || hi == 0x80)) {
+                    if (ev.d1 == 36) ev.d1 = 13;       // <24 out-of-range
+                    else if (ev.d1 == 38) ev.d1 = 105; // >=100 out-of-range
+                }
+            }
+        }
+        const auto badEval = bench::evaluateExportedStyleAgainstSty(
+            rawBytes, corrupted, kr.report, "SYNTH_REVO_XG_DRUMS.sty", refOpt);
+        TEST("M3-3 M4 NegCtrl: out-of-range drum keys (<24 / >=100) still penalize M4 under --reference-translator",
+             badEval.ok && badEval.m4.unmappedHitRate > 0.15 && badEval.m4.score < revoRef.m4.score - 20.0);
+    }
+
+    // 3. Classic-locale JSON serialization & zero host-path leaks!
+    {
+        const auto prevLoc = std::locale();
+        std::locale::global(std::locale(prevLoc, new BenchGroupedLocale));
+        const std::string locRefJson = bench::toJson(revoRef);
+        std::locale::global(prevLoc);
+        TEST("M3-3 locale-independent JSON: grouped global locale produces byte-identical JSON & zero host paths",
+             locRefJson == revoRefJson &&
+             locRefJson.find(REPO_DIR) == std::string::npos &&
+             locRefJson.find("fixtures/synthetic") == std::string::npos);
+    }
+
+    // 4. Baseline JSON parsing: valid round-trip, malformed fail-closed, missing fixture fail-closed, regression detection!
+    {
+        bench::BaselineSnapshot snap;
+        std::string err;
+        TEST("M3-3 baseline parser: parses valid --reference-translator JSON cleanly",
+             bench::parseBaselineJson(revoRefJson, snap, err) && err.empty() && snap.fixtures.size() == 1);
+
+        const auto selfCmp = bench::compareAgainstBaseline(snap, {revoRef});
+        TEST("M3-3 regression gate: identical repeat run produces 0 regressions & fixtureSetMatched=true",
+             selfCmp.ok && selfCmp.totalRegressions == 0);
+
+        // Malformed JSON fail-closed checks
+        bench::BaselineSnapshot badSnap;
+        TEST("M3-3 baseline parser fail-closed: empty, truncated, bad schema, non-object rejected",
+             !bench::parseBaselineJson("", badSnap, err) &&
+             !bench::parseBaselineJson("{ \"schema\": \"aiarranger-style-quality-bench/1\"", badSnap, err) &&
+             !bench::parseBaselineJson("{ \"schema\": \"wrong/1\" }", badSnap, err) &&
+             !bench::parseBaselineJson("[1, 2, 3]", badSnap, err));
+
+        // PR #112 R1 P2a: unknown gateSummary verdict string (e.g. "ACCEPTED") MUST fail closed!
+        {
+            std::string badVerdJson = revoRefJson;
+            const size_t vp = badVerdJson.find("\"verdict\": \"");
+            if (vp != std::string::npos) {
+                const size_t ve = badVerdJson.find('"', vp + 12);
+                if (ve != std::string::npos) {
+                    badVerdJson.replace(vp + 12, ve - (vp + 12), "ACCEPTED");
+                }
+            }
+            bench::BaselineSnapshot badVerdSnap;
+            std::string badVerdErr;
+            TEST("M3-3 R1-P2a: unknown gateSummary verdict ('ACCEPTED') fails closed in parseBaselineJson",
+                 !bench::parseBaselineJson(badVerdJson, badVerdSnap, badVerdErr) &&
+                 badVerdErr.find("unknown verdict") != std::string::npos);
+        }
+
+        // PR #112 R1 P2b: batch baseline JSON missing corpusSummary MUST fail closed!
+        {
+            const std::string batchMissingCs =
+                std::string("{\n  \"schema\": \"") + bench::kSchemaId +
+                "\",\n  \"fixtures\": [\n" + revoRefJson + "\n  ]\n}\n";
+            bench::BaselineSnapshot noCsSnap;
+            std::string noCsErr;
+            TEST("M3-3 R1-P2b: batch baseline JSON missing corpusSummary fails closed in parseBaselineJson",
+                 !bench::parseBaselineJson(batchMissingCs, noCsSnap, noCsErr) &&
+                 noCsErr.find("corpusSummary") != std::string::npos);
+        }
+
+        // Missing fixture fail-closed check
+        bench::BenchResult otherFx = revoRef;
+        otherFx.fixtureName = "OTHER_FIXTURE.sty";
+        const auto missCmp = bench::compareAgainstBaseline(snap, {otherFx});
+        TEST("M3-3 regression gate fail-closed: missing/mismatched fixture returns ok=false",
+             !missCmp.ok && !missCmp.missingFromBaseline.empty() && !missCmp.missingFromCurrent.empty());
+
+        // Synthetic regressions across 13-Dim verdict rank, KSV fail, conservation delta, and M4 score!
+        bench::BenchResult regVerdict = revoRef;
+        regVerdict.gateSummary.verdict = "REJECT";
+        regVerdict.gateSummary.verdictRank = 0;
+        const auto cmpVerdict = bench::compareAgainstBaseline(snap, {regVerdict});
+        TEST("M3-3 regression gate: detects 13-Dim verdict rank regression",
+             cmpVerdict.ok && cmpVerdict.totalRegressions >= 1);
+
+        bench::BenchResult regKsv = revoRef;
+        regKsv.gateSummary.ksvFailCount = revoRef.gateSummary.ksvFailCount + 1;
+        const auto cmpKsv = bench::compareAgainstBaseline(snap, {regKsv});
+        TEST("M3-3 regression gate: detects KSV fail count increase",
+             cmpKsv.ok && cmpKsv.totalRegressions >= 1);
+
+        bench::BenchResult regCons = revoRef;
+        regCons.gateSummary.conservationOk = false;
+        regCons.gateSummary.noteDelta = 1;
+        const auto cmpCons = bench::compareAgainstBaseline(snap, {regCons});
+        TEST("M3-3 regression gate: detects FidelityLedger conservation delta regression",
+             cmpCons.ok && cmpCons.totalRegressions >= 1 && cmpCons.fixtureDeltas[0].conservationRegressed);
+
+        bench::BenchResult regM4 = revoRef;
+        regM4.m4.score = revoRef.m4.score - 5.0;
+        const auto cmpM4 = bench::compareAgainstBaseline(snap, {regM4});
+        TEST("M3-3 regression gate: detects M4 score regression",
+             cmpM4.ok && cmpM4.totalRegressions >= 1);
+
+        // Path scrubbing in formatComparisonJson / formatComparisonMarkdown
+        const std::string cmpJson = bench::formatComparisonJson(selfCmp, "private_parent/nested_dir/prev.json");
+        const std::string cmpMd = bench::formatComparisonMarkdown(selfCmp, "private_parent/nested_dir/prev.json");
+        TEST("M3-3 comparison output scrubs parent directory paths to basename only",
+             cmpJson.find("private_parent") == std::string::npos &&
+             cmpJson.find("\"baselineFile\": \"prev.json\"") != std::string::npos &&
+             cmpMd.find("private_parent") == std::string::npos &&
+             cmpMd.find("`prev.json`") != std::string::npos);
+    }
+
+    // 5. CLI end-to-end verification of --reference-translator, --baseline-json & --fail-on-regression
+#if defined(BENCH_BIN) && !defined(_WIN32)
+    {
+        const fs::path tmpDir = fs::temp_directory_path() / ("aiarr_m33_bench_" + std::to_string(::getpid()));
+        fs::remove_all(tmpDir);
+        fs::create_directories(tmpDir);
+        const fs::path baseJson = tmpDir / "ref_base.json";
+        const fs::path curJson = tmpDir / "ref_cur.json";
+        const fs::path badJson = tmpDir / "malformed.json";
+        const fs::path regBaseJson = tmpDir / "reg_base.json";
+        {
+            std::ofstream bf(badJson, std::ios::binary);
+            bf << "{ broken json";
+        }
+
+        const std::string synthDir = std::string(REPO_DIR) + "/fixtures/synthetic";
+        const std::string cmdBase = std::string("\"") + BENCH_BIN + "\" --input-dir \"" + synthDir +
+                                    "\" --reference-translator --json \"" + baseJson.string() + "\" >/dev/null 2>&1";
+        const int stBase = std::system(cmdBase.c_str());
+        const int rcBase = WIFEXITED(stBase) ? WEXITSTATUS(stBase) : -1;
+
+        const std::string cmdSame = std::string("\"") + BENCH_BIN + "\" --input-dir \"" + synthDir +
+                                    "\" --reference-translator --baseline-json \"" + baseJson.string() +
+                                    "\" --fail-on-regression --json \"" + curJson.string() + "\" >/dev/null 2>&1";
+        const int stSame = std::system(cmdSame.c_str());
+        const int rcSame = WIFEXITED(stSame) ? WEXITSTATUS(stSame) : -1;
+
+        // Missing baseline file -> exit non-zero
+        const std::string cmdMissing = std::string("\"") + BENCH_BIN + "\" --input-dir \"" + synthDir +
+                                       "\" --reference-translator --baseline-json \"" + (tmpDir / "does_not_exist.json").string() +
+                                       "\" --fail-on-regression >/dev/null 2>&1";
+        const int stMissing = std::system(cmdMissing.c_str());
+        const int rcMissing = WIFEXITED(stMissing) ? WEXITSTATUS(stMissing) : -1;
+
+        // Malformed baseline JSON -> exit non-zero
+        const std::string cmdBad = std::string("\"") + BENCH_BIN + "\" --input-dir \"" + synthDir +
+                                   "\" --reference-translator --baseline-json \"" + badJson.string() +
+                                   "\" --fail-on-regression >/dev/null 2>&1";
+        const int stBad = std::system(cmdBad.c_str());
+        const int rcBad = WIFEXITED(stBad) ? WEXITSTATUS(stBad) : -1;
+
+        // Inflated baseline score -> --fail-on-regression MUST exit non-zero!
+        {
+            std::ifstream inf(baseJson, std::ios::binary);
+            std::string txt((std::istreambuf_iterator<char>(inf)), {});
+            const size_t pos = txt.find("\"meanComposite\": ");
+            if (pos != std::string::npos) {
+                const size_t nl = txt.find(',', pos);
+                txt.replace(pos, nl - pos, "\"meanComposite\": 100.00");
+            }
+            std::ofstream outf(regBaseJson, std::ios::binary);
+            outf << txt;
+        }
+        const std::string cmdReg = std::string("\"") + BENCH_BIN + "\" --input-dir \"" + synthDir +
+                                   "\" --reference-translator --baseline-json \"" + regBaseJson.string() +
+                                   "\" --fail-on-regression >/dev/null 2>&1";
+        const int stReg = std::system(cmdReg.c_str());
+        const int rcReg = WIFEXITED(stReg) ? WEXITSTATUS(stReg) : -1;
+
+        // PR #112 R1 P2 CLI fail-closed: unknown gateSummary verdict ('ACCEPTED') & stripped corpusSummary!
+        const fs::path badVerdFile = tmpDir / "bad_verdict.json";
+        const fs::path noCsFile = tmpDir / "no_corpus_summary.json";
+        {
+            std::ifstream inf(baseJson, std::ios::binary);
+            std::string txt((std::istreambuf_iterator<char>(inf)), {});
+
+            std::string bv = txt;
+            const size_t vp = bv.find("\"verdict\": \"");
+            if (vp != std::string::npos) {
+                const size_t ve = bv.find('"', vp + 12);
+                if (ve != std::string::npos) bv.replace(vp + 12, ve - (vp + 12), "ACCEPTED");
+            }
+            std::ofstream bvf(badVerdFile, std::ios::binary);
+            bvf << bv;
+
+            std::string ncs = txt;
+            const size_t csPos = ncs.find("  \"corpusSummary\":");
+            const size_t fxPos = ncs.find("  \"fixtures\":");
+            if (csPos != std::string::npos && fxPos != std::string::npos && fxPos > csPos) {
+                ncs.erase(csPos, fxPos - csPos);
+            }
+            std::ofstream ncsf(noCsFile, std::ios::binary);
+            ncsf << ncs;
+        }
+        const std::string cmdBadVerd = std::string("\"") + BENCH_BIN + "\" --input-dir \"" + synthDir +
+                                       "\" --reference-translator --baseline-json \"" + badVerdFile.string() +
+                                       "\" --fail-on-regression >/dev/null 2>&1";
+        const int stBadVerd = std::system(cmdBadVerd.c_str());
+        const int rcBadVerd = WIFEXITED(stBadVerd) ? WEXITSTATUS(stBadVerd) : -1;
+
+        const std::string cmdNoCs = std::string("\"") + BENCH_BIN + "\" --input-dir \"" + synthDir +
+                                    "\" --reference-translator --baseline-json \"" + noCsFile.string() +
+                                    "\" --fail-on-regression >/dev/null 2>&1";
+        const int stNoCs = std::system(cmdNoCs.c_str());
+        const int rcNoCs = WIFEXITED(stNoCs) ? WEXITSTATUS(stNoCs) : -1;
+
+        std::ifstream cf(curJson, std::ios::binary);
+        const std::string curTxt((std::istreambuf_iterator<char>(cf)), {});
+
+        TEST("M3-3 CLI: --reference-translator + --baseline-json + --fail-on-regression passes repeat run and fails closed on missing/malformed/unknown-verdict/missing-corpusSummary/regressed baseline",
+             rcBase == 0 && rcSame == 0 && rcMissing != 0 && rcBad != 0 && rcReg != 0 &&
+             rcBadVerd != 0 && rcNoCs != 0 &&
+             curTxt.find("\"gateCorpusSummary\"") != std::string::npos &&
+             curTxt.find("\"baselineComparison\"") != std::string::npos &&
+             curTxt.find(REPO_DIR) == std::string::npos &&
+             curTxt.find(tmpDir.string()) == std::string::npos);
+        fs::remove_all(tmpDir);
+    }
+#endif
+}
+
 int main() {
     std::printf("Test: Track B Q1 Style Quality Benchmark, SFF1/SFF2 CASM, UASF 'CASM' & Break\n");
     testSff1CtabCntt();
@@ -917,6 +1195,7 @@ int main() {
     testAuditCalibrationAndBenchmarkInvariants();
     testNegativeControlsAllDimensions();
     testMalformedFailClosed();
+    testM33ReferenceTranslatorAndRegressionGate();
     std::printf("\n%d passed, %d failed\n", passes, failures);
     return failures ? 1 : 0;
 }

@@ -220,7 +220,8 @@ inline const std::vector<Pa5xFactorySoundEntry>& pa5xFactoryCatalog() {
         // ── Electric Guitar ──
         {TimbreFamily::ElectricGuitar, "Strat N Cln DNC",        "clean strat pop muted electric guitar",      {121, 38, 27}, false, true,  "MAN5 p.1577", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
         {TimbreFamily::ElectricGuitar, "Jazz Electric Guitar",   "jazz hollow electric guitar",                {121,  0, 26}, false, false, "MAN5 p.1577 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
-        {TimbreFamily::ElectricGuitar, "Distortion Guitar GM2",  "distortion overdrive overdriven rock crunch electric guitar", {121,  0, 30}, false, false, "MAN5 p.1577 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
+        {TimbreFamily::ElectricGuitar, "Overdriven Guitar GM2",  "overdrive overdriven crunch blues rock electric guitar", {121,  0, 29}, false, false, "MAN5 p.1577 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
+        {TimbreFamily::ElectricGuitar, "Distortion Guitar GM2",  "distortion heavy metal rock crunch electric guitar", {121,  0, 30}, false, false, "MAN5 p.1577 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
 
         // ── Plucked Strings ──
         {TimbreFamily::PluckedStrings, "Orchestral Harp GM2",    "harp orchestral plucked strings",            {121,  0, 46}, false, false, "MAN5 p.1578 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
@@ -231,7 +232,8 @@ inline const std::vector<Pa5xFactorySoundEntry>& pa5xFactoryCatalog() {
         // ── Electric Bass ──
         {TimbreFamily::ElectricBass, "JBass Fing DN1",           "finger jbass electric bass",                 {121, 29, 33}, false, true,  "MAN5 p.1588", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
         {TimbreFamily::ElectricBass, "Pick Electric Bass GM2",   "pick rock electric bass",                    {121,  0, 34}, false, false, "MAN5 p.1588 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
-        {TimbreFamily::ElectricBass, "Slap Electric Bass GM2",   "slap funk fretless electric bass",           {121,  0, 36}, false, false, "MAN5 p.1588 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
+        {TimbreFamily::ElectricBass, "Fretless Bass GM2",        "fretless smooth electric bass",              {121,  0, 35}, false, false, "MAN5 p.1588 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
+        {TimbreFamily::ElectricBass, "Slap Electric Bass GM2",   "slap funk electric bass",                    {121,  0, 36}, false, false, "MAN5 p.1588 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
 
         // ── Synth Bass ──
         {TimbreFamily::SynthBass, "Synth Bass 1 GM2",            "synth analog sub bass",                      {121,  0, 38}, false, false, "MAN5 p.1588 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
@@ -245,10 +247,13 @@ inline const std::vector<Pa5xFactorySoundEntry>& pa5xFactoryCatalog() {
 
         // ── Synth Pad ──
         {TimbreFamily::SynthPad, "OB Pad",                       "warm analog ob synth pad sweep",             {121, 22, 89}, false, false, "MAN5 p.1582", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
-        {TimbreFamily::SynthPad, "Polysynth Pad GM2",            "polysynth new age halo crystal pad",         {121,  0, 90}, false, false, "MAN5 p.1582 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
+        {TimbreFamily::SynthPad, "New Age Pad GM2",              "new age fantasia bell brightness synth pad", {121,  0, 88}, false, false, "MAN5 p.1582 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
+        {TimbreFamily::SynthPad, "Polysynth Pad GM2",            "polysynth halo synth pad",                   {121,  0, 90}, false, false, "MAN5 p.1582 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
+        {TimbreFamily::SynthPad, "Crystal Pad GM2",              "crystal chime glass shimmer bell synth pad", {121,  0, 98}, false, false, "MAN5 p.1583 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
 
         // ── Brass ──
-        {TimbreFamily::Brass, "Big Band Brass 1",                "brass section big band horn synth brass",    {121, 32, 61}, false, false, "MAN5 p.1581", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
+        {TimbreFamily::Brass, "Big Band Brass 1",                "brass section big band synth brass",         {121, 32, 61}, false, false, "MAN5 p.1581", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
+        {TimbreFamily::Brass, "French Horn GM2",                 "french horn horns orchestral brass",         {121,  0, 60}, false, false, "MAN5 p.1581 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
         {TimbreFamily::Brass, "Trumpet GM2",                     "trumpet muted flugelhorn brass",             {121,  0, 56}, false, false, "MAN5 p.1581 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
         {TimbreFamily::Brass, "Trombone GM2",                    "trombone tuba brass",                        {121,  0, 57}, false, false, "MAN5 p.1581 (GM2)", kEpistemicFactoryDocumented, false, kL3StatusNotTested},
 

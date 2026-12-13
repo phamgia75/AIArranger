@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <locale>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -29,6 +30,8 @@ int usage() {
     std::cerr << "usage: aiarranger-style-bench (--input <file.sty> | --input-dir <dir>)\n"
                  "                              [--target-kst <Target.KST>] [--ppqn <N>]\n"
                  "                              [--break-policy <yamaha1bar|withhold>]\n"
+                 "                              [--faithful-mapper | --reference-translator]\n"
+                 "                              [--baseline-json <prev.json> [--fail-on-regression]]\n"
                  "                              [--json <out.json>] [--md <out.md>]\n";
     return 1;
 }
@@ -44,7 +47,25 @@ bool writeText(const std::string& path, const std::string& text) {
     return true;
 }
 
-std::string batchToJson(const std::vector<BenchResult>& results) {
+std::string appendJsonField(std::string jsonObj, const std::string& fieldName, const std::string& fieldValJson) {
+    // Splice a top-level field right before the final closing '}' of a serialized JSON object.
+    const size_t pos = jsonObj.rfind('}');
+    if (pos == std::string::npos) return jsonObj;
+    size_t prev = pos;
+    while (prev > 0 && (jsonObj[prev - 1] == '\n' || jsonObj[prev - 1] == '\r' ||
+                        jsonObj[prev - 1] == ' '  || jsonObj[prev - 1] == '\t')) {
+        --prev;
+    }
+    std::string out;
+    out.reserve(jsonObj.size() + fieldName.size() + fieldValJson.size() + 16);
+    out.append(jsonObj, 0, prev);
+    out += ",\n  \"" + fieldName + "\": " + fieldValJson + "\n}\n";
+    return out;
+}
+
+std::string batchToJson(const std::vector<BenchResult>& results,
+                        const BaselineComparison* cmp = nullptr,
+                        const std::string& baselinePath = "") {
     using detail::fmtNum;
     using detail::jsonEscape;
     const CorpusSummary cs = computeCorpusSummary(results);
@@ -56,6 +77,7 @@ std::string batchToJson(const std::vector<BenchResult>& results) {
     for (uint32_t c : cs.naExcludedCounts) totalNaExclusions += c;
 
     std::ostringstream o;
+    o.imbue(std::locale::classic());
     o << "{\n";
     o << "  \"schema\": \"" << kSchemaId << "\",\n";
     o << "  \"statusTaxonomy\": [\"PASS\", \"FAIL\", \"UNSUPPORTED\", \"N/A\", \"NOT_TESTED\"],\n";
@@ -158,6 +180,23 @@ std::string batchToJson(const std::vector<BenchResult>& results) {
         o << "\"" << jsonEscape(cs.notTestedItems[i]) << "\"";
     }
     o << "],\n";
+    if (cs.hasGateSummary) {
+        o << "    \"gateCorpusSummary\": {\n";
+        o << "      \"verdictCounts\": { \"ACCEPT\": " << cs.gateAcceptCount
+          << ", \"ACCEPT_WITH_WARNINGS\": " << cs.gateAcceptWithWarningsCount
+          << ", \"REVIEW\": " << cs.gateReviewCount
+          << ", \"REJECT\": " << cs.gateRejectCount << " },\n";
+        o << "      \"dim2Counts\": { \"PASS\": " << cs.gateDim2PassCount
+          << ", \"WARN\": " << cs.gateDim2WarnCount
+          << ", \"FAIL\": " << cs.gateDim2FailCount << " },\n";
+        o << "      \"ksvFailTotal\": " << cs.gateKsvFailTotal << ",\n";
+        o << "      \"ksvWarnTotal\": " << cs.gateKsvWarnTotal << ",\n";
+        o << "      \"conservationFailCount\": " << cs.gateConservationFailCount << ",\n";
+        o << "      \"meanSourceIdentity\": " << fmtNum(cs.gateMeanSourceIdentity, 4) << ",\n";
+        o << "      \"dim7CollapsedCommonReferenceTotal\": " << cs.gateDim7CollapsedCommonRefTotal << ",\n";
+        o << "      \"dim7RhythmicOrDensityCollapsedTotal\": " << cs.gateDim7RhythmicOrDensityTotal << "\n";
+        o << "    },\n";
+    }
     o << "    \"corpusGrade\": \"" << cs.corpusGrade << "\"\n";
     o << "  },\n";
     o << "  \"fixtures\": [\n";
@@ -173,7 +212,12 @@ std::string batchToJson(const std::vector<BenchResult>& results) {
         }
         o << (i + 1 < results.size() ? ",\n" : "\n");
     }
-    o << "  ]\n";
+    if (cmp != nullptr) {
+        o << "  ],\n";
+        o << "  \"baselineComparison\": " << formatComparisonJson(*cmp, baselinePath) << "\n";
+    } else {
+        o << "  ]\n";
+    }
     o << "}\n";
     return o.str();
 }
@@ -181,12 +225,15 @@ std::string batchToJson(const std::vector<BenchResult>& results) {
 } // namespace
 
 int main(int argc, char** argv) {
-    std::string inputPath, inputDir, jsonOut, mdOut;
+    std::string inputPath, inputDir, jsonOut, mdOut, baselineJsonPath;
+    bool failOnRegression = false;
     BenchOptions opt;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--faithful-mapper") { opt.useFaithfulMapper = true; continue; }   // P7.1: score the Mode A preset
+        if (a == "--faithful-mapper") { opt.useFaithfulMapper = true; continue; }
+        if (a == "--reference-translator") { opt.useReferenceTranslator = true; continue; }
+        if (a == "--fail-on-regression") { failOnRegression = true; continue; }
         if (i + 1 >= argc) return usage();
         const std::string v = argv[++i];
         if (a == "--input") inputPath = v;
@@ -194,6 +241,7 @@ int main(int argc, char** argv) {
         else if (a == "--target-kst") opt.targetKstPath = v;
         else if (a == "--json") jsonOut = v;
         else if (a == "--md") mdOut = v;
+        else if (a == "--baseline-json") baselineJsonPath = v;
         else if (a == "--break-policy") {
             if (v == "yamaha1bar") opt.breakYamaha1BarCap = true;
             else if (v == "withhold") opt.breakYamaha1BarCap = false;
@@ -213,6 +261,24 @@ int main(int argc, char** argv) {
     }
 
     if (inputPath.empty() == inputDir.empty()) return usage();
+    if (opt.useFaithfulMapper && opt.useReferenceTranslator) {
+        std::cerr << "--faithful-mapper and --reference-translator are mutually exclusive\n";
+        return usage();
+    }
+    if (failOnRegression && baselineJsonPath.empty()) {
+        std::cerr << "--fail-on-regression requires --baseline-json <prev.json>\n";
+        return usage();
+    }
+
+    BaselineSnapshot baselineSnap;
+    const bool hasBaseline = !baselineJsonPath.empty();
+    if (hasBaseline) {
+        std::string baseErr;
+        if (!loadBaselineJsonFile(baselineJsonPath, baselineSnap, baseErr)) {
+            std::cerr << "baseline JSON error: " << baseErr << "\n";
+            return 1;
+        }
+    }
 
     if (!inputPath.empty()) {
         const BenchResult r = evaluateStyleFile(inputPath, opt);
@@ -220,18 +286,33 @@ int main(int argc, char** argv) {
             std::cerr << "benchmark failed: " << r.error << "\n";
             return 2;
         }
-        const std::string js = toJson(r);
-        const std::string md = toMarkdown({r});
+        std::string js = toJson(r);
+        std::string md = toMarkdown({r});
+        int regRc = 0;
+        if (hasBaseline) {
+            const BaselineComparison cmp = compareAgainstBaseline(baselineSnap, {r});
+            md += formatComparisonMarkdown(cmp, baselineJsonPath);
+            js = appendJsonField(std::move(js), "baselineComparison",
+                                 formatComparisonJson(cmp, baselineJsonPath));
+            if (!cmp.ok) {
+                std::cerr << "baseline mismatch: " << cmp.error << "\n";
+                regRc = 3;
+            } else if (failOnRegression && cmp.totalRegressions > 0) {
+                std::cerr << "regression gate failed: " << cmp.totalRegressions << " regression(s) detected\n";
+                regRc = 3;
+            }
+        }
         if (!jsonOut.empty() && !writeText(jsonOut, js)) return 1;
         if (!mdOut.empty() && !writeText(mdOut, md)) return 1;
         std::cout << md;
-        return r.structuralValid ? 0 : 2;
+        if (!r.structuralValid) return 2;
+        return regRc;
     }
 
     // Batch directory mode: deterministic alphabetical filename order
     std::error_code ec;
     if (!fs::is_directory(inputDir, ec)) {
-        std::cerr << "not a directory: " << inputDir << "\n";
+        std::cerr << "not a directory: " << detail::basenameOnly(inputDir) << "\n";
         return 1;
     }
     std::vector<fs::path> files;
@@ -243,7 +324,7 @@ int main(int argc, char** argv) {
         return a.filename().string() < b.filename().string();
     });
     if (files.empty()) {
-        std::cerr << "no .sty files found in " << inputDir << "\n";
+        std::cerr << "no .sty files found in " << detail::basenameOnly(inputDir) << "\n";
         return 1;
     }
 
@@ -256,10 +337,27 @@ int main(int argc, char** argv) {
         results.push_back(std::move(r));
     }
 
-    const std::string js = batchToJson(results);
-    const std::string md = toMarkdown(results);
+    std::optional<BaselineComparison> cmpOpt;
+    int regRc = 0;
+    if (hasBaseline) {
+        cmpOpt = compareAgainstBaseline(baselineSnap, results);
+        if (!cmpOpt->ok) {
+            std::cerr << "baseline mismatch: " << cmpOpt->error << "\n";
+            regRc = 3;
+        } else if (failOnRegression && cmpOpt->totalRegressions > 0) {
+            std::cerr << "regression gate failed: " << cmpOpt->totalRegressions << " regression(s) detected\n";
+            regRc = 3;
+        }
+    }
+
+    const std::string js = batchToJson(results, cmpOpt ? &(*cmpOpt) : nullptr, baselineJsonPath);
+    std::string md = toMarkdown(results);
+    if (cmpOpt) {
+        md += formatComparisonMarkdown(*cmpOpt, baselineJsonPath);
+    }
     if (!jsonOut.empty() && !writeText(jsonOut, js)) return 1;
     if (!mdOut.empty() && !writeText(mdOut, md)) return 1;
     std::cout << md;
-    return allOk ? 0 : 2;
+    if (!allOk) return 2;
+    return regRc;
 }

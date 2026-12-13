@@ -108,17 +108,47 @@ int main() {
              rRevo.notes[3].pitch == 49 && (rRevo.notes[3].off_tick - rRevo.notes[3].on_tick) <= 120 &&
              rRevo.notes[4].pitch == 49);
 
-        // BrushJazz: 25->38, 26->40, 27->39, 16->38 (ghost vel ~60)
+        // M3-3 BrushJazz: when target kit supports GM2 Brush keys 25..28 with family 'S', preserve 25..28 1:1
+        // (while non-GM key 16 still remaps to 38 ghost vel ~60).
         FactoryPa5xDrumKitKeyMap brushKit(DrumKitCategory::BrushJazz);
         const std::vector<NoteSpan> brushNotes = {
             mkDrum(0, 240, 25, 100), mkDrum(240, 480, 26, 100),
-            mkDrum(480, 720, 27, 100), mkDrum(720, 960, 16, 100)
+            mkDrum(480, 720, 27, 100), mkDrum(720, 960, 28, 100),
+            mkDrum(960, 1200, 16, 100)
         };
         const auto rBrush = remapDrumTrack(brushNotes, 127, 0, 40, "BrushKit", uasf::TrackRole::Drum, brushKit, 480);
-        TEST("BrushJazz overrides preserve Brush Snare family (25->38, 26->40, 27->39, 16->38)",
-             rBrush.category == DrumKitCategory::BrushJazz && rBrush.notes.size() == 4 &&
-             rBrush.notes[0].pitch == 38 && rBrush.notes[1].pitch == 40 &&
-             rBrush.notes[2].pitch == 39 && rBrush.notes[3].pitch == 38 && rBrush.notes[3].vel == 60);
+        TEST("M3-3 BrushJazz: target Brush kit preserves GM2 Brush keys 25..28 1:1 (and remaps 16->38 vel 60)",
+             rBrush.category == DrumKitCategory::BrushJazz && rBrush.notes.size() == 5 &&
+             rBrush.notes[0].pitch == 25 && rBrush.notes[1].pitch == 26 &&
+             rBrush.notes[2].pitch == 27 && rBrush.notes[3].pitch == 28 &&
+             rBrush.notes[4].pitch == 38 && rBrush.notes[4].vel == 60 &&
+             rBrush.stats.passthrough_notes == 4 && rBrush.stats.family_preserved_notes == 5);
+
+        // M3-3 BrushJazz fallback: non-brush kit lacking keys 25..28 still remaps safely to 38/40/39/40!
+        DrumKitKeySummaryView gm1OnlyView{};
+        gm1OnlyView.kit_name = "GM1_NON_BRUSH_KIT";
+        gm1OnlyView.gm_alignment_score = 1.0;
+        for (uint8_t k = 35; k <= 81; ++k) {
+            gm1OnlyView.keys[k].populated = true;
+            gm1OnlyView.keys[k].has_ram_layer = true;
+            gm1OnlyView.keys[k].layer_count = 1;
+            gm1OnlyView.keys[k].vel_tops[0] = 127;
+            gm1OnlyView.keys[k].resolved_family = drum_detail::gm2DefaultFamily(k);
+            gm1OnlyView.keys[k].choke_group = drum_detail::gm2DefaultChokeGroup(k);
+        }
+        UserdkDrumKitKeyMap nonBrushKit(gm1OnlyView);
+        const auto rBrushFallback = remapDrumTrack(brushNotes, 127, 0, 40, "BrushKit", uasf::TrackRole::Drum, nonBrushKit, 480);
+        TEST("M3-3 BrushJazz fallback: non-brush kit lacking 25..28 still remaps safely to 38/40/39/40 and 16->38",
+             rBrushFallback.category == DrumKitCategory::BrushJazz && rBrushFallback.notes.size() == 5 &&
+             rBrushFallback.notes[0].pitch == 38 && rBrushFallback.notes[1].pitch == 40 &&
+             rBrushFallback.notes[2].pitch == 39 && rBrushFallback.notes[3].pitch == 40 &&
+             rBrushFallback.notes[4].pitch == 38 && rBrushFallback.notes[4].vel == 60 &&
+             rBrushFallback.stats.family_preserved_notes == 5);
+
+        // M3-3 BrushJazz family guard: StandardPopRock has key 27 as 'X' (not 'S'), so 27 still remaps to 39 ('S')!
+        const auto rBrushOnStd = remapDrumTrack({mkDrum(0, 240, 27, 100)}, 127, 0, 40, "BrushKit", uasf::TrackRole::Drum, stdKit, 480);
+        TEST("M3-3 BrushJazz family guard: StandardPopRock key 27 ('X' != 'S') still remaps to 39 ('S')",
+             rBrushOnStd.notes.size() == 1 && rBrushOnStd.notes[0].pitch == 39);
 
         // Electronic: 13/14->36, 19->39, 20..22->42, 23->46, 88->75, 90->56
         FactoryPa5xDrumKitKeyMap elecKit(DrumKitCategory::Electronic);

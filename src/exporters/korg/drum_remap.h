@@ -855,7 +855,22 @@ inline DrumRemapResult remapDrumTrack(const std::vector<NoteSpan>& notes,
             continue;
         }
 
-        const DrumRemapRule rule = drum_detail::lookupDrumRemapRule(srcPitch, category, is_revo_kit);
+        DrumRemapRule rule = drum_detail::lookupDrumRemapRule(srcPitch, category, is_revo_kit);
+
+        // GM2 Brush key preservation: when the target kit explicitly supports GM2 Brush
+        // keys 25..28 (Brush Tap / Swirl / Slap / Sweep) with snare/brush family 'S',
+        // preserve them 1:1 instead of overwriting to 38/40/39/40. Fall back to 38/40/39/40
+        // (from lookupDrumRemapRule) only when the target kit lacks 25..28 or family 'S'.
+        if (category == DrumKitCategory::BrushJazz && srcPitch >= 25 && srcPitch <= 28 &&
+            target_kit.hasKey(srcPitch) && target_kit.familyOf(srcPitch) == 'S') {
+            rule.target_note    = srcPitch;
+            rule.fallback_note  = (srcPitch == 25) ? 38 : ((srcPitch == 27) ? 39 : 40);
+            rule.family         = 'S';
+            rule.choke_group    = target_kit.keyInfo(srcPitch).choke_group;
+            rule.vel_scale      = 1.0;
+            rule.short_gate     = false;
+            rule.drop_if_absent = false;
+        }
 
         if (category == DrumKitCategory::EthnicArabic && !target_kit.isUserdkTarget() &&
             (srcPitch < 35 || srcPitch > 87) && !emittedEthnicFactoryAdvisory) {
