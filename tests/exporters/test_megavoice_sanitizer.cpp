@@ -4,6 +4,7 @@
 // Dual-include order verification (Order A: megavoice_sanitizer.h -> cv_splitter.h).
 #include "exporters/korg/megavoice_sanitizer.h"
 #include "exporters/korg/cv_splitter.h"
+#include "exporters/korg/megavoice_translator.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -908,6 +909,27 @@ int main() {
              intact_new == 4 &&
              maxSimultaneousVoices(r_ring.notes) == 6 &&
              !hasSamePitchOverlap(r_ring.notes));
+
+        // Round-2 P2: translateMegaVoiceTrack() propagates guitar_voices_choked directly
+        {
+            TrackTimbreProfile prof{};
+            prof.yamaha_msb = 63;
+            prof.yamaha_lsb = 120;
+            prof.yamaha_pc = 21;
+            prof.inferred.family = TimbreFamily::AcousticGuitar;
+            MegaVoiceTranslateOptions mvOpt{};
+            mvOpt.ppqn = 480;
+            mvOpt.tempo_mpqn = 428571;
+            const auto trRes = translateMegaVoiceTrack(
+                ring_and_strum, ai_arranger::uasf::SectionType::Main1, 11, prof,
+                "MegaAcGtr", TrackRole::Chord, gtr_casm, mvOpt);
+            TEST("M3-1 R2 P2: translateMegaVoiceTrack propagates guitar_voices_choked==2 (trimmed==0, all 8 notes kept)",
+                 trRes.notes.size() == 8 &&
+                 trRes.guitar_voices_choked == 2 &&
+                 trRes.guitar_voices_trimmed == 0 &&
+                 maxSimultaneousVoices(trRes.notes) == 6 &&
+                 !hasSamePitchOverlap(trRes.notes));
+        }
 
         // 10e. MegaVoice FX key stripping (>= C7 / < 36) remains intact alongside retrigger preservation
         const std::vector<NoteSpan> chug_with_fx = {

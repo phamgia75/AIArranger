@@ -1374,6 +1374,80 @@ int main() {
                  gateReal.dimensions[6].verdict == "FAIL" &&
                  gateReal.dim7_rhythmic_or_density_collapsed == 1u &&
                  gateReal.dim7_collapsed_common_reference == 1u);
+
+            // 16d. Round-2 P2 Integration: Cross-cluster NTR=2 guitar voice choke propagates into
+            //      FidelityLedger adaptation_reasons["guitar_polyphony_choke"] WITHOUT inflating
+            //      suppression counts or breaking exact source note conservation!
+            {
+                StyleDefinition chokeSt{};
+                chokeSt.name = "SYNTH_M31_GUITAR_CHOKE_LEDGER";
+                chokeSt.tempo_bpm = 120;
+                chokeSt.resolution = 480;
+                TrackDefinition gtrTr{};
+                gtrTr.midi_channel = 11;
+                gtrTr.name = "MegaAcGtr";
+                gtrTr.role = TrackRole::Chord;
+                gtrTr.is_drum = false;
+                gtrTr.articulation.has_casm_meta = true;
+                gtrTr.articulation.dest_channel = 11;
+                gtrTr.articulation.ntr = 2; // SFF2 Guitar
+                gtrTr.articulation.ntt = 0;
+                gtrTr.articulation.source_chord_root = 0;
+                gtrTr.articulation.source_chord_type = 0x00;
+                gtrTr.articulation.chord_mute_mask = kMaskAllChords;
+                gtrTr.articulation.note_mute_mask = 0x0FFF;
+                gtrTr.events.push_back({MidiEventType::ControlChange, 11, 0, 63, 0});
+                gtrTr.events.push_back({MidiEventType::ControlChange, 11, 32, 120, 0});
+                gtrTr.events.push_back({MidiEventType::ProgramChange, 11, 21, 0, 0});
+                // Cluster 1 at tick 0 (4 sustained notes [0..960]) + Cluster 2 at tick 240 (4 notes [240..960])
+                // -> 2 oldest ringing strings choked at tick 240 (0 dropped, 8/8 preserved!)
+                const std::vector<NoteTuple> chokeNotes = {
+                    {0,   960, 48, 50}, {0,   960, 52, 50}, {0,   960, 55, 50}, {0,   960, 60, 50},
+                    {240, 960, 50, 52}, {240, 960, 54, 52}, {240, 960, 57, 52}, {240, 960, 62, 52}
+                };
+                for (const auto& [on, off, p, v] : chokeNotes) {
+                    gtrTr.events.push_back({MidiEventType::NoteOn, 11, p, v, on});
+                    gtrTr.events.push_back({MidiEventType::NoteOff, 11, p, 0, off});
+                }
+                chokeSt.sections = {
+                    makeSection(SectionType::Main1, "Main A", 1, 4, 4, {std::move(gtrTr)})
+                };
+
+                const auto mappedChoke = mapToKorg(chokeSt, MapOptions::referenceTranslatorV1());
+                const auto wChoke = write(mappedChoke.style);
+                const auto smfChoke = validator::validateBytes(wChoke.bytes);
+                const auto rtChoke = validateSourceRoundTrip(mappedChoke.report.fidelity_ledger);
+                const auto& adReasons = mappedChoke.report.fidelity_ledger.adaptation_reasons;
+                const auto& supReasons = mappedChoke.report.fidelity_ledger.suppression_reasons;
+                const uint64_t chokeCount = adReasons.count("guitar_polyphony_choke")
+                                                ? adReasons.at("guitar_polyphony_choke") : 0u;
+                const uint64_t capSupp = supReasons.count("guitar_polyphony_cap")
+                                             ? supReasons.at("guitar_polyphony_cap") : 0u;
+                const std::string ledgerJson = formatFidelityLedgerJson(mappedChoke.report.fidelity_ledger);
+
+                GateInputs giChoke;
+                giChoke.source = &chokeSt;
+                giChoke.final_style = &mappedChoke.style;
+                giChoke.report = &mappedChoke.report;
+                giChoke.smf = &smfChoke;
+                giChoke.requested_mode = "faithful";
+                giChoke.effective_mode = "faithful";
+                const auto gateChoke = evaluateIndependentAcceptance(giChoke);
+
+                TEST("M3-1 R2 P2: mapToKorg records guitar_polyphony_choke==2 in ledger adaptation_reasons with exact conservation",
+                     mappedChoke.ok && wChoke.ok &&
+                     chokeCount == 2u &&
+                     capSupp == 0u &&
+                     rtChoke.conservation_ok &&
+                     rtChoke.note_delta == 0 &&
+                     rtChoke.event_delta == 0 &&
+                     rtChoke.output_note_delta == 0 &&
+                     rtChoke.unaccounted_silent_drops == 0u &&
+                     mappedChoke.report.fidelity_ledger.output_note_count == 8u &&
+                     ledgerJson.find("\"guitar_polyphony_choke\": 2") != std::string::npos &&
+                     gateChoke.dimensions[0].verdict == "PASS" &&
+                     smfChoke.find("KSV-010") && smfChoke.find("KSV-010")->status == "PASS");
+            }
         }
     }
 
