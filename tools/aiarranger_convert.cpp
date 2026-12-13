@@ -27,6 +27,7 @@
 #include "exporters/korg/phase7_bundle.h"
 #include "exporters/korg/sff1_route.h"
 #include "exporters/korg/sound_map.h"
+#include "exporters/korg/style_correction_proposer.h"
 #include "exporters/korg/style_enhancer.h"
 #include "exporters/korg/target_kst_drum_adapter.h"
 #include "exporters/korg/timbre_profiler.h"
@@ -48,6 +49,9 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 using namespace ai_arranger;
 using namespace ai_arranger::exporters::korg;
@@ -78,6 +82,7 @@ int usage() {
                  "                          [--auto-sound-map | --no-auto-sound-map]\n"
                  "                          [--target-kst <dir>] [--prefer-target-user-sounds] [--dump-soundmap FILE]\n"
                  "                          [--enhance <off|recommended>] [--analyze-musical-quality <dir_or_prefix>]\n"
+                 "                          [--propose-fixes <dir>] [--apply-verified-fixes]\n"
                  "                          [--listening-record <path.json>] [--validation-bundle <dir>]\n"
                  "                          [--p5-mode <reference|faithful|adapt|enhance>] [--mode <reference|faithful|adapt|enhance|intelligent>]\n"
                  "                          [--fidelity-ledger FILE] [--p5-target <pa5x|genos2|korg_pa|ketron_event|roland>]\n"
@@ -460,6 +465,254 @@ struct Phase5CliConfig {
     std::optional<fs::path> report_dir;
 };
 
+struct CorrectionCliConfig {
+    bool enabled = false;
+    bool apply_verified = false;
+    std::optional<fs::path> output_dir;
+};
+
+std::string resolveProposeFixesStem(const fs::path& inputPath, const std::string& explicitStem) {
+    if (!explicitStem.empty()) return explicitStem;
+    std::string stem;
+    if (sanitizeBatchStem(inputPath.filename(), stem)) return stem;
+    return "style";
+}
+
+// Fail-closed pre-validation of --propose-fixes <dir> before any conversion or output write:
+// rejects empty path, regular files / non-directories, and symlinks at the target path OR any
+// ancestor component (permitting macOS top-level OS symlinks /var, /tmp, /etc only as non-leaf prefixes).
+bool validateAndPrepareProposeFixesDir(const fs::path& rawOutDir, std::string& outError) {
+    if (rawOutDir.empty()) {
+        outError = "invalid flags: --propose-fixes directory must be non-empty";
+        return false;
+    }
+    const fs::path norm = rawOutDir.lexically_normal();
+    if (norm.empty()) {
+        outError = "invalid flags: --propose-fixes directory must be non-empty";
+        return false;
+    }
+
+    fs::path cur;
+    std::vector<fs::path> parts;
+    for (const auto& part : norm) {
+        if (part.empty() || part == ".") continue;
+        parts.push_back(part);
+    }
+    if (parts.empty()) {
+        cur = fs::path(".");
+        std::error_code ec;
+        const auto st = fs::symlink_status(cur, ec);
+        if (ec || st.type() != fs::file_type::directory) {
+            outError = "refused: --propose-fixes target is not a valid directory";
+            return false;
+        }
+        return true;
+    }
+
+    for (size_t i = 0; i < parts.size(); ++i) {
+        cur /= parts[i];
+        if (cur == cur.root_path()) continue;
+        const bool isLeaf = (i + 1u == parts.size());
+        std::error_code ec;
+        const auto st = fs::symlink_status(cur, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) {
+            outError = "cannot inspect --propose-fixes path component: " + ec.message();
+            return false;
+        }
+        if (st.type() == fs::file_type::symlink) {
+#ifdef __APPLE__
+            const std::string g = cur.generic_string();
+            const bool isMacOsSystemRootLink = (!isLeaf && (g == "/var" || g == "/tmp" || g == "/etc"));
+            if (isMacOsSystemRootLink) {
+                continue;
+            }
+#endif
+            outError = isLeaf
+                           ? "refused: --propose-fixes directory must not be a symlink"
+                           : "refused: --propose-fixes path contains a symlinked parent component";
+            return false;
+        }
+        if (st.type() == fs::file_type::not_found) {
+            std::error_code mkEc;
+            fs::create_directory(cur, mkEc);
+            if (mkEc) {
+                outError = "cannot create --propose-fixes directory: " + mkEc.message();
+                return false;
+            }
+            std::error_code reEc;
+            const auto st2 = fs::symlink_status(cur, reEc);
+            if (reEc || st2.type() != fs::file_type::directory) {
+                outError = "refused: created --propose-fixes path is not a regular directory";
+                return false;
+            }
+        } else if (st.type() != fs::file_type::directory) {
+            outError = "refused: --propose-fixes target exists and is not a directory";
+            return false;
+        }
+    }
+
+#ifndef _WIN32
+    const int dirFd = ::open(norm.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dirFd < 0) {
+        outError = "refused: --propose-fixes directory failed O_NOFOLLOW verification: " +
+                   std::string(std::strerror(errno));
+        return false;
+    }
+    ::close(dirFd);
+#endif
+    return true;
+}
+
+bool validateProposeFixesTargetFiles(
+    const fs::path& outDir,
+    const fs::path& inputPath,
+    const std::string& explicitStem,
+    std::string& outError) {
+    const std::string stem = resolveProposeFixesStem(inputPath, explicitStem);
+    const fs::path jsonPath = outDir / (stem + "_correction_proposals.json");
+    const fs::path mdPath = outDir / (stem + "_correction_proposals.md");
+    std::error_code ec1, ec2;
+    const auto st1 = fs::symlink_status(jsonPath, ec1);
+    const auto st2 = fs::symlink_status(mdPath, ec2);
+    if ((!ec1 && (st1.type() == fs::file_type::symlink || st1.type() == fs::file_type::directory)) ||
+        (!ec2 && (st2.type() == fs::file_type::symlink || st2.type() == fs::file_type::directory))) {
+        outError = "refused: --propose-fixes output target is a symlink or directory";
+        return false;
+    }
+    return true;
+}
+
+#ifndef _WIN32
+bool writeAtomicNoFollowInDir(
+    int dirFd,
+    const std::string& fileName,
+    const std::string& content,
+    std::string& outError) {
+    struct stat st{};
+    if (::fstatat(dirFd, fileName.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (S_ISLNK(st.st_mode) || S_ISDIR(st.st_mode)) {
+            outError = "refused: --propose-fixes output target is a symlink or directory";
+            return false;
+        }
+    }
+
+    static std::atomic<uint64_t> seq{0};
+    const long pid = static_cast<long>(::getpid());
+    std::string tmpName;
+    int fd = -1;
+    int lastErr = 0;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        const uint64_t n = seq.fetch_add(1u, std::memory_order_relaxed);
+        tmpName = "." + fileName + ".tmp." + std::to_string(pid) + "." + std::to_string(n);
+        fd = ::openat(dirFd, tmpName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, static_cast<mode_t>(0666));
+        if (fd >= 0) break;
+        lastErr = errno;
+        if (lastErr != EEXIST && lastErr != ELOOP) break;
+    }
+    if (fd < 0) {
+        outError = "cannot create staging file for correction proposal output: " +
+                   std::string(std::strerror(lastErr));
+        return false;
+    }
+
+    size_t written = 0u;
+    while (written < content.size()) {
+        const ssize_t rc = ::write(fd, content.data() + written, content.size() - written);
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            const int werr = errno;
+            ::close(fd);
+            ::unlinkat(dirFd, tmpName.c_str(), 0);
+            outError = "cannot write correction proposal output: " + std::string(std::strerror(werr));
+            return false;
+        }
+        written += static_cast<size_t>(rc);
+    }
+    if (::close(fd) != 0) {
+        const int cerr = errno;
+        ::unlinkat(dirFd, tmpName.c_str(), 0);
+        outError = "cannot close correction proposal output: " + std::string(std::strerror(cerr));
+        return false;
+    }
+
+    if (::fstatat(dirFd, fileName.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (S_ISLNK(st.st_mode) || S_ISDIR(st.st_mode)) {
+            ::unlinkat(dirFd, tmpName.c_str(), 0);
+            outError = "refused: --propose-fixes output target became a symlink or directory";
+            return false;
+        }
+    }
+    if (::renameat(dirFd, tmpName.c_str(), dirFd, fileName.c_str()) != 0) {
+        const int rerr = errno;
+        ::unlinkat(dirFd, tmpName.c_str(), 0);
+        outError = "cannot publish correction proposal output: " + std::string(std::strerror(rerr));
+        return false;
+    }
+    return true;
+}
+#endif
+
+bool writeCorrectionProposalOutputs(
+    const fs::path& outDir,
+    const fs::path& inputPath,
+    const CorrectionRunReport& report,
+    const std::string& explicitStem,
+    std::string& outError) {
+    if (!validateAndPrepareProposeFixesDir(outDir, outError)) {
+        return false;
+    }
+    const std::string stem = resolveProposeFixesStem(inputPath, explicitStem);
+    const std::string jsonFile = stem + "_correction_proposals.json";
+    const std::string mdFile = stem + "_correction_proposals.md";
+    const std::string jsonText = toJson(report);
+    const std::string mdText = toMarkdown(report);
+
+#ifndef _WIN32
+    const fs::path norm = outDir.lexically_normal();
+    const int dirFd = ::open(norm.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dirFd < 0) {
+        outError = "refused: --propose-fixes directory failed O_NOFOLLOW open: " +
+                   std::string(std::strerror(errno));
+        return false;
+    }
+    const bool okJson = writeAtomicNoFollowInDir(dirFd, jsonFile, jsonText, outError);
+    const bool okMd = okJson && writeAtomicNoFollowInDir(dirFd, mdFile, mdText, outError);
+    ::close(dirFd);
+    return okJson && okMd;
+#else
+    if (!validateProposeFixesTargetFiles(outDir, inputPath, explicitStem, outError)) {
+        return false;
+    }
+    auto writeAtomicWin = [&](const fs::path& dest, const std::string& text) -> bool {
+        fs::path stage;
+        if (!ui::studio::conv_detail::writeExclusiveStagingFile(
+                dest,
+                reinterpret_cast<const uint8_t*>(text.data()),
+                text.size(),
+                stage,
+                outError)) {
+            return false;
+        }
+        std::error_code rec;
+        fs::rename(stage, dest, rec);
+        if (rec) {
+            std::error_code rmEc;
+            fs::remove(dest, rmEc);
+            rec.clear();
+            fs::rename(stage, dest, rec);
+        }
+        if (rec) {
+            std::error_code rmEc;
+            fs::remove(stage, rmEc);
+            outError = "cannot publish correction proposal output: " + rec.message();
+            return false;
+        }
+        return true;
+    };
+    return writeAtomicWin(outDir / jsonFile, jsonText) && writeAtomicWin(outDir / mdFile, mdText);
+#endif
+}
+
 bool parseLockTracksCsv(const std::string& csv, std::set<uint8_t>& out) {
     if (csv.empty()) return false;
     std::stringstream ss(csv);
@@ -496,9 +749,24 @@ SingleConvertOutcome convertOneStyle(
     bool captureValidationData = false,
     const Phase5CliConfig* p5Cfg = nullptr,
     const std::optional<fs::path>& fidelityLedgerPath = std::nullopt,
-    bool allowOverwriteOutput = false) {
+    bool allowOverwriteOutput = false,
+    const CorrectionCliConfig* corrCfg = nullptr,
+    const std::string& corrStem = {}) {
     SingleConvertOutcome outcome{};
     const std::string baseStyleName = inputPath.filename().string();
+
+    // Fail-closed pre-validation of --propose-fixes directory & target files BEFORE any conversion or output write.
+    if (corrCfg != nullptr && corrCfg->enabled && corrCfg->output_dir.has_value()) {
+        std::string corrErr;
+        if (!validateAndPrepareProposeFixesDir(*corrCfg->output_dir, corrErr) ||
+            !validateProposeFixesTargetFiles(*corrCfg->output_dir, inputPath, corrStem, corrErr)) {
+            outcome.exit_code = 1;
+            outcome.manifest.ok = false;
+            outcome.manifest.error = corrErr;
+            if (!quietStdout) std::cerr << outcome.manifest.error << "\n";
+            return outcome;
+        }
+    }
 
     // Legacy --output goes through the same fail-closed checks as Standard Export.
     if (directOutputMid.has_value()) {
@@ -670,6 +938,43 @@ SingleConvertOutcome convertOneStyle(
                 p5EffectiveModeLabel = intelligence::arrangementModeName(intelligence::ArrangementMode::ModeA_Faithful);
                 p5GateDecisionLabel = "REJECTED_FALLBACK_TO_MODE_A";
             }
+        }
+    }
+
+    // Opt-in Verifiable Auto-Correction Proposal Engine (default OFF -> 0-byte change when disabled!).
+    std::optional<Style> verifiedCorrectedStyle;
+    std::optional<CorrectionRunReport> correctionReport;
+    if (corrCfg != nullptr && corrCfg->enabled) {
+        CorrectionAnalysisContext corrCtx{};
+        corrCtx.source = &canon.style;
+        corrCtx.baseline = styleToWrite;
+        corrCtx.map_report = &mapped.report;
+        corrCtx.style_name = baseStyleName;
+        corrCtx.requested_mode = (p5Cfg != nullptr && p5Cfg->enabled)
+                                     ? std::string(intelligence::arrangementModeName(p5Cfg->mode))
+                                     : (opt.reference_mode ? "reference" : "faithful");
+        corrCtx.effective_mode = opt.reference_mode ? "reference" : "faithful";
+        corrCtx.genre_evidence = genreEvidenceLabel;
+        corrCtx.break_withheld_by_policy = (opt.break_policy == BreakPolicy::Withhold);
+        corrCtx.sound_matching_disabled = !opt.enable_sound_matching;
+        if (p5Cfg != nullptr && p5Cfg->enabled) {
+            corrCtx.locked_channels = p5Cfg->locked_channels;
+        }
+        const auto proposals = proposeCorrections(corrCtx);
+        CorrectionEvalOptions evalOpt{};
+        evalOpt.dry_run = !corrCfg->apply_verified;
+        const auto corrRes = evaluateAndApplyProposals(corrCtx, proposals, evalOpt);
+        if (!corrRes.ok) {
+            outcome.exit_code = 2;
+            outcome.manifest.ok = false;
+            outcome.manifest.error = "correction proposal evaluation failed: " + corrRes.error;
+            if (!quietStdout) std::cerr << outcome.manifest.error << "\n";
+            return outcome;
+        }
+        correctionReport = corrRes.report;
+        if (corrCfg->apply_verified && corrRes.report.applied) {
+            verifiedCorrectedStyle = corrRes.final_style;
+            styleToWrite = &(*verifiedCorrectedStyle);
         }
     }
 
@@ -1161,6 +1466,23 @@ SingleConvertOutcome convertOneStyle(
         }
     }
 
+    if (corrCfg != nullptr && corrCfg->enabled && corrCfg->output_dir.has_value() && correctionReport.has_value()) {
+        std::string corrErr;
+        if (!writeCorrectionProposalOutputs(*corrCfg->output_dir, inputPath, *correctionReport, corrStem, corrErr)) {
+            outcome.exit_code = 1;
+            outcome.manifest.ok = false;
+            outcome.manifest.error = corrErr;
+            if (!quietStdout) std::cerr << outcome.manifest.error << "\n";
+            return outcome;
+        }
+        if (!quietStdout) {
+            std::cout << "Wrote correction proposals to " << corrCfg->output_dir->string()
+                      << " (accepted=" << correctionReport->accepted_count
+                      << ", rejected=" << correctionReport->rejected_count
+                      << ", advisories=" << correctionReport->advisory_count << ")\n";
+        }
+    }
+
     if (captureValidationData) {
         outcome.has_validation_data = true;
         outcome.korg_style = *styleToWrite;
@@ -1191,7 +1513,8 @@ static int runNativeStgExportCli(
     bool allowOverwrite,
     bool emitDiagnosticMidi,
     bool emitResourceManifest,
-    const std::string& diagnosticDirArg) {
+    const std::string& diagnosticDirArg,
+    const CorrectionCliConfig* corrCfg = nullptr) {
     namespace pan = ai_arranger::media::panative;
     namespace cd = ui::studio::conv_detail;
 
@@ -1241,6 +1564,16 @@ static int runNativeStgExportCli(
         std::cerr << "refused: existing " << destStgPath.string()
                   << " (pass --overwrite or -f to replace it)\n";
         return 1;
+    }
+
+    // Fail-closed pre-validation of --propose-fixes directory & target files BEFORE any conversion or .stg write.
+    if (corrCfg != nullptr && corrCfg->enabled && corrCfg->output_dir.has_value()) {
+        std::string corrErr;
+        if (!validateAndPrepareProposeFixesDir(*corrCfg->output_dir, corrErr) ||
+            !validateProposeFixesTargetFiles(*corrCfg->output_dir, inputPath, {}, corrErr)) {
+            std::cerr << corrErr << "\n";
+            return 1;
+        }
     }
 
     // Load optional .stg template (fail closed if missing/unreadable).
@@ -1321,7 +1654,48 @@ static int runNativeStgExportCli(
     bridgeOpts.templateBytes = std::move(templateBytes);
     bridgeOpts.emitDiagnosticSmf = emitDiagnosticMidi;
 
-    const auto bridgeRes = pan::exportKorgStyleToNativeStg(mapped.style, mapped.report, bridgeOpts);
+    const Style* stgStyleToExport = &mapped.style;
+    std::optional<Style> verifiedStgStyle;
+    std::optional<CorrectionRunReport> stgCorrReport;
+    if (corrCfg != nullptr && corrCfg->enabled) {
+        CorrectionAnalysisContext corrCtx{};
+        corrCtx.source = &canon.style;
+        corrCtx.baseline = &mapped.style;
+        corrCtx.map_report = &mapped.report;
+        corrCtx.style_name = inputPath.filename().string();
+        corrCtx.requested_mode = opt.reference_mode ? "reference" : "faithful";
+        corrCtx.effective_mode = opt.reference_mode ? "reference" : "faithful";
+        corrCtx.break_withheld_by_policy = (opt.break_policy == BreakPolicy::Withhold);
+        corrCtx.sound_matching_disabled = !opt.enable_sound_matching;
+        const auto proposals = proposeCorrections(corrCtx);
+        CorrectionEvalOptions evalOpt{};
+        evalOpt.dry_run = !corrCfg->apply_verified;
+        evalOpt.native_stg_validate = [&](const Style& cand, std::string& outErr) -> bool {
+            const auto testBridge = pan::exportKorgStyleToNativeStg(cand, mapped.report, bridgeOpts);
+            if (!testBridge.ok()) {
+                outErr = std::string(pan::bridgeErrorName(testBridge.error)) + ": " + testBridge.message;
+                return false;
+            }
+            const auto val = pan::validateStgBytes(testBridge.stgBytes);
+            if (!val.ok()) {
+                outErr = val.error;
+                return false;
+            }
+            return true;
+        };
+        const auto corrRes = evaluateAndApplyProposals(corrCtx, proposals, evalOpt);
+        if (!corrRes.ok) {
+            std::cerr << "correction proposal evaluation failed: " << corrRes.error << "\n";
+            return 2;
+        }
+        stgCorrReport = corrRes.report;
+        if (corrCfg->apply_verified && corrRes.report.applied) {
+            verifiedStgStyle = corrRes.final_style;
+            stgStyleToExport = &(*verifiedStgStyle);
+        }
+    }
+
+    const auto bridgeRes = pan::exportKorgStyleToNativeStg(*stgStyleToExport, mapped.report, bridgeOpts);
     if (!bridgeRes.ok()) {
         std::cerr << "native .stg export failed [" << pan::bridgeErrorName(bridgeRes.error) << "]: "
                   << bridgeRes.message << "\n";
@@ -1447,6 +1821,17 @@ static int runNativeStgExportCli(
     if (!writtenResManifest.empty()) {
         std::cout << "ResourceManifest: " << writtenResManifest.string() << "\n";
     }
+    if (corrCfg != nullptr && corrCfg->enabled && corrCfg->output_dir.has_value() && stgCorrReport.has_value()) {
+        std::string corrErr;
+        if (!writeCorrectionProposalOutputs(*corrCfg->output_dir, inputPath, *stgCorrReport, {}, corrErr)) {
+            std::cerr << corrErr << "\n";
+            return 1;
+        }
+        std::cout << "CorrectionProposals: " << corrCfg->output_dir->string()
+                  << " (accepted=" << stgCorrReport->accepted_count
+                  << ", rejected=" << stgCorrReport->rejected_count
+                  << ", advisories=" << stgCorrReport->advisory_count << ")\n";
+    }
     return 0;
 }
 
@@ -1566,6 +1951,8 @@ int main(int argc, char** argv) {
     std::string p5ModeArg, p5TargetArg, p5ReportDirArg, p5LockTracksArg;
     std::string destArg, diagnosticDirArg;
     std::string formatArg, stgTemplatePath;
+    std::string proposeFixesDir;
+    bool applyVerifiedFixes = false;
     bool nativeStgFlag = false, diagnosticMidiFlag = false, emitResourceManifestFlag = false;
     bool overwriteFlag = false, diagnosticExport = false, explicitBreakPolicy = false, explicitPpqn = false;
     bool hasValidationBundle = false;
@@ -1649,6 +2036,10 @@ int main(int argc, char** argv) {
             emitResourceManifestFlag = true;
             continue;
         }
+        if (a == "--apply-verified-fixes") {
+            applyVerifiedFixes = true;
+            continue;
+        }
         if (!a.empty() && a[0] != '-' && input.empty()) {   // positional style file
             input = a;
             continue;
@@ -1685,7 +2076,7 @@ int main(int argc, char** argv) {
         // A present path option with an empty value would silently fall back to a default: fail closed.
         static const std::set<std::string> kPathFlags = {
             "--input", "--dest", "--out-dir", "--output", "-o", "--diagnostic-dir", "--batch-dir", "--stg-template",
-            "--sound-map", "--soundmap", "--target-kst"};
+            "--sound-map", "--soundmap", "--target-kst", "--propose-fixes"};
         if (v.empty() && kPathFlags.count(a)) {
             std::cerr << "invalid flags: " << a << " requires a non-empty path; refusing, zero files written\n";
             return 1;
@@ -1734,6 +2125,12 @@ int main(int argc, char** argv) {
                 return 1;
             }
             analyzeQualityArg = v;
+        } else if (a == "--propose-fixes") {
+            if (v.empty()) {
+                std::cerr << "invalid flags: --propose-fixes directory must be non-empty\n";
+                return 1;
+            }
+            proposeFixesDir = v;
         } else if (a == "--listening-record") {
             if (v.empty()) {
                 std::cerr << "invalid flags: --listening-record path must be non-empty\n";
@@ -1881,6 +2278,20 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    CorrectionCliConfig corrConfig{};
+    if (!proposeFixesDir.empty() || applyVerifiedFixes) {
+        corrConfig.enabled = true;
+        corrConfig.apply_verified = applyVerifiedFixes;
+        if (!proposeFixesDir.empty()) corrConfig.output_dir = fs::path(proposeFixesDir);
+    }
+
+    // P3-c: Fail closed if --apply-verified-fixes is passed with no output target and no --propose-fixes directory.
+    if (applyVerifiedFixes && !isNativeStgMode && output.empty() && outBundleDir.empty() &&
+        batchDir.empty() && proposeFixesDir.empty()) {
+        std::cerr << "invalid flags: --apply-verified-fixes requires an output target (-o/--output, --out-bundle, --batch-dir, --format stg) or --propose-fixes <dir>\n";
+        return 1;
+    }
+
     if (isNativeStgMode) {
         const bool nativeBatch = hasBatchDir;
         if (explicitNoAutoSoundMap && (explicitAutoSoundMap || preferTargetUserSounds)) {
@@ -1899,7 +2310,7 @@ int main(int argc, char** argv) {
             "--diagnostic-midi", "--emit-resource-manifest", "--overwrite", "-f", "--allow-overwrite", "--mode",
             "--target", "--ppqn", "--break-policy", "--batch-dir", "--flat", "--diagnostic-dir", "--enhance",
             "--sound-map", "--soundmap", "--target-kst", "--auto-sound-map", "--no-auto-sound-map",
-            "--prefer-target-user-sounds", "--bake-rubato"};
+            "--prefer-target-user-sounds", "--bake-rubato", "--propose-fixes", "--apply-verified-fixes"};
         // Mapping options consumed by the single-file path, but reset by --mode reference.
         static const std::set<std::string> kMapFlags = {
             "--quality-mode", "--megavoice-mode", "--drum-remap", "--normalize-source-chord", "--mix-normalize",
@@ -1907,7 +2318,8 @@ int main(int argc, char** argv) {
         // The shared controller batch request has no field for these.
         static const std::set<std::string> kSingleOnlyFlags = {
             "--input", "--output", "-o", "--diagnostic-dir", "--sound-map", "--soundmap", "--target-kst",
-            "--auto-sound-map", "--no-auto-sound-map", "--prefer-target-user-sounds", "--bake-rubato"};
+            "--auto-sound-map", "--no-auto-sound-map", "--prefer-target-user-sounds", "--bake-rubato",
+            "--propose-fixes", "--apply-verified-fixes"};
         for (const auto& f : seenFlags) {
             const bool mapFlag = kMapFlags.count(f) != 0;
             const char* why = nullptr;
@@ -1982,7 +2394,8 @@ int main(int argc, char** argv) {
         const std::string effDest = !destArg.empty() ? destArg : outDir;
         return runNativeStgExportCli(
             fs::path(input), output, effDest, stgTemplatePath, soundMap, targetKstPath,
-            opt, overwriteFlag || allowOverwrite, diagnosticMidiFlag, emitResourceManifestFlag, diagnosticDirArg);
+            opt, overwriteFlag || allowOverwrite, diagnosticMidiFlag, emitResourceManifestFlag, diagnosticDirArg,
+            corrConfig.enabled ? &corrConfig : nullptr);
     }
 
     // Convenience: when --format mid is explicitly given with -o/--output and no --target, default target to pa5x.
@@ -1997,7 +2410,7 @@ int main(int argc, char** argv) {
 
     if (!compareA.empty() || !compareB.empty()) {
         if (compareA.empty() || compareB.empty() || !input.empty() || !batchDir.empty() ||
-            !outBundleDir.empty() || hasValidationBundle ||
+            !outBundleDir.empty() || hasValidationBundle || corrConfig.enabled ||
             !analyzeQualityArg.empty() || !listeningRecordPath.empty() ||
             !p5ModeArg.empty() || !p5TargetArg.empty() || !p5ReportDirArg.empty() || !p5LockTracksArg.empty()) {
             return usage();
@@ -2043,8 +2456,8 @@ int main(int argc, char** argv) {
                 std::cerr << "invalid flags: Standard Export (--dest/--out-dir) cannot be combined with engineering output flags; use --diagnostic-export --diagnostic-dir\n";
                 return 1;
             }
-            if (rawModeRequested || enhanceRecommended || !soundMap.empty() || !targetKstPath.empty()) {
-                std::cerr << "invalid flags: Standard Export does not take engineering flags (--raw, --enhance, --sound-map, --target-kst)\n";
+            if (rawModeRequested || enhanceRecommended || !soundMap.empty() || !targetKstPath.empty() || corrConfig.enabled) {
+                std::cerr << "invalid flags: Standard Export does not take engineering flags (--raw, --enhance, --sound-map, --target-kst, --propose-fixes, --apply-verified-fixes)\n";
                 return 1;
             }
             if (diagnosticExport && diagnosticDirArg.empty()) {
@@ -2097,10 +2510,10 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (input.empty()) return usage();
-        if (output.empty() && outBundleDir.empty() && !hasValidationBundle && analyzeQualityArg.empty() && p5ReportDirArg.empty()) {
+        if (output.empty() && outBundleDir.empty() && !hasValidationBundle && analyzeQualityArg.empty() && p5ReportDirArg.empty() && proposeFixesDir.empty()) {
             return usage();
         }
-        if (outBundleDir.empty() && !hasValidationBundle && analyzeQualityArg.empty() && p5ReportDirArg.empty() && target.empty()) {
+        if (outBundleDir.empty() && !hasValidationBundle && analyzeQualityArg.empty() && p5ReportDirArg.empty() && proposeFixesDir.empty() && target.empty()) {
             return usage();
         }
         if (!target.empty() && target != "pa5x") {
@@ -2111,6 +2524,10 @@ int main(int argc, char** argv) {
 
     if (rawModeRequested && enhanceRecommended) {
         std::cerr << "invalid flags: --raw / --quality-mode raw cannot be combined with --enhance recommended\n";
+        return 1;
+    }
+    if (rawModeRequested && corrConfig.enabled) {
+        std::cerr << "invalid flags: --raw / --quality-mode raw cannot be combined with --propose-fixes / --apply-verified-fixes\n";
         return 1;
     }
     if (rawModeRequested && p5Config.enabled && p5Config.mode != intelligence::ArrangementMode::ModeA_Faithful) {
@@ -2218,6 +2635,14 @@ int main(int argc, char** argv) {
     optRecord.bake_rubato = opt.enable_bake_rubato;
     optRecord.target_kst_used = !targetKstPath.empty();
     optRecord.manual_soundmap_used = !soundMap.empty();
+
+    if (corrConfig.output_dir.has_value()) {
+        std::string corrErr;
+        if (!validateAndPrepareProposeFixesDir(*corrConfig.output_dir, corrErr)) {
+            std::cerr << corrErr << "\n";
+            return 1;
+        }
+    }
 
     if (!isBatchMode) {
         if (!validationBundleDir.empty()) {
@@ -2540,7 +2965,8 @@ int main(int argc, char** argv) {
             needValidationCapture,
             p5Config.enabled ? &p5Config : nullptr,
             fidelityLedgerPath.empty() ? std::nullopt : std::optional<fs::path>(fidelityLedgerPath),
-            overwriteFlag);
+            overwriteFlag,
+            corrConfig.enabled ? &corrConfig : nullptr);
         if (res.exit_code != 0) return res.exit_code;
 
         if (!analyzeQualityArg.empty() && res.has_validation_data) {
@@ -2718,7 +3144,11 @@ int main(int argc, char** argv) {
             true,
             enhanceRecommended,
             false,
-            itemP5.enabled ? &itemP5 : nullptr);
+            itemP5.enabled ? &itemP5 : nullptr,
+            std::nullopt,
+            false,
+            corrConfig.enabled ? &corrConfig : nullptr,
+            uniqueStem);
 
         BatchItemSummary item{};
         item.input_relative_path = relStr;
