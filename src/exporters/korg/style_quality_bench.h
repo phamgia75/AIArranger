@@ -21,27 +21,35 @@
 #include "engine/uasf/deserializer.h"
 #include "engine/uasf/serializer.h"
 #include "engine/uasf/types.h"
+#include "exporters/korg/drum_remap.h"
 #include "exporters/korg/genos_to_korg.h"
+#include "exporters/korg/independent_acceptance_gate.h"
 #include "exporters/korg/korg_style_smf.h"
+#include "exporters/korg/pa5x_smf_validator.h"
 #include "exporters/korg/sff1_route.h"
 #include "importers/sff1/sff1_mapper.h"
 #include "importers/sff1/sff1_reader.h"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
+#include <locale>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <vector>
@@ -154,6 +162,7 @@ struct BenchOptions {
     uint16_t targetPpqn = 384;          // Pa5X native internal resolution (or 0 = keep source)
     bool breakYamaha1BarCap = true;     // Used when BreakPolicy is available in MapOptions
     bool useFaithfulMapper = false;     // P7.1: score MapOptions::faithful() (default false keeps the frozen legacy baseline)
+    bool useReferenceTranslator = false;// M3-3: score production MapOptions::referenceTranslatorV1() + emit gateSummary
     std::string targetKstPath;          // Optional read-only Target KST path (never written)
     Pa5xParameterSheet parameterSheet;  // Optional explicit converter-emitted Parameter Sheet (empty in Q1)
 };
@@ -284,6 +293,46 @@ struct MatrixSummary {
     uint32_t cellsFail = 0;
 };
 
+inline int gateVerdictRank(std::string_view verdict) noexcept {
+    if (verdict == "ACCEPT")               return 3;
+    if (verdict == "ACCEPT_WITH_WARNINGS") return 2;
+    if (verdict == "REVIEW")               return 1;
+    return 0;
+}
+
+// Non-composite production gate summary attached ONLY under --reference-translator.
+struct GateSummary {
+    bool        present = false;
+    std::string verdict = "REJECT"; // ACCEPT | ACCEPT_WITH_WARNINGS | REVIEW | REJECT
+    int         verdictRank = 0;
+    double      sourceIdentity = 0.0;
+    double      sourceIdentityCommonReference = 0.0;
+    uint32_t    dimPassCount = 0;
+    uint32_t    dimWarnCount = 0;
+    uint32_t    dimFailCount = 0;
+    std::string dim2Verdict = "FAIL";
+    std::string dim7Verdict = "FAIL";
+    // Dim #7 explanatory decomposition
+    uint32_t    dim7CollapsedCommonReference = 0;
+    double      dim7MaxDeltaCommonReference = 0.0;
+    uint32_t    dim7PitchOnlyCollapsed = 0;
+    uint32_t    dim7RhythmicOrDensityCollapsed = 0;
+    uint32_t    dim7MixedCollapsed = 0;
+    uint32_t    dim7EmptyOutputCollapsed = 0;
+    // Independent Pa5X SMF validator (KSV-001..020)
+    std::string ksvVerdict = "FAIL";
+    uint32_t    ksvFailCount = 0;
+    uint32_t    ksvWarnCount = 0;
+    uint32_t    ksvPassCount = 0;
+    // FidelityLedger conservation & suppression summary
+    bool        conservationOk = false;
+    int64_t     eventDelta = 0;
+    int64_t     noteDelta = 0;
+    uint64_t    unaccountedSilentDrops = 0;
+    uint64_t    notesSuppressedTotal = 0;
+    std::map<std::string, uint64_t> suppressionCounts;
+};
+
 struct BenchResult {
     bool ok = false;
     std::string error;
@@ -311,6 +360,7 @@ struct BenchResult {
     std::vector<Diagnostic> diagnostics;
     MatrixSummary matrixSummary;
     std::vector<MatrixCell> cells;
+    GateSummary gateSummary;    // Populated ONLY when BenchOptions::useReferenceTranslator == true
 };
 
 struct CorpusSummary {
@@ -340,6 +390,22 @@ struct CorpusSummary {
     std::map<std::string, uint32_t> unsupportedByFeature;
     std::vector<std::string> notTestedItems;
     std::string corpusGrade = kStatusFail;
+    // Populated ONLY when any BenchResult has gateSummary.present == true (--reference-translator)
+    bool hasGateSummary = false;
+    uint32_t gateFixtureCount = 0;
+    uint32_t gateAcceptCount = 0;
+    uint32_t gateAcceptWithWarningsCount = 0;
+    uint32_t gateReviewCount = 0;
+    uint32_t gateRejectCount = 0;
+    uint32_t gateDim2PassCount = 0;
+    uint32_t gateDim2WarnCount = 0;
+    uint32_t gateDim2FailCount = 0;
+    uint32_t gateKsvFailTotal = 0;
+    uint32_t gateKsvWarnTotal = 0;
+    uint32_t gateConservationFailCount = 0;
+    double   gateMeanSourceIdentity = 0.0;
+    uint32_t gateDim7CollapsedCommonRefTotal = 0;
+    uint32_t gateDim7RhythmicOrDensityTotal = 0;
 };
 
 namespace detail {
@@ -381,8 +447,27 @@ inline std::string fmtNum(double v, int prec = 4) {
     if (!std::isfinite(v)) v = 0.0;
     if (std::abs(v) < 1e-12) v = 0.0;
     std::ostringstream oss;
+    oss.imbue(std::locale::classic());
     oss << std::fixed << std::setprecision(prec) << v;
     return oss.str();
+}
+
+// Under --reference-translator, documented GM2 extended drum/percussion keys (27..34, 82..87)
+// and GM2 Brush keys (25..26) present in FactoryPa5xDrumKitKeyMap count as mapped, while
+// genuinely unmapped out-of-range keys (<24 or >=100, and unmapped non-GM2 keys) return 0.
+inline char targetPa5xDrumFamilyRefTranslator(uint8_t note) noexcept {
+    static const quality::FactoryPa5xDrumKitKeyMap kFactoryStdKit(quality::DrumKitCategory::StandardPopRock);
+    if (note < 25 || note > 87) return 0;
+    if (!kFactoryStdKit.hasKey(note)) return 0;
+    return kFactoryStdKit.familyOf(note);
+}
+
+inline bool drumFamiliesMatchRefTranslator(char srcFam, char dstFam, uint8_t dstPitch) noexcept {
+    if (srcFam == 0 || dstFam == 0) return false;
+    if (srcFam == dstFam) return true;
+    if (quality::drum_detail::percCrossFamilyCompatible(srcFam, dstFam)) return true;
+    if (srcFam == 'S' && dstPitch >= 25 && dstPitch <= 28) return true;
+    return false;
 }
 
 // Target Pa5X standard GM2 Drum Family (populated keys 35..81; 0 = unmapped).
@@ -1287,7 +1372,10 @@ inline BenchResult evaluateReparsedSmf(const RefAnalysis& ref,
                 uint32_t unmapped = 0;
                 for (const auto& n : cv1Notes) {
                     ++m4DrumHits;
-                    if (targetPa5xDrumFamilyOf(n.pitch) == 0) {
+                    const char tgtFam = opt.useReferenceTranslator
+                                            ? targetPa5xDrumFamilyRefTranslator(n.pitch)
+                                            : targetPa5xDrumFamilyOf(n.pitch);
+                    if (tgtFam == 0) {
                         ++m4UnmappedHits;
                         ++unmapped;
                     }
@@ -1501,6 +1589,16 @@ inline BenchResult evaluateReparsedSmf(const RefAnalysis& ref,
     const double usPerTickDst = double(reparsedStyle.mpqn ? reparsedStyle.mpqn : ref.initialMpqn) / double(reparsedStyle.ppqn);
 
     uint64_t srcR1Primary = 0, srcR2Primary = 0;
+    uint64_t preSrcR1Primary = 0, preSrcR2Primary = 0;
+    if (opt.useReferenceTranslator) {
+        for (const auto& rs : ref.sections) {
+            for (const auto& rn : rs.notes) {
+                if (rn.ch == 8 && isPrimaryKitHit(rn.pitch)) ++preSrcR1Primary;
+                else if (rn.ch == 9 && isPrimaryKitHit(rn.pitch)) ++preSrcR2Primary;
+            }
+        }
+    }
+    const bool refSwappedRhythm = opt.useReferenceTranslator && (preSrcR1Primary > preSrcR2Primary);
     bool hasBreakSection = false;
     for (const auto& rs : ref.sections) {
         if (rs.type == uasf::SectionType::Break) hasBreakSection = true;
@@ -1601,7 +1699,31 @@ inline BenchResult evaluateReparsedSmf(const RefAnalysis& ref,
                 if (kch != kDrumCh && kch != kPercCh) continue;
                 uint32_t t = static_cast<uint32_t>((uint64_t{rn.on} * reparsedStyle.ppqn + ref.ppqn / 2) / ref.ppqn);
                 if (el->length < 2 || t >= el->length - 1) continue;
-                sDrumHits.emplace_back(t, sourceDrumFamilyOf(rn.pitch), rn.vel);
+                char sFam = 0;
+                if (opt.useReferenceTranslator) {
+                    int msb = -1, lsb = -1, pc = -1;
+                    if (auto sit = rs.sectionVoices.find(rn.ch); sit != rs.sectionVoices.end()) {
+                        std::tie(msb, lsb, pc) = sit->second;
+                    } else if (auto git = ref.sintVoice.find(rn.ch); git != ref.sintVoice.end()) {
+                        std::tie(msb, lsb, pc) = git->second;
+                    }
+                    std::string trName;
+                    if (auto cit = ref.firstCasmByCh.find(rn.ch); cit != ref.firstCasmByCh.end()) {
+                        trName = cit->second.trackName;
+                    }
+                    const uasf::TrackRole drumRole =
+                        refSwappedRhythm
+                            ? ((rn.ch == 8) ? uasf::TrackRole::Drum : uasf::TrackRole::Percussion)
+                            : ((kch == kPercCh) ? uasf::TrackRole::Percussion : uasf::TrackRole::Drum);
+                    const auto cat = quality::classifyDrumKitCategory(msb, lsb, pc, trName, drumRole);
+                    const bool isRevo = (msb == 62 && lsb == 100);
+                    const auto rule = quality::drum_detail::lookupDrumRemapRule(rn.pitch, cat, isRevo);
+                    sFam = rule.family ? rule.family : quality::drum_detail::gm2DefaultFamily(rn.pitch);
+                    if (sFam == 0) sFam = 'X';
+                } else {
+                    sFam = sourceDrumFamilyOf(rn.pitch);
+                }
+                sDrumHits.emplace_back(t, sFam, rn.vel);
             }
             std::sort(sDrumHits.begin(), sDrumHits.end());
 
@@ -1616,15 +1738,25 @@ inline BenchResult evaluateReparsedSmf(const RefAnalysis& ref,
                     if (expOns[idx].kch != kDrumCh && expOns[idx].kch != kPercCh) continue;
                     uint32_t d = expOns[idx].tick > st ? (expOns[idx].tick - st) : (st - expOns[idx].tick);
                     if (d > 2) continue;
-                    char eFam = targetPa5xDrumFamilyOf(expOns[idx].pitch);
-                    if (eFam != 0 && eFam == sFam && d < dSame) { dSame = d; bestSameFam = idx; }
+                    const char eFam = opt.useReferenceTranslator
+                                          ? targetPa5xDrumFamilyRefTranslator(expOns[idx].pitch)
+                                          : targetPa5xDrumFamilyOf(expOns[idx].pitch);
+                    const bool famOk = opt.useReferenceTranslator
+                                           ? drumFamiliesMatchRefTranslator(sFam, eFam, expOns[idx].pitch)
+                                           : (eFam != 0 && eFam == sFam);
+                    if (famOk && d < dSame) { dSame = d; bestSameFam = idx; }
                     if (d < dAny) { dAny = d; bestAny = idx; }
                 }
                 const size_t pick = (bestSameFam < expOns.size()) ? bestSameFam : bestAny;
                 if (pick < expOns.size()) {
                     expOns[pick].usedDrum = true;
-                    char eFam = targetPa5xDrumFamilyOf(expOns[pick].pitch);
-                    if (eFam != 0 && eFam == sFam) ++m4FamilyPreserved;
+                    const char eFam = opt.useReferenceTranslator
+                                          ? targetPa5xDrumFamilyRefTranslator(expOns[pick].pitch)
+                                          : targetPa5xDrumFamilyOf(expOns[pick].pitch);
+                    const bool famOk = opt.useReferenceTranslator
+                                           ? drumFamiliesMatchRefTranslator(sFam, eFam, expOns[pick].pitch)
+                                           : (eFam != 0 && eFam == sFam);
+                    if (famOk) ++m4FamilyPreserved;
                     m4SrcVels.push_back(static_cast<double>(sVel));
                     m4ExpVels.push_back(static_cast<double>(expOns[pick].vel));
                 }
@@ -2063,7 +2195,9 @@ inline BenchResult evaluateStyleBuffer(const std::vector<uint8_t>& styBytes,
         return res;
     }
 
-    MapOptions kopt = opt.useFaithfulMapper ? MapOptions::faithful() : MapOptions{};
+    MapOptions kopt = opt.useReferenceTranslator
+                          ? MapOptions::referenceTranslatorV1()
+                          : (opt.useFaithfulMapper ? MapOptions::faithful() : MapOptions{});
     kopt.ppqn = opt.targetPpqn;
     kopt.route = routeFromCasm(parsed);
     detail::applyBreakPolicy(kopt, opt.breakYamaha1BarCap);
@@ -2085,7 +2219,62 @@ inline BenchResult evaluateStyleBuffer(const std::vector<uint8_t>& styBytes,
         return res;
     }
 
-    return detail::evaluateReparsedSmf(ref, reparsed.style, mappedKorg.report, &desRes.style, res.fixtureName, opt);
+    BenchResult out = detail::evaluateReparsedSmf(ref, reparsed.style, mappedKorg.report, &desRes.style, res.fixtureName, opt);
+    if (opt.useReferenceTranslator) {
+        validator::Options vo;
+        vo.have_bundle = false;
+        const auto ksv = validator::validateBytes(written.bytes, vo);
+
+        quality::GateInputs gi;
+        gi.source = &desRes.style;
+        gi.final_style = &reparsed.style;
+        gi.report = &mappedKorg.report;
+        gi.smf = &ksv;
+        gi.requested_mode = "faithful";
+        gi.effective_mode = "faithful";
+        gi.break_withheld_by_policy = (kopt.break_policy == BreakPolicy::Withhold);
+        gi.sound_matching_disabled = !kopt.enable_sound_matching;
+        gi.sidecars_match_final_style = true;
+        gi.hardware_verified = false;
+        gi.l3_status = "NOT_TESTED";
+        const auto gate = quality::evaluateIndependentAcceptance(gi);
+        const auto rt = quality::validateSourceRoundTrip(mappedKorg.report.fidelity_ledger);
+
+        GateSummary gs;
+        gs.present = true;
+        gs.verdict = gate.verdict;
+        gs.verdictRank = gateVerdictRank(gate.verdict);
+        gs.sourceIdentity = gate.source_identity;
+        gs.sourceIdentityCommonReference = gate.source_identity_common_reference;
+        for (const auto& d : gate.dimensions) {
+            if (d.verdict == "PASS") ++gs.dimPassCount;
+            else if (d.verdict == "WARN") ++gs.dimWarnCount;
+            else ++gs.dimFailCount;
+            if (d.index == 2) gs.dim2Verdict = d.verdict;
+            if (d.index == 7) gs.dim7Verdict = d.verdict;
+        }
+        gs.dim7CollapsedCommonReference = gate.dim7_collapsed_common_reference;
+        gs.dim7MaxDeltaCommonReference = gate.dim7_max_delta_common_reference;
+        gs.dim7PitchOnlyCollapsed = gate.dim7_pitch_only_collapsed;
+        gs.dim7RhythmicOrDensityCollapsed = gate.dim7_rhythmic_or_density_collapsed;
+        gs.dim7MixedCollapsed = gate.dim7_mixed_collapsed;
+        gs.dim7EmptyOutputCollapsed = gate.dim7_empty_output_collapsed;
+
+        gs.ksvVerdict = ksv.verdict;
+        gs.ksvFailCount = ksv.summary.fail_count;
+        gs.ksvWarnCount = ksv.summary.warn_count;
+        gs.ksvPassCount = ksv.summary.pass_count;
+
+        gs.conservationOk = rt.conservation_ok;
+        gs.eventDelta = rt.event_delta;
+        gs.noteDelta = rt.note_delta;
+        gs.unaccountedSilentDrops = rt.unaccounted_silent_drops;
+        gs.notesSuppressedTotal = mappedKorg.report.fidelity_ledger.notes_suppressed;
+        gs.suppressionCounts = mappedKorg.report.fidelity_ledger.suppression_reasons;
+
+        out.gateSummary = std::move(gs);
+    }
+    return out;
 }
 
 // Evaluate an already-exported/modified Korg SMF against raw source .sty bytes (for regression testing
@@ -2140,6 +2329,7 @@ inline CorpusSummary computeCorpusSummary(const std::vector<BenchResult>& result
     std::array<double, 6> sumDim{};
     std::array<double, 6> activeSum{};
     double sumComp = 0.0;
+    double sumGateSrcId = 0.0;
     uint32_t okCount = 0;
 
     for (const auto& r : results) {
@@ -2157,6 +2347,29 @@ inline CorpusSummary computeCorpusSummary(const std::vector<BenchResult>& result
         if (r.grade == kStatusPass) ++cs.passCount;
         else if (r.grade == "WARN") ++cs.warnCount;
         else ++cs.failCount;
+
+        if (r.gateSummary.present) {
+            cs.hasGateSummary = true;
+            ++cs.gateFixtureCount;
+            if (r.gateSummary.verdict == "ACCEPT") ++cs.gateAcceptCount;
+            else if (r.gateSummary.verdict == "ACCEPT_WITH_WARNINGS") ++cs.gateAcceptWithWarningsCount;
+            else if (r.gateSummary.verdict == "REVIEW") ++cs.gateReviewCount;
+            else ++cs.gateRejectCount;
+
+            if (r.gateSummary.dim2Verdict == "PASS") ++cs.gateDim2PassCount;
+            else if (r.gateSummary.dim2Verdict == "WARN") ++cs.gateDim2WarnCount;
+            else ++cs.gateDim2FailCount;
+
+            cs.gateKsvFailTotal += r.gateSummary.ksvFailCount;
+            cs.gateKsvWarnTotal += r.gateSummary.ksvWarnCount;
+            if (!r.gateSummary.conservationOk || r.gateSummary.unaccountedSilentDrops > 0 ||
+                r.gateSummary.eventDelta != 0 || r.gateSummary.noteDelta != 0) {
+                ++cs.gateConservationFailCount;
+            }
+            sumGateSrcId += r.gateSummary.sourceIdentity;
+            cs.gateDim7CollapsedCommonRefTotal += r.gateSummary.dim7CollapsedCommonReference;
+            cs.gateDim7RhythmicOrDensityTotal += r.gateSummary.dim7RhythmicOrDensityCollapsed;
+        }
 
         if (r.m6.targetKstStatus == BenchStatus::Pass) ++cs.targetKstPassCount;
         else if (r.m6.targetKstStatus == BenchStatus::Fail) ++cs.targetKstFailCount;
@@ -2208,6 +2421,9 @@ inline CorpusSummary computeCorpusSummary(const std::vector<BenchResult>& result
 
     const double denom = okCount ? double(okCount) : 1.0;
     cs.meanComposite = sumComp / denom;
+    if (cs.gateFixtureCount > 0) {
+        cs.gateMeanSourceIdentity = sumGateSrcId / double(cs.gateFixtureCount);
+    }
     for (size_t i = 0; i < 6; ++i) {
         if (cs.evaluatedDimensionCounts[i] > 0) {
             cs.meanDimensions[i] = sumDim[i] / double(cs.evaluatedDimensionCounts[i]);
@@ -2250,6 +2466,7 @@ inline std::string toJson(const BenchResult& r) {
         return applicable ? fmtNum(score, 2) : "null";
     };
     std::ostringstream o;
+    o.imbue(std::locale::classic());
     o << "{\n";
     o << "  \"schema\": \"" << kSchemaId << "\",\n";
     o << "  \"statusTaxonomy\": [\"PASS\", \"FAIL\", \"UNSUPPORTED\", \"N/A\", \"NOT_TESTED\"],\n";
@@ -2361,7 +2578,50 @@ inline std::string toJson(const BenchResult& r) {
     o << "  \"matrixSummary\": { \"cellsEvaluated\": " << r.matrixSummary.cellsEvaluated
       << ", \"cellsPass\": " << r.matrixSummary.cellsPass
       << ", \"cellsWarn\": " << r.matrixSummary.cellsWarn
-      << ", \"cellsFail\": " << r.matrixSummary.cellsFail << " }\n";
+      << ", \"cellsFail\": " << r.matrixSummary.cellsFail << " }";
+    if (r.gateSummary.present) {
+        const auto& g = r.gateSummary;
+        o << ",\n  \"gateSummary\": {\n";
+        o << "    \"verdict\": \"" << jsonEscape(g.verdict) << "\",\n";
+        o << "    \"verdictRank\": " << g.verdictRank << ",\n";
+        o << "    \"sourceIdentity\": " << fmtNum(g.sourceIdentity, 4) << ",\n";
+        o << "    \"sourceIdentityCommonReference\": " << fmtNum(g.sourceIdentityCommonReference, 4) << ",\n";
+        o << "    \"dimCounts\": { \"pass\": " << g.dimPassCount
+          << ", \"warn\": " << g.dimWarnCount
+          << ", \"fail\": " << g.dimFailCount << " },\n";
+        o << "    \"dim2Verdict\": \"" << jsonEscape(g.dim2Verdict) << "\",\n";
+        o << "    \"dim7Verdict\": \"" << jsonEscape(g.dim7Verdict) << "\",\n";
+        o << "    \"dim7ExplanatorySummary\": { \"collapsedCommonReference\": " << g.dim7CollapsedCommonReference
+          << ", \"maxDeltaCommonReference\": " << fmtNum(g.dim7MaxDeltaCommonReference, 4)
+          << ", \"pitchOnlyCollapsed\": " << g.dim7PitchOnlyCollapsed
+          << ", \"rhythmicOrDensityCollapsed\": " << g.dim7RhythmicOrDensityCollapsed
+          << ", \"mixedCollapsed\": " << g.dim7MixedCollapsed
+          << ", \"emptyOutputCollapsed\": " << g.dim7EmptyOutputCollapsed << " },\n";
+        o << "    \"ksv\": { \"verdict\": \"" << jsonEscape(g.ksvVerdict)
+          << "\", \"fail\": " << g.ksvFailCount
+          << ", \"warn\": " << g.ksvWarnCount
+          << ", \"pass\": " << g.ksvPassCount << " },\n";
+        o << "    \"fidelityLedger\": {\n";
+        o << "      \"conservationOk\": " << (g.conservationOk ? "true" : "false") << ",\n";
+        o << "      \"eventDelta\": " << g.eventDelta << ",\n";
+        o << "      \"noteDelta\": " << g.noteDelta << ",\n";
+        o << "      \"unaccountedSilentDrops\": " << g.unaccountedSilentDrops << ",\n";
+        o << "      \"notesSuppressedTotal\": " << g.notesSuppressedTotal << ",\n";
+        o << "      \"suppressionCounts\": {";
+        if (!g.suppressionCounts.empty()) {
+            o << "\n";
+            size_t si = 0;
+            for (const auto& [reason, cnt] : g.suppressionCounts) {
+                o << "        \"" << jsonEscape(reason) << "\": " << cnt
+                  << (++si < g.suppressionCounts.size() ? ",\n" : "\n      ");
+            }
+        }
+        o << "}\n";
+        o << "    }\n";
+        o << "  }\n";
+    } else {
+        o << "\n";
+    }
     o << "}\n";
     return o.str();
 }
@@ -2377,6 +2637,7 @@ inline std::string toMarkdown(const std::vector<BenchResult>& results) {
         return count > 0 ? fmtNum(score, 2) : std::string(kStatusNA);
     };
     std::ostringstream o;
+    o.imbue(std::locale::classic());
     o << "# Offline Style Conversion Quality Benchmark Report\n\n";
     o << "- **Schema:** `" << kSchemaId << "`\n";
     o << "- **Status Taxonomy:** `PASS` | `FAIL` | `UNSUPPORTED` | `N/A` | `NOT_TESTED`\n";
@@ -2463,7 +2724,883 @@ inline std::string toMarkdown(const std::vector<BenchResult>& results) {
                 o << "| `" << feat << "` | " << cnt << " |\n";
             }
         }
+        if (cs.hasGateSummary) {
+            o << "\n## Production Reference Translator Gate Summary (Non-Composite)\n\n";
+            o << "- **13-Dim Verdicts:** `ACCEPT=" << cs.gateAcceptCount
+              << "`, `ACCEPT_WITH_WARNINGS=" << cs.gateAcceptWithWarningsCount
+              << "`, `REVIEW=" << cs.gateReviewCount
+              << "`, `REJECT=" << cs.gateRejectCount << "`\n";
+            o << "- **Dim #2 (Voice Family Fidelity):** `PASS=" << cs.gateDim2PassCount
+              << "`, `WARN=" << cs.gateDim2WarnCount
+              << "`, `FAIL=" << cs.gateDim2FailCount << "`\n";
+            o << "- **KSV Totals:** `fail=" << cs.gateKsvFailTotal
+              << "`, `warn=" << cs.gateKsvWarnTotal << "`\n";
+            o << "- **Conservation Failures:** `" << cs.gateConservationFailCount << "`\n";
+            o << "- **Mean Source Identity:** `" << fmtNum(cs.gateMeanSourceIdentity, 4) << "`\n";
+            o << "- **Dim #7 Explanatory Totals:** `collapsedCommonReference=" << cs.gateDim7CollapsedCommonRefTotal
+              << "`, `rhythmicOrDensityCollapsed=" << cs.gateDim7RhythmicOrDensityTotal << "`\n\n";
+            o << "| Fixture | 13-Dim Verdict | Dim #2 | Dim #7 | Src Identity | KSV (F/W) | Conservation | Suppressed |\n";
+            o << "|---|---|---|---|---:|---|---|---:|\n";
+            for (const auto& r : results) {
+                if (!r.gateSummary.present) continue;
+                const auto& g = r.gateSummary;
+                o << "| `" << r.fixtureName << "` | `" << g.verdict << "` | `" << g.dim2Verdict
+                  << "` | `" << g.dim7Verdict << "` | " << fmtNum(g.sourceIdentity, 4)
+                  << " | " << g.ksvFailCount << "/" << g.ksvWarnCount
+                  << " | " << (g.conservationOk ? "PASS" : "FAIL")
+                  << " | " << g.notesSuppressedTotal << " |\n";
+            }
+        }
     }
+    return o.str();
+}
+
+// ── Fail-Closed Baseline JSON Parser & Regression Gate (M3-3) ────────────────
+
+struct BaselineFixtureSnapshot {
+    std::string fixtureName;
+    bool structuralValid = false;
+    double compositeScore = 0.0;
+    std::array<bool, 6> dimApplicable{};
+    std::array<double, 6> dimScore{};
+    bool hasGate = false;
+    std::string verdict;
+    int verdictRank = 0;
+    uint32_t ksvFailCount = 0;
+    uint32_t ksvWarnCount = 0;
+    bool conservationOk = false;
+    int64_t eventDelta = 0;
+    int64_t noteDelta = 0;
+    uint64_t unaccountedSilentDrops = 0;
+};
+
+struct BaselineSnapshot {
+    bool isBatch = false;
+    bool hasCorpusSummary = false;
+    double meanComposite = 0.0;
+    double activeComposite = 0.0;
+    std::array<bool, 6> hasActiveDimMean{};
+    std::array<double, 6> activeDimMean{};
+    std::map<std::string, BaselineFixtureSnapshot> fixtures;
+};
+
+struct FixtureRegressionDelta {
+    std::string fixtureName;
+    double compositeDelta = 0.0;
+    std::array<bool, 6> dimApplicable{};
+    std::array<double, 6> dimDelta{};
+    bool hasGateDelta = false;
+    std::string baseVerdict;
+    std::string curVerdict;
+    int verdictRankDelta = 0;
+    int64_t ksvFailDelta = 0;
+    bool conservationRegressed = false;
+    std::vector<std::string> regressions;
+};
+
+struct BaselineComparison {
+    bool ok = false;
+    std::string error;
+    std::vector<std::string> missingFromBaseline;
+    std::vector<std::string> missingFromCurrent;
+    std::vector<FixtureRegressionDelta> fixtureDeltas;
+    bool hasCorpusDelta = false;
+    double meanCompositeDelta = 0.0;
+    double activeCompositeDelta = 0.0;
+    std::array<bool, 6> hasActiveDimDelta{};
+    std::array<double, 6> activeDimDelta{};
+    std::vector<std::string> corpusRegressions;
+    uint32_t totalRegressions = 0;
+};
+
+namespace detail {
+
+struct JsonVal {
+    enum class Kind : uint8_t { Null, Bool, Number, String, Array, Object };
+    Kind kind = Kind::Null;
+    bool bval = false;
+    double nval = 0.0;
+    int64_t ival = 0;
+    bool isInt = false;
+    std::string sval;
+    std::vector<JsonVal> arr;
+    std::map<std::string, JsonVal> obj;
+
+    const JsonVal* field(const std::string& k) const noexcept {
+        if (kind != Kind::Object) return nullptr;
+        auto it = obj.find(k);
+        return it == obj.end() ? nullptr : &it->second;
+    }
+};
+
+class StrictJsonParser {
+public:
+    explicit StrictJsonParser(std::string_view src) noexcept : src_(src) {}
+
+    bool parse(JsonVal& out, std::string& err) {
+        skipWs();
+        if (!parseValue(out, 0, err)) return false;
+        skipWs();
+        if (pos_ != src_.size()) {
+            err = "unexpected trailing content after JSON root";
+            return false;
+        }
+        return true;
+    }
+
+private:
+    static constexpr int kMaxDepth = 32;
+
+    void skipWs() noexcept {
+        while (pos_ < src_.size()) {
+            const char c = src_[pos_];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') ++pos_;
+            else break;
+        }
+    }
+
+    bool parseValue(JsonVal& out, int depth, std::string& err) {
+        if (depth > kMaxDepth) {
+            err = "JSON nesting depth limit exceeded";
+            return false;
+        }
+        skipWs();
+        if (pos_ >= src_.size()) {
+            err = "unexpected end of JSON input";
+            return false;
+        }
+        const char c = src_[pos_];
+        if (c == '{') return parseObject(out, depth + 1, err);
+        if (c == '[') return parseArray(out, depth + 1, err);
+        if (c == '"') {
+            out = JsonVal{};
+            out.kind = JsonVal::Kind::String;
+            return parseString(out.sval, err);
+        }
+        if (c == 't') {
+            if (src_.substr(pos_, 4) == "true") {
+                pos_ += 4;
+                out = JsonVal{};
+                out.kind = JsonVal::Kind::Bool;
+                out.bval = true;
+                return true;
+            }
+            err = "invalid JSON literal";
+            return false;
+        }
+        if (c == 'f') {
+            if (src_.substr(pos_, 5) == "false") {
+                pos_ += 5;
+                out = JsonVal{};
+                out.kind = JsonVal::Kind::Bool;
+                out.bval = false;
+                return true;
+            }
+            err = "invalid JSON literal";
+            return false;
+        }
+        if (c == 'n') {
+            if (src_.substr(pos_, 4) == "null") {
+                pos_ += 4;
+                out = JsonVal{};
+                out.kind = JsonVal::Kind::Null;
+                return true;
+            }
+            err = "invalid JSON literal";
+            return false;
+        }
+        if (c == '-' || (c >= '0' && c <= '9')) {
+            return parseNumber(out, err);
+        }
+        err = "unexpected JSON token";
+        return false;
+    }
+
+    bool parseString(std::string& out, std::string& err) {
+        if (pos_ >= src_.size() || src_[pos_] != '"') {
+            err = "expected '\"'";
+            return false;
+        }
+        ++pos_;
+        out.clear();
+        while (pos_ < src_.size()) {
+            const unsigned char c = static_cast<unsigned char>(src_[pos_++]);
+            if (c == '"') return true;
+            if (c < 0x20u) {
+                err = "unescaped control character in JSON string";
+                return false;
+            }
+            if (c == '\\') {
+                if (pos_ >= src_.size()) {
+                    err = "unterminated escape in JSON string";
+                    return false;
+                }
+                const char esc = src_[pos_++];
+                switch (esc) {
+                    case '"':  out.push_back('"'); break;
+                    case '\\': out.push_back('\\'); break;
+                    case '/':  out.push_back('/'); break;
+                    case 'b':  out.push_back('\b'); break;
+                    case 'f':  out.push_back('\f'); break;
+                    case 'n':  out.push_back('\n'); break;
+                    case 'r':  out.push_back('\r'); break;
+                    case 't':  out.push_back('\t'); break;
+                    case 'u': {
+                        if (pos_ + 4 > src_.size()) {
+                            err = "truncated \\u escape in JSON string";
+                            return false;
+                        }
+                        uint32_t cp = 0;
+                        for (int k = 0; k < 4; ++k) {
+                            const char h = src_[pos_++];
+                            cp <<= 4;
+                            if (h >= '0' && h <= '9') cp |= static_cast<uint32_t>(h - '0');
+                            else if (h >= 'a' && h <= 'f') cp |= static_cast<uint32_t>(10 + (h - 'a'));
+                            else if (h >= 'A' && h <= 'F') cp |= static_cast<uint32_t>(10 + (h - 'A'));
+                            else {
+                                err = "invalid hex digit in \\u escape";
+                                return false;
+                            }
+                        }
+                        if (cp < 0x80u) {
+                            out.push_back(static_cast<char>(cp));
+                        } else if (cp < 0x800u) {
+                            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+                            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                        } else {
+                            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+                            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+                            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+                        }
+                        break;
+                    }
+                    default:
+                        err = "unknown escape sequence in JSON string";
+                        return false;
+                }
+            } else {
+                out.push_back(static_cast<char>(c));
+            }
+        }
+        err = "unterminated JSON string";
+        return false;
+    }
+
+    bool parseNumber(JsonVal& out, std::string& err) {
+        const size_t start = pos_;
+        if (src_[pos_] == '-') ++pos_;
+        if (pos_ >= src_.size()) {
+            err = "invalid JSON number";
+            return false;
+        }
+        if (src_[pos_] == '0') {
+            ++pos_;
+        } else if (src_[pos_] >= '1' && src_[pos_] <= '9') {
+            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
+        } else {
+            err = "invalid JSON number";
+            return false;
+        }
+        bool hasFracOrExp = false;
+        if (pos_ < src_.size() && src_[pos_] == '.') {
+            hasFracOrExp = true;
+            ++pos_;
+            if (pos_ >= src_.size() || src_[pos_] < '0' || src_[pos_] > '9') {
+                err = "invalid fractional JSON number";
+                return false;
+            }
+            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
+        }
+        if (pos_ < src_.size() && (src_[pos_] == 'e' || src_[pos_] == 'E')) {
+            hasFracOrExp = true;
+            ++pos_;
+            if (pos_ < src_.size() && (src_[pos_] == '+' || src_[pos_] == '-')) ++pos_;
+            if (pos_ >= src_.size() || src_[pos_] < '0' || src_[pos_] > '9') {
+                err = "invalid exponent in JSON number";
+                return false;
+            }
+            while (pos_ < src_.size() && src_[pos_] >= '0' && src_[pos_] <= '9') ++pos_;
+        }
+        const std::string token(src_.substr(start, pos_ - start));
+        std::istringstream iss(token);
+        iss.imbue(std::locale::classic());
+        double dv = 0.0;
+        iss >> dv;
+        if (iss.fail() || !iss.eof() || !std::isfinite(dv)) {
+            err = "non-finite or out-of-range JSON number";
+            return false;
+        }
+        out = JsonVal{};
+        out.kind = JsonVal::Kind::Number;
+        out.nval = dv;
+        if (!hasFracOrExp) {
+            std::istringstream iiss(token);
+            iiss.imbue(std::locale::classic());
+            int64_t iv = 0;
+            iiss >> iv;
+            if (!iiss.fail() && iiss.eof()) {
+                out.ival = iv;
+                out.isInt = true;
+            }
+        }
+        return true;
+    }
+
+    bool parseArray(JsonVal& out, int depth, std::string& err) {
+        ++pos_; // consume '['
+        out = JsonVal{};
+        out.kind = JsonVal::Kind::Array;
+        skipWs();
+        if (pos_ < src_.size() && src_[pos_] == ']') {
+            ++pos_;
+            return true;
+        }
+        while (true) {
+            JsonVal elem;
+            if (!parseValue(elem, depth, err)) return false;
+            out.arr.push_back(std::move(elem));
+            skipWs();
+            if (pos_ >= src_.size()) {
+                err = "unterminated JSON array";
+                return false;
+            }
+            if (src_[pos_] == ']') {
+                ++pos_;
+                return true;
+            }
+            if (src_[pos_] != ',') {
+                err = "expected ',' or ']' in JSON array";
+                return false;
+            }
+            ++pos_;
+        }
+    }
+
+    bool parseObject(JsonVal& out, int depth, std::string& err) {
+        ++pos_; // consume '{'
+        out = JsonVal{};
+        out.kind = JsonVal::Kind::Object;
+        skipWs();
+        if (pos_ < src_.size() && src_[pos_] == '}') {
+            ++pos_;
+            return true;
+        }
+        while (true) {
+            skipWs();
+            std::string key;
+            if (!parseString(key, err)) return false;
+            skipWs();
+            if (pos_ >= src_.size() || src_[pos_] != ':') {
+                err = "expected ':' after JSON object key";
+                return false;
+            }
+            ++pos_;
+            JsonVal val;
+            if (!parseValue(val, depth, err)) return false;
+            out.obj[std::move(key)] = std::move(val);
+            skipWs();
+            if (pos_ >= src_.size()) {
+                err = "unterminated JSON object";
+                return false;
+            }
+            if (src_[pos_] == '}') {
+                ++pos_;
+                return true;
+            }
+            if (src_[pos_] != ',') {
+                err = "expected ',' or '}' in JSON object";
+                return false;
+            }
+            ++pos_;
+        }
+    }
+
+    std::string_view src_;
+    size_t pos_ = 0;
+};
+
+inline double round2(double v) noexcept {
+    if (!std::isfinite(v)) return 0.0;
+    return std::round(v * 100.0) / 100.0;
+}
+
+inline bool parseBaselineFixtureObj(const JsonVal& obj, BaselineFixtureSnapshot& out, std::string& err) {
+    if (obj.kind != JsonVal::Kind::Object) {
+        err = "fixture entry is not a JSON object";
+        return false;
+    }
+    const JsonVal* fxName = obj.field("fixture");
+    const JsonVal* sValid = obj.field("structuralValid");
+    const JsonVal* comp   = obj.field("compositeScore");
+    const JsonVal* dims   = obj.field("dimensions");
+    if (!fxName || fxName->kind != JsonVal::Kind::String || fxName->sval.empty() ||
+        !sValid || sValid->kind != JsonVal::Kind::Bool ||
+        !comp   || comp->kind   != JsonVal::Kind::Number ||
+        !dims   || dims->kind   != JsonVal::Kind::Object) {
+        err = "fixture entry missing required benchmark fields";
+        return false;
+    }
+    out = BaselineFixtureSnapshot{};
+    out.fixtureName = basenameOnly(fxName->sval);
+    out.structuralValid = sValid->bval;
+    out.compositeScore = comp->nval;
+
+    static constexpr const char* kDimKeys[6] = {
+        "harmonicVoiceLeading", "articulationMegaVoice", "sectionCompleteness",
+        "drumPercussion", "mixDynamicBalance", "timbreResourceCoherence"
+    };
+    for (size_t i = 0; i < 6; ++i) {
+        const JsonVal* dObj = dims->field(kDimKeys[i]);
+        if (!dObj || dObj->kind != JsonVal::Kind::Object) {
+            err = std::string("fixture ") + out.fixtureName + " missing dimension " + kDimKeys[i];
+            return false;
+        }
+        const JsonVal* sc = dObj->field("score");
+        if (!sc) {
+            err = std::string("fixture ") + out.fixtureName + " missing score for " + kDimKeys[i];
+            return false;
+        }
+        if (sc->kind == JsonVal::Kind::Null) {
+            out.dimApplicable[i] = false;
+            out.dimScore[i] = 0.0;
+        } else if (sc->kind == JsonVal::Kind::Number) {
+            out.dimApplicable[i] = true;
+            out.dimScore[i] = sc->nval;
+        } else {
+            err = std::string("fixture ") + out.fixtureName + " invalid score type for " + kDimKeys[i];
+            return false;
+        }
+    }
+
+    if (const JsonVal* gs = obj.field("gateSummary"); gs != nullptr) {
+        if (gs->kind != JsonVal::Kind::Object) {
+            err = std::string("fixture ") + out.fixtureName + " gateSummary is not an object";
+            return false;
+        }
+        const JsonVal* verd = gs->field("verdict");
+        const JsonVal* ksv  = gs->field("ksv");
+        const JsonVal* led  = gs->field("fidelityLedger");
+        if (!verd || verd->kind != JsonVal::Kind::String ||
+            !ksv  || ksv->kind  != JsonVal::Kind::Object ||
+            !led  || led->kind  != JsonVal::Kind::Object) {
+            err = std::string("fixture ") + out.fixtureName + " gateSummary missing verdict/ksv/fidelityLedger";
+            return false;
+        }
+        const JsonVal* kFail = ksv->field("fail");
+        const JsonVal* kWarn = ksv->field("warn");
+        const JsonVal* cOk   = led->field("conservationOk");
+        const JsonVal* eDel  = led->field("eventDelta");
+        const JsonVal* nDel  = led->field("noteDelta");
+        const JsonVal* uDrop = led->field("unaccountedSilentDrops");
+        if (!kFail || kFail->kind != JsonVal::Kind::Number || !kFail->isInt || kFail->ival < 0 ||
+            !kWarn || kWarn->kind != JsonVal::Kind::Number || !kWarn->isInt || kWarn->ival < 0 ||
+            !cOk   || cOk->kind   != JsonVal::Kind::Bool ||
+            !eDel  || eDel->kind  != JsonVal::Kind::Number || !eDel->isInt ||
+            !nDel  || nDel->kind  != JsonVal::Kind::Number || !nDel->isInt ||
+            !uDrop || uDrop->kind != JsonVal::Kind::Number || !uDrop->isInt || uDrop->ival < 0) {
+            err = std::string("fixture ") + out.fixtureName + " gateSummary has invalid KSV or ledger fields";
+            return false;
+        }
+        out.hasGate = true;
+        out.verdict = verd->sval;
+        out.verdictRank = gateVerdictRank(out.verdict);
+        out.ksvFailCount = static_cast<uint32_t>(kFail->ival);
+        out.ksvWarnCount = static_cast<uint32_t>(kWarn->ival);
+        out.conservationOk = cOk->bval;
+        out.eventDelta = eDel->ival;
+        out.noteDelta = nDel->ival;
+        out.unaccountedSilentDrops = static_cast<uint64_t>(uDrop->ival);
+    }
+    return true;
+}
+
+} // namespace detail
+
+inline bool parseBaselineJson(std::string_view jsonText, BaselineSnapshot& out, std::string& error) {
+    out = BaselineSnapshot{};
+    error.clear();
+    if (jsonText.empty()) {
+        error = "baseline JSON is empty";
+        return false;
+    }
+    detail::JsonVal root;
+    detail::StrictJsonParser parser(jsonText);
+    if (!parser.parse(root, error)) {
+        error = "malformed baseline JSON: " + error;
+        return false;
+    }
+    if (root.kind != detail::JsonVal::Kind::Object) {
+        error = "baseline JSON root must be an object";
+        return false;
+    }
+    const detail::JsonVal* schema = root.field("schema");
+    if (!schema || schema->kind != detail::JsonVal::Kind::String || schema->sval != kSchemaId) {
+        error = "baseline JSON missing or incompatible schema";
+        return false;
+    }
+
+    if (const detail::JsonVal* fixtures = root.field("fixtures"); fixtures != nullptr) {
+        if (fixtures->kind != detail::JsonVal::Kind::Array || fixtures->arr.empty()) {
+            error = "baseline JSON 'fixtures' must be a non-empty array";
+            return false;
+        }
+        out.isBatch = true;
+        for (const auto& item : fixtures->arr) {
+            BaselineFixtureSnapshot fx;
+            if (!detail::parseBaselineFixtureObj(item, fx, error)) return false;
+            if (out.fixtures.count(fx.fixtureName)) {
+                error = "baseline JSON contains duplicate fixture: " + fx.fixtureName;
+                return false;
+            }
+            out.fixtures[fx.fixtureName] = std::move(fx);
+        }
+        if (const detail::JsonVal* cs = root.field("corpusSummary"); cs != nullptr) {
+            if (cs->kind != detail::JsonVal::Kind::Object) {
+                error = "baseline JSON 'corpusSummary' is not an object";
+                return false;
+            }
+            const detail::JsonVal* mc = cs->field("meanComposite");
+            const detail::JsonVal* ac = cs->field("activeComposite");
+            const detail::JsonVal* am = cs->field("activeDimensionMeans");
+            if (!mc || mc->kind != detail::JsonVal::Kind::Number ||
+                !ac || ac->kind != detail::JsonVal::Kind::Number ||
+                !am || am->kind != detail::JsonVal::Kind::Object) {
+                error = "baseline JSON 'corpusSummary' missing meanComposite/activeComposite/activeDimensionMeans";
+                return false;
+            }
+            out.hasCorpusSummary = true;
+            out.meanComposite = mc->nval;
+            out.activeComposite = ac->nval;
+            static constexpr const char* kKeys[6] = {"M1", "M2", "M3", "M4", "M5", "M6"};
+            for (size_t i = 0; i < 6; ++i) {
+                const detail::JsonVal* v = am->field(kKeys[i]);
+                if (!v) {
+                    error = std::string("baseline JSON activeDimensionMeans missing ") + kKeys[i];
+                    return false;
+                }
+                if (v->kind == detail::JsonVal::Kind::Null) {
+                    out.hasActiveDimMean[i] = false;
+                    out.activeDimMean[i] = 0.0;
+                } else if (v->kind == detail::JsonVal::Kind::Number) {
+                    out.hasActiveDimMean[i] = true;
+                    out.activeDimMean[i] = v->nval;
+                } else {
+                    error = std::string("baseline JSON activeDimensionMeans invalid type for ") + kKeys[i];
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    // Single-fixture JSON baseline
+    BaselineFixtureSnapshot single;
+    if (!detail::parseBaselineFixtureObj(root, single, error)) return false;
+    out.isBatch = false;
+    out.fixtures[single.fixtureName] = std::move(single);
+    return true;
+}
+
+inline bool loadBaselineJsonFile(const std::string& path, BaselineSnapshot& out, std::string& error) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) {
+        error = "cannot open baseline JSON: " + detail::basenameOnly(path);
+        return false;
+    }
+    const auto sz = in.tellg();
+    if (sz <= 0 || sz > 64 * 1024 * 1024) {
+        error = "baseline JSON file size out of range: " + detail::basenameOnly(path);
+        return false;
+    }
+    std::string text(static_cast<size_t>(sz), '\0');
+    in.seekg(0);
+    in.read(text.data(), sz);
+    if (!in) {
+        error = "failed to read baseline JSON: " + detail::basenameOnly(path);
+        return false;
+    }
+    return parseBaselineJson(text, out, error);
+}
+
+inline BaselineComparison compareAgainstBaseline(const BaselineSnapshot& base,
+                                                 const std::vector<BenchResult>& current) {
+    BaselineComparison cmp;
+    if (base.fixtures.empty() || current.empty()) {
+        cmp.ok = false;
+        cmp.error = "empty baseline or current fixture set";
+        return cmp;
+    }
+
+    std::map<std::string, const BenchResult*> curByName;
+    for (const auto& r : current) {
+        curByName[r.fixtureName] = &r;
+        if (!base.fixtures.count(r.fixtureName)) {
+            cmp.missingFromBaseline.push_back(r.fixtureName);
+        }
+    }
+    for (const auto& [name, bfx] : base.fixtures) {
+        (void)bfx;
+        if (!curByName.count(name)) {
+            cmp.missingFromCurrent.push_back(name);
+        }
+    }
+    std::sort(cmp.missingFromBaseline.begin(), cmp.missingFromBaseline.end());
+    std::sort(cmp.missingFromCurrent.begin(), cmp.missingFromCurrent.end());
+
+    static constexpr double kEps = 1e-6;
+    static constexpr const char* kKeys[6] = {"M1", "M2", "M3", "M4", "M5", "M6"};
+
+    for (const auto& [name, curPtr] : curByName) {
+        auto bit = base.fixtures.find(name);
+        if (bit == base.fixtures.end()) continue;
+        const BaselineFixtureSnapshot& b = bit->second;
+        const BenchResult& c = *curPtr;
+
+        FixtureRegressionDelta d;
+        d.fixtureName = name;
+        const double cComp = detail::round2(c.compositeScore);
+        d.compositeDelta = cComp - b.compositeScore;
+
+        if (!c.ok) {
+            d.regressions.push_back("evaluation_failed");
+        }
+        if (b.structuralValid && !c.structuralValid) {
+            d.regressions.push_back("structural_validity_lost");
+        }
+        if (cComp + kEps < b.compositeScore) {
+            d.regressions.push_back("composite_score_regressed (" + detail::fmtNum(b.compositeScore, 2) +
+                                    " -> " + detail::fmtNum(cComp, 2) + ")");
+        }
+
+        const std::array<bool, 6> cApp = {c.m1.applicable, c.m2.applicable, c.m3.applicable,
+                                          c.m4.applicable, c.m5.applicable, c.m6.applicable};
+        const std::array<double, 6> cDim = {c.m1.score, c.m2.score, c.m3.score,
+                                            c.m4.score, c.m5.score, c.m6.score};
+        for (size_t i = 0; i < 6; ++i) {
+            if (b.dimApplicable[i] && cApp[i]) {
+                const double rCur = detail::round2(cDim[i]);
+                d.dimApplicable[i] = true;
+                d.dimDelta[i] = rCur - b.dimScore[i];
+                if (rCur + kEps < b.dimScore[i]) {
+                    d.regressions.push_back(std::string(kKeys[i]) + "_regressed (" +
+                                            detail::fmtNum(b.dimScore[i], 2) + " -> " +
+                                            detail::fmtNum(rCur, 2) + ")");
+                }
+            } else if (b.dimApplicable[i] && !cApp[i]) {
+                d.regressions.push_back(std::string(kKeys[i]) + "_became_NA");
+            }
+        }
+
+        if (b.hasGate) {
+            if (!c.gateSummary.present) {
+                d.regressions.push_back("gate_summary_missing_in_current");
+            } else {
+                d.hasGateDelta = true;
+                d.baseVerdict = b.verdict;
+                d.curVerdict = c.gateSummary.verdict;
+                d.verdictRankDelta = c.gateSummary.verdictRank - b.verdictRank;
+                d.ksvFailDelta = static_cast<int64_t>(c.gateSummary.ksvFailCount) -
+                                 static_cast<int64_t>(b.ksvFailCount);
+                if (c.gateSummary.verdictRank < b.verdictRank) {
+                    d.regressions.push_back("dim13_verdict_regressed (" + b.verdict + " -> " +
+                                            c.gateSummary.verdict + ")");
+                }
+                if (c.gateSummary.ksvFailCount > b.ksvFailCount) {
+                    d.regressions.push_back("ksv_fail_count_increased (" + std::to_string(b.ksvFailCount) +
+                                            " -> " + std::to_string(c.gateSummary.ksvFailCount) + ")");
+                }
+                const bool consLost = (b.conservationOk && !c.gateSummary.conservationOk);
+                const bool dropsUp  = (c.gateSummary.unaccountedSilentDrops > b.unaccountedSilentDrops);
+                const bool evDelUp  = (std::llabs(c.gateSummary.eventDelta) > std::llabs(b.eventDelta));
+                const bool ntDelUp  = (std::llabs(c.gateSummary.noteDelta) > std::llabs(b.noteDelta));
+                if (consLost || dropsUp || evDelUp || ntDelUp) {
+                    d.conservationRegressed = true;
+                    d.regressions.push_back("fidelity_conservation_regressed");
+                }
+            }
+        }
+
+        cmp.totalRegressions += static_cast<uint32_t>(d.regressions.size());
+        cmp.fixtureDeltas.push_back(std::move(d));
+    }
+
+    if (base.hasCorpusSummary) {
+        const CorpusSummary cs = computeCorpusSummary(current);
+        cmp.hasCorpusDelta = true;
+        const double curMean = detail::round2(cs.meanComposite);
+        const double curAct  = detail::round2(cs.activeComposite);
+        cmp.meanCompositeDelta = curMean - base.meanComposite;
+        cmp.activeCompositeDelta = curAct - base.activeComposite;
+        if (curMean + kEps < base.meanComposite) {
+            cmp.corpusRegressions.push_back("corpus_mean_composite_regressed (" +
+                                            detail::fmtNum(base.meanComposite, 2) + " -> " +
+                                            detail::fmtNum(curMean, 2) + ")");
+        }
+        if (curAct + kEps < base.activeComposite) {
+            cmp.corpusRegressions.push_back("corpus_active_composite_regressed (" +
+                                            detail::fmtNum(base.activeComposite, 2) + " -> " +
+                                            detail::fmtNum(curAct, 2) + ")");
+        }
+        for (size_t i = 0; i < 6; ++i) {
+            if (!base.hasActiveDimMean[i]) continue;
+            if (cs.activeDimensionCounts[i] == 0 && cs.evaluatedDimensionCounts[i] == 0) {
+                cmp.corpusRegressions.push_back(std::string("corpus_active_") + kKeys[i] + "_lost");
+                continue;
+            }
+            const double curDimAct = detail::round2(cs.activeDimensionMeans[i]);
+            cmp.hasActiveDimDelta[i] = true;
+            cmp.activeDimDelta[i] = curDimAct - base.activeDimMean[i];
+            if (curDimAct + kEps < base.activeDimMean[i]) {
+                cmp.corpusRegressions.push_back(std::string("corpus_active_") + kKeys[i] + "_regressed (" +
+                                                detail::fmtNum(base.activeDimMean[i], 2) + " -> " +
+                                                detail::fmtNum(curDimAct, 2) + ")");
+            }
+        }
+        cmp.totalRegressions += static_cast<uint32_t>(cmp.corpusRegressions.size());
+    }
+
+    if (!cmp.missingFromBaseline.empty() || !cmp.missingFromCurrent.empty()) {
+        cmp.ok = false;
+        cmp.error = "fixture set mismatch between baseline and current run";
+        return cmp;
+    }
+
+    cmp.ok = true;
+    return cmp;
+}
+
+inline std::string formatComparisonMarkdown(const BaselineComparison& cmp,
+                                            const std::string& baselineLabel) {
+    using detail::fmtNum;
+    auto fmtSigned = [](double v, int prec = 2) -> std::string {
+        const std::string s = fmtNum(v, prec);
+        return (v > 1e-12 && !s.empty() && s[0] != '-') ? ("+" + s) : s;
+    };
+    std::ostringstream o;
+    o.imbue(std::locale::classic());
+    o << "\n## Baseline Delta & Regression Gate (`" << detail::basenameOnly(baselineLabel) << "`)\n\n";
+    o << "- **Baseline Fixture Match:** `" << (cmp.ok ? "OK" : "MISMATCH") << "`\n";
+    o << "- **Total Regressions:** `" << cmp.totalRegressions << "`\n";
+    if (!cmp.missingFromBaseline.empty()) {
+        o << "- **Missing From Baseline:** ";
+        for (size_t i = 0; i < cmp.missingFromBaseline.size(); ++i) {
+            if (i > 0) o << ", ";
+            o << "`" << cmp.missingFromBaseline[i] << "`";
+        }
+        o << "\n";
+    }
+    if (!cmp.missingFromCurrent.empty()) {
+        o << "- **Missing From Current:** ";
+        for (size_t i = 0; i < cmp.missingFromCurrent.size(); ++i) {
+            if (i > 0) o << ", ";
+            o << "`" << cmp.missingFromCurrent[i] << "`";
+        }
+        o << "\n";
+    }
+    if (cmp.hasCorpusDelta) {
+        static constexpr const char* kKeys[6] = {"M1", "M2", "M3", "M4", "M5", "M6"};
+        o << "- **Corpus Deltas:** `meanComposite=" << fmtSigned(cmp.meanCompositeDelta)
+          << "`, `activeComposite=" << fmtSigned(cmp.activeCompositeDelta) << "`";
+        for (size_t i = 0; i < 6; ++i) {
+            if (cmp.hasActiveDimDelta[i]) {
+                o << ", `active" << kKeys[i] << "=" << fmtSigned(cmp.activeDimDelta[i]) << "`";
+            }
+        }
+        o << "\n";
+    }
+    if (!cmp.corpusRegressions.empty()) {
+        o << "- **Corpus Regressions:** ";
+        for (size_t i = 0; i < cmp.corpusRegressions.size(); ++i) {
+            if (i > 0) o << "; ";
+            o << "`" << cmp.corpusRegressions[i] << "`";
+        }
+        o << "\n";
+    }
+    o << "\n| Fixture | dComposite | dM1 | dM2 | dM3 | dM4 | dM5 | dM6 | Gate Verdict | dKsvFail | Regressions |\n";
+    o << "|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|\n";
+    for (const auto& d : cmp.fixtureDeltas) {
+        o << "| `" << d.fixtureName << "` | " << fmtSigned(d.compositeDelta);
+        for (size_t i = 0; i < 6; ++i) {
+            o << " | " << (d.dimApplicable[i] ? fmtSigned(d.dimDelta[i]) : std::string("N/A"));
+        }
+        if (d.hasGateDelta) {
+            o << " | `" << d.baseVerdict << " -> " << d.curVerdict << "` | " << d.ksvFailDelta;
+        } else {
+            o << " | — | —";
+        }
+        o << " | " << d.regressions.size() << " |\n";
+    }
+    return o.str();
+}
+
+inline std::string formatComparisonJson(const BaselineComparison& cmp,
+                                        const std::string& baselineLabel) {
+    using detail::fmtNum;
+    using detail::jsonEscape;
+    static constexpr const char* kKeys[6] = {"M1", "M2", "M3", "M4", "M5", "M6"};
+    std::ostringstream o;
+    o.imbue(std::locale::classic());
+    o << "{\n";
+    o << "    \"baselineFile\": \"" << jsonEscape(detail::basenameOnly(baselineLabel)) << "\",\n";
+    o << "    \"fixtureSetMatched\": " << (cmp.ok ? "true" : "false") << ",\n";
+    o << "    \"totalRegressions\": " << cmp.totalRegressions << ",\n";
+    o << "    \"missingFromBaseline\": [";
+    for (size_t i = 0; i < cmp.missingFromBaseline.size(); ++i) {
+        if (i > 0) o << ", ";
+        o << "\"" << jsonEscape(cmp.missingFromBaseline[i]) << "\"";
+    }
+    o << "],\n";
+    o << "    \"missingFromCurrent\": [";
+    for (size_t i = 0; i < cmp.missingFromCurrent.size(); ++i) {
+        if (i > 0) o << ", ";
+        o << "\"" << jsonEscape(cmp.missingFromCurrent[i]) << "\"";
+    }
+    o << "],\n";
+    if (cmp.hasCorpusDelta) {
+        o << "    \"corpusDeltas\": { \"meanComposite\": " << fmtNum(cmp.meanCompositeDelta, 2)
+          << ", \"activeComposite\": " << fmtNum(cmp.activeCompositeDelta, 2)
+          << ", \"activeDimensions\": {";
+        for (size_t i = 0; i < 6; ++i) {
+            if (i > 0) o << ", ";
+            o << "\"" << kKeys[i] << "\": "
+              << (cmp.hasActiveDimDelta[i] ? fmtNum(cmp.activeDimDelta[i], 2) : std::string("null"));
+        }
+        o << "} },\n";
+    }
+    o << "    \"corpusRegressions\": [";
+    for (size_t i = 0; i < cmp.corpusRegressions.size(); ++i) {
+        if (i > 0) o << ", ";
+        o << "\"" << jsonEscape(cmp.corpusRegressions[i]) << "\"";
+    }
+    o << "],\n";
+    o << "    \"fixtures\": [\n";
+    for (size_t i = 0; i < cmp.fixtureDeltas.size(); ++i) {
+        const auto& d = cmp.fixtureDeltas[i];
+        o << "      { \"fixture\": \"" << jsonEscape(d.fixtureName)
+          << "\", \"compositeDelta\": " << fmtNum(d.compositeDelta, 2)
+          << ", \"dimDeltas\": {";
+        for (size_t k = 0; k < 6; ++k) {
+            if (k > 0) o << ", ";
+            o << "\"" << kKeys[k] << "\": "
+              << (d.dimApplicable[k] ? fmtNum(d.dimDelta[k], 2) : std::string("null"));
+        }
+        o << "}";
+        if (d.hasGateDelta) {
+            o << ", \"baseVerdict\": \"" << jsonEscape(d.baseVerdict)
+              << "\", \"curVerdict\": \"" << jsonEscape(d.curVerdict)
+              << "\", \"verdictRankDelta\": " << d.verdictRankDelta
+              << ", \"ksvFailDelta\": " << d.ksvFailDelta
+              << ", \"conservationRegressed\": " << (d.conservationRegressed ? "true" : "false");
+        }
+        o << ", \"regressions\": [";
+        for (size_t r = 0; r < d.regressions.size(); ++r) {
+            if (r > 0) o << ", ";
+            o << "\"" << jsonEscape(d.regressions[r]) << "\"";
+        }
+        o << "] }" << (i + 1 < cmp.fixtureDeltas.size() ? ",\n" : "\n");
+    }
+    o << "    ]\n";
+    o << "  }";
     return o.str();
 }
 

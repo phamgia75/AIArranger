@@ -400,6 +400,17 @@ inline const std::vector<YamahaVoiceCatalogEntry>& yamahaVerifiedCatalog() {
         {104, 22, 0, "Yamaha Genos Data List", "C7 StudioGrand",   TimbreFamily::Piano, "Acoustic Grand Piano", false, false, false, 21, 108, VerificationStatus::PrimaryDocVerified, "Yamaha Genos Data List (MSB=104)"},
         {104, 19, 5, "Yamaha Genos Data List", "CFX BalladMix1",   TimbreFamily::Piano, "Acoustic Grand Piano", false, false, false, 21, 108, VerificationStatus::PrimaryDocVerified, "Yamaha Genos Data List (MSB=104; 0-based PC=5 is Piano, NOT EP!)"},
 
+        // ── MSB=127 LSB=0 Primary-Doc Verified Standard Yamaha XG Drum Kits (0-based PC) ──
+        {127, 0,  0,  "Yamaha XG Data List", "Standard Kit 1 XG", TimbreFamily::DrumKit, "Standard Drum Kit",            false, false, true, 0, 127, VerificationStatus::PrimaryDocVerified, "Yamaha XG Data List (MSB=127/0 Drum Kit)"},
+        {127, 0,  1,  "Yamaha XG Data List", "Standard Kit 2 XG", TimbreFamily::DrumKit, "Standard Drum Kit",            false, false, true, 0, 127, VerificationStatus::PrimaryDocVerified, "Yamaha XG Data List (MSB=127/0 Drum Kit)"},
+        {127, 0,  8,  "Yamaha XG Data List", "Room Kit XG",       TimbreFamily::DrumKit, "Room Drum Kit",                false, false, true, 0, 127, VerificationStatus::PrimaryDocVerified, "Yamaha XG Data List (MSB=127/0 Drum Kit)"},
+        {127, 0, 16,  "Yamaha XG Data List", "Rock Kit XG",       TimbreFamily::DrumKit, "Rock / Power Drum Kit",        false, false, true, 0, 127, VerificationStatus::PrimaryDocVerified, "Yamaha XG Data List (MSB=127/0 Drum Kit)"},
+        {127, 0, 24,  "Yamaha XG Data List", "Electro Kit XG",    TimbreFamily::DrumKit, "Electronic / Analog Drum Kit", false, false, true, 0, 127, VerificationStatus::PrimaryDocVerified, "Yamaha XG Data List (MSB=127/0 Drum Kit)"},
+        {127, 0, 25,  "Yamaha XG Data List", "Analog Kit XG",     TimbreFamily::DrumKit, "Electronic / Analog Drum Kit", false, false, true, 0, 127, VerificationStatus::PrimaryDocVerified, "Yamaha XG Data List (MSB=127/0 Drum Kit)"},
+        {127, 0, 32,  "Yamaha XG Data List", "Jazz Kit XG",       TimbreFamily::DrumKit, "Jazz Drum Kit",                false, false, true, 0, 127, VerificationStatus::PrimaryDocVerified, "Yamaha XG Data List (MSB=127/0 Drum Kit)"},
+        {127, 0, 40,  "Yamaha XG Data List", "Brush Kit XG",      TimbreFamily::DrumKit, "Brush Drum Kit",               false, false, true, 0, 127, VerificationStatus::PrimaryDocVerified, "Yamaha XG Data List (MSB=127/0 Drum Kit)"},
+        {127, 0, 48,  "Yamaha XG Data List", "Symphony Kit XG",   TimbreFamily::DrumKit, "Orchestra / Latin Kit",        false, false, true, 0, 127, VerificationStatus::PrimaryDocVerified, "Yamaha XG Data List (MSB=127/0 Drum Kit)"},
+
         // ── MSB=127/126 LSB=8 Primary-Doc Verified Genos Revo! Drum & SFX Kits (0-based PC) ──
         {127, 8, 17, "Yamaha Genos Data List", "Revo! RockDrumKit",   TimbreFamily::DrumKit,       "Rock / Power Drum Kit", false, false, true, 0, 127, VerificationStatus::PrimaryDocVerified, "Yamaha Genos Data List (MSB=127/8 Revo!)"},
         {127, 8, 73, "Yamaha Genos Data List", "Revo! PopDrumKit",    TimbreFamily::DrumKit,       "Standard Pop Drum Kit", false, false, true, 0, 127, VerificationStatus::PrimaryDocVerified, "Yamaha Genos Data List (MSB=127/8 Revo!)"},
@@ -414,13 +425,20 @@ inline const std::vector<YamahaVoiceCatalogEntry>& yamahaVerifiedCatalog() {
         {0, 112, 0,  "Yamaha Genos/XG Data List", "GrandPiano XG",    TimbreFamily::Piano,          "Acoustic Grand Piano",  false, false, false, 21, 108, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
         {0, 112, 4,  "Yamaha Genos/XG Data List", "SuitcaseEP XG",    TimbreFamily::ElectricPiano,  "Rhodes EP",             false, false, false, 28, 103, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
         {0, 112, 16, "Yamaha Genos/XG Data List", "JazzOrgan XG",     TimbreFamily::Organ,          "Drawbar Organ",         false, false, false, 36, 96, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
-        {0, 112, 24, "Yamaha Genos/XG Data List", "ClassicalGtr XG",  TimbreFamily::AcousticGuitar, "Nylon Acoustic Guitar", false, false, false, 40, 88, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
-        {0, 112, 33, "Yamaha Genos/XG Data List", "FingerBass XG",    TimbreFamily::ElectricBass,   "Finger Electric Bass",  false, false, false, 28, 67, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
-        {0, 112, 48, "Yamaha Genos/XG Data List", "Live! Strings",    TimbreFamily::Strings,        "String Ensemble",       false, false, false, 36, 96, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
-        {0, 112, 61, "Yamaha Genos/XG Data List", "BrassSection XG",  TimbreFamily::Brass,          "Brass Section",         false, false, false, 40, 84, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
-        {0, 112, 66, "Yamaha Genos/XG Data List", "TenorSax XG",      TimbreFamily::SaxReed,        "Tenor Sax",             false, false, false, 44, 80, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
-        {0, 112, 73, "Yamaha Genos/XG Data List", "Sweet! Flute",     TimbreFamily::FlutePipe,      "Flute",                 false, false, false, 60, 96, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
-        {0, 112, 89, "Yamaha Genos/XG Data List", "WarmPad XG",       TimbreFamily::SynthPad,       "Warm Pad",              false, false, false, 36, 96, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 24, "Yamaha Genos/XG Data List", "ClassicalGtr XG",  TimbreFamily::AcousticGuitar, "Nylon Acoustic Guitar",      false, false, false, 40, 88, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 29, "Yamaha Genos/XG Data List", "OverdriveGtr XG",  TimbreFamily::ElectricGuitar, "Overdriven Electric Guitar", false, false, false, 40, 88, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 30, "Yamaha Genos/XG Data List", "DistortionGtr XG", TimbreFamily::ElectricGuitar, "Distortion Electric Guitar", false, false, false, 40, 88, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 33, "Yamaha Genos/XG Data List", "FingerBass XG",    TimbreFamily::ElectricBass,   "Finger Electric Bass",       false, false, false, 28, 67, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 34, "Yamaha Genos/XG Data List", "PickBass XG",      TimbreFamily::ElectricBass,   "Pick Electric Bass",         false, false, false, 28, 67, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 35, "Yamaha Genos/XG Data List", "FretlessBass XG",  TimbreFamily::ElectricBass,   "Fretless Electric Bass",     false, false, false, 28, 67, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 48, "Yamaha Genos/XG Data List", "Live! Strings",    TimbreFamily::Strings,        "String Ensemble",            false, false, false, 36, 96, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 60, "Yamaha Genos/XG Data List", "FrenchHorn XG",    TimbreFamily::Brass,          "French Horn",                false, false, false, 41, 77, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 61, "Yamaha Genos/XG Data List", "BrassSection XG",  TimbreFamily::Brass,          "Brass Section",              false, false, false, 40, 84, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 66, "Yamaha Genos/XG Data List", "TenorSax XG",      TimbreFamily::SaxReed,        "Tenor Sax",                  false, false, false, 44, 80, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 73, "Yamaha Genos/XG Data List", "Sweet! Flute",     TimbreFamily::FlutePipe,      "Flute",                      false, false, false, 60, 96, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 88, "Yamaha Genos/XG Data List", "Fantasia XG",      TimbreFamily::SynthPad,       "New Age Pad",                false, false, false, 36, 96, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 89, "Yamaha Genos/XG Data List", "WarmPad XG",       TimbreFamily::SynthPad,       "Warm Pad",                   false, false, false, 36, 96, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
+        {0, 112, 98, "Yamaha Genos/XG Data List", "Crystal XG",       TimbreFamily::SynthPad,       "Crystal Pad",                false, false, false, 36, 96, VerificationStatus::PrimaryDocVerified, "Yamaha XG Variation Data List"},
     };
     return kCatalog;
 }
@@ -840,6 +858,10 @@ inline YamahaTrackNameMatch classifyYamahaTrackName(
     if (hasAnyToken(tokens, {"trumpet", "trp", "tpt", "tp", "cornet", "flugel", "flugelhorn"})) {
         return {{TimbreFamily::Brass, "Trumpet", dncHint}, 86, "keyword:trumpet", false};
     }
+    if (hasAnyToken(tokens, {"frhorn", "frhorns", "fhorn", "fhorns", "frenchhorn"}) ||
+        (hasAnyToken(tokens, {"french", "fr"}) && hasAnyToken(tokens, {"horn", "horns", "hrn"}))) {
+        return {{TimbreFamily::Brass, "French Horn", dncHint}, 86, "keyword:french-horn", false};
+    }
     if (hasAnyToken(tokens, {"brass", "brs", "horn", "horns", "hrn", "tuba", "bigband", "fanfare", "blech"})) {
         return {{TimbreFamily::Brass, "Brass Section", dncHint}, 84, "keyword:brass", false};
     }
@@ -943,14 +965,14 @@ inline YamahaTrackNameMatch classifyYamahaTrackName(
     // ── Mallet / Chromatic Percussion ──
     if (hasAnyToken(tokens, {"marimba", "vibe", "vibes", "vibraphone", "xylo", "xylophone",
                              "glock", "glockenspiel", "celesta", "kalimba", "bell", "bells",
-                             "tubular", "chimes", "steeldrum", "mallet", "timpani", "dulcimer"})) {
+                             "tubular", "chime", "chimes", "steeldrum", "mallet", "timpani", "dulcimer"})) {
         std::string sub = "Vibraphone / Mallet";
         if (hasToken(tokens, "marimba")) sub = "Marimba";
         else if (hasAnyToken(tokens, {"xylo", "xylophone"})) sub = "Xylophone";
         else if (hasAnyToken(tokens, {"glock", "glockenspiel"})) sub = "Glockenspiel";
         else if (hasToken(tokens, "celesta")) sub = "Celesta";
         else if (hasToken(tokens, "timpani")) sub = "Timpani";
-        else if (hasAnyToken(tokens, {"bell", "bells", "tubular", "chimes"})) sub = "Tubular Bells";
+        else if (hasAnyToken(tokens, {"bell", "bells", "tubular", "chime", "chimes"})) sub = "Tubular Bells";
         return {{TimbreFamily::MalletPerc, std::move(sub), dncHint}, 85, "keyword:mallet", false};
     }
 

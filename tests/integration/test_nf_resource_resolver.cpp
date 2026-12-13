@@ -19,7 +19,7 @@ static void checkCatalogLineage(CanonicalStyle style) {
     options.enable_factory_catalog = true;
     options.enable_gm2_family_fallback = true;
     const auto bell = matchTrackSound(
-        profileTrackTimbre(0, 0, 88, "Bell", TrackRole::Accompaniment, {}, {}, 15, 15), {}, nullptr, options);
+        profileTrackTimbre(0, 0, 48, "Bell", TrackRole::Accompaniment, {}, {}, 15, 15), {}, nullptr, options);
     const auto missing = matchTrackSound(
         profileTrackTimbre(-1, -1, -1, "User 5", TrackRole::Accompaniment, {}, {}, 15, 15), {}, nullptr, options);
     auto& acc5 = style.elements[0].cvs[0].tracks[7].sound;
