@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <locale>
 #include <map>
 #include <set>
 #include <sstream>
@@ -57,6 +58,12 @@ struct SectionPairDiagnostic {
     FingerprintComponents raw_a_b, matched_a_b, output_a_b;   // pairwise similarity components
     bool collapsed_matched = false;                           // verdict-driving
     bool collapsed_unconditioned = false;                     // diagnostic only
+    // Additive Dim #7 explanatory decomposition & common-reference comparison (never alters verdict).
+    FingerprintComponents common_ref_a_b;                     // CV1-matched source normalized to common reference chord
+    bool collapsed_common_reference = false;                  // diagnostic only: output vs common-reference source
+    FingerprintComponentDeltas matched_to_output_deltas;      // output - matched weighted component deltas
+    FingerprintComponentDeltas common_ref_to_output_deltas;   // output - common_ref weighted component deltas
+    CollapseDriverClass collapse_driver = CollapseDriverClass::None;
 };
 
 struct GateReport {
@@ -70,6 +77,13 @@ struct GateReport {
     uint32_t matched_fallback_sections = 0;            // sections where no source track was active under CV1 (raw used, explicit)
     std::vector<SectionPairDiagnostic> section_pairs;
     std::string mode_label;          // which pipeline stage the output corresponds to
+    // Additive Dim #7 explanatory summary (never alters authoritative verdict).
+    double source_identity_common_reference = 0.0;
+    uint32_t dim7_collapsed_common_reference = 0;
+    double dim7_max_delta_common_reference = 0.0;
+    uint32_t dim7_pitch_only_collapsed = 0;
+    uint32_t dim7_rhythmic_or_density_collapsed = 0;
+    uint32_t dim7_mixed_collapsed = 0;
 };
 
 namespace gate_detail {
@@ -101,6 +115,9 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
     // P7.1-M1: the output fingerprint is the emitted CV1 element, so the verdict-driving source baseline is the source
     // conditioned on CV1; the unconditioned fingerprint stays as an explicit diagnostic and is never hidden.
     auto srcFp = fingerprintSourceConditioned(*in.source, 1);
+    auto srcFpCommonRef = fingerprintSourceCommonReference(*in.source, 1);
+    std::vector<SectionFingerprint> srcFpCommonRefUncond;
+    bool builtCommonRefUncond = false;
     for (size_t i = 0; i < srcFp.size() && i < srcFpRaw.size(); ++i)
         if (srcFp[i].note_count == 0 && srcFpRaw[i].note_count > 0) {
             const auto m = srcFp[i];
@@ -108,21 +125,33 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
             srcFp[i].cv_index = 0;
             srcFp[i].tracks_total = m.tracks_total; srcFp[i].tracks_excluded_by_mask = m.tracks_excluded_by_mask;
             ++R.matched_fallback_sections;
+            if (!builtCommonRefUncond) {
+                srcFpCommonRefUncond = fingerprintSourceCommonReference(*in.source, 0);
+                builtCommonRefUncond = true;
+            }
+            if (i < srcFpCommonRef.size() && i < srcFpCommonRefUncond.size()) {
+                srcFpCommonRef[i] = srcFpCommonRefUncond[i];
+                srcFpCommonRef[i].cv_index = 0;
+                srcFpCommonRef[i].tracks_total = m.tracks_total;
+                srcFpCommonRef[i].tracks_excluded_by_mask = m.tracks_excluded_by_mask;
+            }
         }
 
     // 1 source_event_conservation (+ non-circular identity)
     {
         const auto rt = validateSourceRoundTrip(rep.fidelity_ledger);
         const uint64_t emitted = countKorgStyleNoteOns(*in.final_style);
-        double sum = 0, sumRaw = 0; int n = 0;
+        double sum = 0, sumRaw = 0, sumCommonRef = 0; int n = 0;
         for (const auto& s : srcFp) for (const auto& o : outFp)
             if (s.base == o.base && s.note_count > 0) {
                 sum += fingerprintSimilarity(s, o);
                 for (const auto& rw : srcFpRaw) if (rw.base == s.base) { sumRaw += fingerprintSimilarity(rw, o); break; }
+                for (const auto& cr : srcFpCommonRef) if (cr.base == s.base) { sumCommonRef += fingerprintSimilarity(cr, o); break; }
                 ++n; break;
             }
         R.source_identity = n ? sum / n : 0.0;
         R.source_identity_unconditioned = n ? sumRaw / n : 0.0;
+        R.source_identity_common_reference = n ? sumCommonRef / n : 0.0;
         std::ostringstream m;
         m << "ledger roundtrip " << (rt.conservation_ok ? "PASS" : "FAIL") << ", unaccounted_silent_drops=" << rt.unaccounted_silent_drops
           << ", emitted_notes=" << emitted << " vs ledger_output_notes=" << rep.fidelity_ledger.output_note_count
@@ -196,10 +225,17 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
     {
         const auto col = compareSectionDistinction(srcFp, outFp);
         const auto colRaw = compareSectionDistinction(srcFpRaw, outFp);
+        const auto colCommonRef = compareSectionDistinction(srcFpCommonRef, outFp);
+        R.dim7_collapsed_common_reference = colCommonRef.collapsed_pairs;
+        R.dim7_max_delta_common_reference = colCommonRef.max_delta;
+        R.dim7_pitch_only_collapsed = col.pitch_only_collapsed_pairs;
+        R.dim7_rhythmic_or_density_collapsed = col.rhythmic_or_density_collapsed_pairs;
+        R.dim7_mixed_collapsed = col.mixed_collapsed_pairs;
         {
-            std::map<std::string, const SectionFingerprint*> S, Sr, O;
+            std::map<std::string, const SectionFingerprint*> S, Sr, Sc, O;
             for (const auto& f : srcFp) if (!S.count(f.base)) S[f.base] = &f;
             for (const auto& f : srcFpRaw) if (!Sr.count(f.base)) Sr[f.base] = &f;
+            for (const auto& f : srcFpCommonRef) if (!Sc.count(f.base)) Sc[f.base] = &f;
             for (const auto& f : outFp) if (!O.count(f.base)) O[f.base] = &f;
             for (const auto& p : col.pairs) {
                 SectionPairDiagnostic d;
@@ -207,8 +243,15 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
                 d.matched_a_b = fingerprintComponents(*S[p.a], *S[p.b]);
                 d.raw_a_b = fingerprintComponents(*Sr[p.a], *Sr[p.b]);
                 d.output_a_b = fingerprintComponents(*O[p.a], *O[p.b]);
+                d.common_ref_a_b = (Sc.count(p.a) && Sc.count(p.b))
+                                       ? fingerprintComponents(*Sc[p.a], *Sc[p.b])
+                                       : d.matched_a_b;
                 d.collapsed_matched = p.collapsed;
                 for (const auto& q : colRaw.pairs) if (q.a == p.a && q.b == p.b) d.collapsed_unconditioned = q.collapsed;
+                for (const auto& q : colCommonRef.pairs) if (q.a == p.a && q.b == p.b) d.collapsed_common_reference = q.collapsed;
+                d.matched_to_output_deltas = p.component_deltas;
+                d.common_ref_to_output_deltas = fingerprintComponentDeltas(d.common_ref_a_b, d.output_a_b);
+                d.collapse_driver = p.driver;
                 R.section_pairs.push_back(d);
             }
         }
@@ -223,10 +266,26 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
         else setv(D[5], "FAIL", m);
         // 7 section distinction
         std::ostringstream m7;
+        m7.imbue(std::locale::classic());
         m7 << "compared pairs=" << col.compared_pairs << ", collapsed=" << col.collapsed_pairs << ", max similarity increase=" << col.max_delta;
-        for (const auto& p : col.pairs) if (p.collapsed) m7 << "; " << p.a << "/" << p.b << " " << p.source_similarity << "->" << p.output_similarity;
+        for (const auto& p : col.pairs) {
+            if (p.collapsed) {
+                m7 << "; " << p.a << "/" << p.b << " " << p.source_similarity << "->" << p.output_similarity
+                   << " (" << collapseDriverClassName(p.driver)
+                   << ": pitchClassDelta=" << p.component_deltas.pitch_class_delta
+                   << ", onsetDelta=" << p.component_deltas.onset_delta
+                   << ", lowOnsetDelta=" << p.component_deltas.low_onset_delta
+                   << ", densityDelta=" << p.component_deltas.density_delta
+                   << ", channelCountDelta=" << p.component_deltas.channel_count_delta << ")";
+            }
+        }
         m7 << " [source baseline = CV1-matched; unconditioned diagnostic: collapsed=" << colRaw.collapsed_pairs
-           << ", max similarity increase=" << colRaw.max_delta << ", sections using raw fallback=" << R.matched_fallback_sections << "]";
+           << ", max similarity increase=" << colRaw.max_delta << ", sections using raw fallback=" << R.matched_fallback_sections
+           << "; common-reference explanatory diagnostic: collapsed=" << colCommonRef.collapsed_pairs
+           << ", max similarity increase=" << colCommonRef.max_delta
+           << ", drivers: pitch_only=" << col.pitch_only_collapsed_pairs
+           << ", rhythmic_or_density=" << col.rhythmic_or_density_collapsed_pairs
+           << ", mixed=" << col.mixed_collapsed_pairs << "]";
         setv(D[6], col.collapsed_pairs ? "FAIL" : "PASS", m7.str());
     }
     // 8 chord_variation_fidelity (CCR-02/04: also catches minor-3rd-in-CV1 collapse on Major v1cv1..v4cv1)
@@ -456,27 +515,50 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
 
 inline std::string formatGateJson(const GateReport& r) {
     auto esc = [](const std::string& s) { return validator::validator_detail::jesc(s); };
+    auto fin = [](double v) { return std::isfinite(v) ? v : 0.0; };
     std::ostringstream o;
+    o.imbue(std::locale::classic());
     o << "{\n  \"schema\": \"aiarranger-independent-acceptance/1\",\n  \"hardwareVerified\": false,\n  \"l3Status\": \"NOT_TESTED\",\n"
       << "  \"offlineSoftwareEvidenceOnly\": true,\n  \"compositeScore\": null,\n"
       << "  \"verdict\": \"" << r.verdict << "\",\n  \"modeLabel\": \"" << esc(r.mode_label) << "\",\n"
-      << "  \"sourceIdentity\": {\"value\": " << r.source_identity << ", \"reference\": \"" << r.source_identity_reference
-      << "\", \"unconditionedDiagnostic\": " << r.source_identity_unconditioned << ", \"matchedFallbackSections\": " << r.matched_fallback_sections << "},\n"
+      << "  \"sourceIdentity\": {\"value\": " << fin(r.source_identity) << ", \"reference\": \"" << r.source_identity_reference
+      << "\", \"unconditionedDiagnostic\": " << fin(r.source_identity_unconditioned)
+      << ", \"commonReferenceDiagnostic\": " << fin(r.source_identity_common_reference)
+      << ", \"matchedFallbackSections\": " << r.matched_fallback_sections << "},\n"
+      << "  \"dim7ExplanatorySummary\": {\"collapsedCommonReference\": " << r.dim7_collapsed_common_reference
+      << ", \"maxDeltaCommonReference\": " << fin(r.dim7_max_delta_common_reference)
+      << ", \"pitchOnlyCollapsed\": " << r.dim7_pitch_only_collapsed
+      << ", \"rhythmicOrDensityCollapsed\": " << r.dim7_rhythmic_or_density_collapsed
+      << ", \"mixedCollapsed\": " << r.dim7_mixed_collapsed << "},\n"
       << "  \"rejectReasons\": [";
     for (size_t i = 0; i < r.reject_reasons.size(); ++i) o << (i ? ", " : "") << "\"" << esc(r.reject_reasons[i]) << "\"";
     o << "],\n  \"sectionPairs\": [";
-    auto comp = [](const FingerprintComponents& c) {
+    auto comp = [&fin](const FingerprintComponents& c) {
         std::ostringstream x;
-        x << "{\"onset\": " << c.onset << ", \"low_onset\": " << c.low_onset << ", \"pitch_class\": " << c.pitch_class
-          << ", \"density\": " << c.density << ", \"channel_count\": " << c.channel_count << ", \"total\": " << c.total << "}";
+        x.imbue(std::locale::classic());
+        x << "{\"onset\": " << fin(c.onset) << ", \"low_onset\": " << fin(c.low_onset) << ", \"pitch_class\": " << fin(c.pitch_class)
+          << ", \"density\": " << fin(c.density) << ", \"channel_count\": " << fin(c.channel_count) << ", \"total\": " << fin(c.total) << "}";
+        return x.str();
+    };
+    auto deltas = [&fin](const FingerprintComponentDeltas& d) {
+        std::ostringstream x;
+        x.imbue(std::locale::classic());
+        x << "{\"onsetDelta\": " << fin(d.onset_delta) << ", \"lowOnsetDelta\": " << fin(d.low_onset_delta)
+          << ", \"pitchClassDelta\": " << fin(d.pitch_class_delta) << ", \"densityDelta\": " << fin(d.density_delta)
+          << ", \"channelCountDelta\": " << fin(d.channel_count_delta) << ", \"totalDelta\": " << fin(d.total_delta) << "}";
         return x.str();
     };
     for (size_t i = 0; i < r.section_pairs.size(); ++i) {
         const auto& p = r.section_pairs[i];
         o << (i ? ",\n    " : "\n    ") << "{\"a\": \"" << p.a << "\", \"b\": \"" << p.b << "\", \"collapsedMatched\": "
           << (p.collapsed_matched ? "true" : "false") << ", \"collapsedUnconditioned\": " << (p.collapsed_unconditioned ? "true" : "false")
+          << ", \"collapsedCommonReference\": " << (p.collapsed_common_reference ? "true" : "false")
+          << ", \"collapseDriver\": \"" << collapseDriverClassName(p.collapse_driver) << "\""
           << ", \"sourceUnconditioned\": " << comp(p.raw_a_b) << ", \"sourceMatched\": " << comp(p.matched_a_b)
-          << ", \"output\": " << comp(p.output_a_b) << "}";
+          << ", \"sourceCommonReference\": " << comp(p.common_ref_a_b)
+          << ", \"output\": " << comp(p.output_a_b)
+          << ", \"matchedToOutputDeltas\": " << deltas(p.matched_to_output_deltas)
+          << ", \"commonReferenceToOutputDeltas\": " << deltas(p.common_ref_to_output_deltas) << "}";
     }
     o << (r.section_pairs.empty() ? "" : "\n  ") << "],\n  \"dimensions\": [\n";
     for (size_t i = 0; i < r.dimensions.size(); ++i) {
