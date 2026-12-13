@@ -11,12 +11,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 
 #include "dsp/report_json.h"
 #include "exporters/korg/korg_style_smf.h"
 #include "ingest/style_ingester.h"
 #include "ingest/transcription_parser.h"
+#include "ui/studio/style_converter_controller.h"
 
 using namespace ai_arranger;
 using namespace ai_arranger::aimt;
@@ -136,6 +138,14 @@ int main(int argc, char** argv) {
     }
     if (in.empty()) {
         std::fprintf(stderr, "usage: aimt-ingest <input.json> [--min-reliability <0..1>] [--out-mid <output.mid>]\n");
+        return 2;
+    }
+    // Classify Windows/FAT aliases without changing the destination used for ordinary MIDI.
+    const auto name = std::filesystem::path(out).filename().string();
+    const auto last = name.find_last_not_of(". \t\n\r\v\f");
+    // The prefix makes a bare .stg count as a suffix rather than a dotfile name.
+    if (last != std::string::npos && ui::studio::conv_detail::hasStgExtension("_" + name.substr(0, last + 1))) {
+        std::fprintf(stderr, "aimt-ingest: refusing to write MIDI to a .stg output path\n");
         return 2;
     }
     // One descriptor for check and read (no stat/open race); O_NONBLOCK so a FIFO cannot hang the open.
