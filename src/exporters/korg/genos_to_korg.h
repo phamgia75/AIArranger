@@ -11,6 +11,7 @@
 
 #include <array>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <tuple>
@@ -224,6 +225,7 @@ struct TrackRow {
     // Phase 7 (P7-M3) calibrated MatchClass & conflict flag (appended with defaults for aggregate init compatibility)
     quality::MatchClass match_class = quality::MatchClass::UnknownUnverified;
     bool family_conflict = false;
+    std::optional<quality::TimbreFamily> sourceFamilyHint = std::nullopt;
 };
 
 struct ElementCvEntry {

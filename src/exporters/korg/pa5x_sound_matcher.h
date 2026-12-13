@@ -305,9 +305,13 @@ inline constexpr bool isFallbackLineage(std::string_view kind) noexcept {
            kind == matchClassStatusString(MatchClass::ApproximateSameFamily);
 }
 
+inline constexpr TimbreFamily sourceFamilyForHint(const TrackTimbreProfile& profile) noexcept {
+    return profile.inferred.family != TimbreFamily::Unknown
+               ? profile.inferred.family : profile.evidence.signal_family;
+}
+
 inline constexpr const char* sourceFamilyHint(const TrackTimbreProfile& profile) noexcept {
-    return timbreFamilyName(profile.inferred.family != TimbreFamily::Unknown
-                                ? profile.inferred.family : profile.evidence.signal_family);
+    return timbreFamilyName(sourceFamilyForHint(profile));
 }
 
 // ── Sound Match Contracts ────────────────────────────────────────────────────

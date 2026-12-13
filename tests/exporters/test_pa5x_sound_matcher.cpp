@@ -88,6 +88,60 @@ struct GroupedNumbers : std::numpunct<char> {
     std::string do_grouping() const override { return "\1"; }
 };
 
+void testExp15SourceFamilyHint() {
+    using ai_arranger::uasf::MidiEventType;
+    using ai_arranger::uasf::SectionDefinition;
+    using ai_arranger::uasf::StyleDefinition;
+    using ai_arranger::uasf::TrackDefinition;
+
+    constexpr uint8_t channel = 13;
+    const std::vector<NoteSpan> chord{{0, 1680, 48}, {0, 1680, 52}, {0, 1680, 55}};
+    const auto profile = profileTrackTimbre(66, 7, 122, "Part 3", TrackRole::Accompaniment,
+                                            chord, {}, channel, channel);
+    SoundMatchOptions matchOptions;
+    matchOptions.enable_factory_catalog = true;
+    matchOptions.enable_gm2_family_fallback = true;
+    const auto match = matchTrackSound(profile, {}, nullptr, matchOptions);
+    TEST("EXP15 sustained chord supplies the matcher with the Strings hint",
+         std::string_view(match.sourceFamilyHint()) == "Strings");
+
+    TrackDefinition track;
+    track.name = "Part 3";
+    track.midi_channel = channel;
+    track.events = {
+        {MidiEventType::ControlChange, channel, 0, 66, 0},
+        {MidiEventType::ControlChange, channel, 32, 7, 0},
+        {MidiEventType::ProgramChange, channel, 122, 0, 0},
+    };
+    for (const auto& note : chord) {
+        track.events.push_back({MidiEventType::NoteOn, channel, note.pitch, 90, note.on_tick});
+    }
+    for (const auto& note : chord) {
+        track.events.push_back({MidiEventType::NoteOff, channel, note.pitch, 0, note.off_tick});
+    }
+    SectionDefinition section;
+    section.type = SectionType::Main1;
+    section.bars = 1;
+    section.resolution = 480;
+    section.beats_per_bar = 4;
+    section.beat_note = 4;
+    section.tracks.push_back(track);
+    StyleDefinition source;
+    source.tempo_bpm = 120;
+    source.resolution = 480;
+    source.sections.push_back(section);
+
+    const auto mapped = mapToKorg(source, MapOptions::referenceTranslatorV1());
+    TEST("EXP15 exported TrackRow retains the matcher's Strings hint",
+         mapped.ok && mapped.report.tracks.size() == 1 &&
+         mapped.report.tracks.front().sourceFamilyHint == TimbreFamily::Strings);
+    const auto manifest = buildConversionManifest("EXP15.sty", 0, "", {}, mapped.report, mapped.style, {}, 0, {});
+    TEST("EXP15 manifest track and JSON retain the matcher's Strings hint",
+         manifest.track_resolutions.size() == 1 &&
+         manifest.track_resolutions.front().sourceFamilyHint == match.sourceFamilyHint() &&
+         formatConversionManifestJson(manifest).find("\"sourceFamilyHint\": \"Strings\"") != std::string::npos);
+}
+
 void testFallbackLineage() {
     const std::vector<NoteSpan> sustainedChord{{0, 1680, 48}, {0, 1680, 52}, {0, 1680, 55}};
     struct Case {
@@ -129,10 +183,6 @@ void testFallbackLineage() {
         if (conflict) {
             TEST("P3_01 conflict keeps confidence 32 and the bell family hint",
                  profile.confidence == 32 && std::string_view(match.sourceFamilyHint()) == "Mallet / Chromatic Perc");
-        }
-        if (c.pc == 122) {
-            TEST("EXP15 sustained chord supplies the strings family hint",
-                 std::string_view(match.sourceFamilyHint()) == "Strings");
         }
         TrackRow row;
         row.korg_ch = c.channel;
@@ -203,6 +253,7 @@ void testFallbackLineage() {
 int main() {
     std::printf("Test: Track B Q4a Pa5X Sound Matcher\n");
     testFallbackLineage();
+    testExp15SourceFamilyHint();
 
     // ── 1. Factory Catalog Epistemic Audit & Full 22-Family Coverage ──
     {

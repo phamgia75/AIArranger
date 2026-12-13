@@ -461,10 +461,13 @@ inline std::vector<TrackSoundResolution> buildTrackSoundResolutions(const Report
         }
 
         res.lineageKind = manifest_detail::lineageKindForStatus(res.status);
-        // Rebuild the hint from the report's source selection and label. The full note profile is matcher-side.
-        const auto source = quality::profileTrackTimbre(tr.msb, tr.lsb, tr.pc, tr.name,
-                                                        tr.role, {}, {}, tr.src_ch, tr.korg_ch);
-        res.sourceFamilyHint = quality::sourceFamilyHint(source);
+        if (tr.sourceFamilyHint) {
+            res.sourceFamilyHint = quality::timbreFamilyName(*tr.sourceFamilyHint);
+        } else {
+            const auto source = quality::profileTrackTimbre(tr.msb, tr.lsb, tr.pc, tr.name,
+                                                            tr.role, {}, {}, tr.src_ch, tr.korg_ch);
+            res.sourceFamilyHint = quality::sourceFamilyHint(source);
+        }
         res.hasSourceSignalConflict = tr.family_conflict;
         const bool is_drum_kit = tr.korg_ch == kDrumCh || tr.korg_ch == kPercCh;
         res.targetCatalogAddress = quality::findPa5xCatalogAddress(tr.target_msb, tr.target_lsb,
