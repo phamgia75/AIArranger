@@ -293,6 +293,13 @@ struct MatrixSummary {
     uint32_t cellsFail = 0;
 };
 
+inline bool isKnownGateVerdict(std::string_view verdict) noexcept {
+    return verdict == "ACCEPT" ||
+           verdict == "ACCEPT_WITH_WARNINGS" ||
+           verdict == "REVIEW" ||
+           verdict == "REJECT";
+}
+
 inline int gateVerdictRank(std::string_view verdict) noexcept {
     if (verdict == "ACCEPT")               return 3;
     if (verdict == "ACCEPT_WITH_WARNINGS") return 2;
@@ -452,9 +459,11 @@ inline std::string fmtNum(double v, int prec = 4) {
     return oss.str();
 }
 
-// Under --reference-translator, documented GM2 extended drum/percussion keys (27..34, 82..87)
-// and GM2 Brush keys (25..26) present in FactoryPa5xDrumKitKeyMap count as mapped, while
-// genuinely unmapped out-of-range keys (<24 or >=100, and unmapped non-GM2 keys) return 0.
+// Under --reference-translator, documented GM1 core keys (35..81), GM2 extended
+// drum/percussion keys (27..34, 82..87), and GM2 Brush keys (25..26) present in
+// FactoryPa5xDrumKitKeyMap count as mapped (effective range 25..87). Out-of-range
+// keys (<25, including extended alt-kick key 24 which drum_remap remaps to 35, and
+// >87, including >=100) return 0 and penalize M4.
 inline char targetPa5xDrumFamilyRefTranslator(uint8_t note) noexcept {
     static const quality::FactoryPa5xDrumKitKeyMap kFactoryStdKit(quality::DrumKitCategory::StandardPopRock);
     if (note < 25 || note > 87) return 0;
@@ -3201,6 +3210,10 @@ inline bool parseBaselineFixtureObj(const JsonVal& obj, BaselineFixtureSnapshot&
             err = std::string("fixture ") + out.fixtureName + " gateSummary has invalid KSV or ledger fields";
             return false;
         }
+        if (!isKnownGateVerdict(verd->sval)) {
+            err = std::string("fixture ") + out.fixtureName + " gateSummary has unknown verdict: " + verd->sval;
+            return false;
+        }
         out.hasGate = true;
         out.verdict = verd->sval;
         out.verdictRank = gateVerdictRank(out.verdict);
@@ -3254,40 +3267,39 @@ inline bool parseBaselineJson(std::string_view jsonText, BaselineSnapshot& out, 
             }
             out.fixtures[fx.fixtureName] = std::move(fx);
         }
-        if (const detail::JsonVal* cs = root.field("corpusSummary"); cs != nullptr) {
-            if (cs->kind != detail::JsonVal::Kind::Object) {
-                error = "baseline JSON 'corpusSummary' is not an object";
+        const detail::JsonVal* cs = root.field("corpusSummary");
+        if (!cs || cs->kind != detail::JsonVal::Kind::Object) {
+            error = "batch baseline JSON missing required 'corpusSummary' object";
+            return false;
+        }
+        const detail::JsonVal* mc = cs->field("meanComposite");
+        const detail::JsonVal* ac = cs->field("activeComposite");
+        const detail::JsonVal* am = cs->field("activeDimensionMeans");
+        if (!mc || mc->kind != detail::JsonVal::Kind::Number ||
+            !ac || ac->kind != detail::JsonVal::Kind::Number ||
+            !am || am->kind != detail::JsonVal::Kind::Object) {
+            error = "baseline JSON 'corpusSummary' missing meanComposite/activeComposite/activeDimensionMeans";
+            return false;
+        }
+        out.hasCorpusSummary = true;
+        out.meanComposite = mc->nval;
+        out.activeComposite = ac->nval;
+        static constexpr const char* kKeys[6] = {"M1", "M2", "M3", "M4", "M5", "M6"};
+        for (size_t i = 0; i < 6; ++i) {
+            const detail::JsonVal* v = am->field(kKeys[i]);
+            if (!v) {
+                error = std::string("baseline JSON activeDimensionMeans missing ") + kKeys[i];
                 return false;
             }
-            const detail::JsonVal* mc = cs->field("meanComposite");
-            const detail::JsonVal* ac = cs->field("activeComposite");
-            const detail::JsonVal* am = cs->field("activeDimensionMeans");
-            if (!mc || mc->kind != detail::JsonVal::Kind::Number ||
-                !ac || ac->kind != detail::JsonVal::Kind::Number ||
-                !am || am->kind != detail::JsonVal::Kind::Object) {
-                error = "baseline JSON 'corpusSummary' missing meanComposite/activeComposite/activeDimensionMeans";
+            if (v->kind == detail::JsonVal::Kind::Null) {
+                out.hasActiveDimMean[i] = false;
+                out.activeDimMean[i] = 0.0;
+            } else if (v->kind == detail::JsonVal::Kind::Number) {
+                out.hasActiveDimMean[i] = true;
+                out.activeDimMean[i] = v->nval;
+            } else {
+                error = std::string("baseline JSON activeDimensionMeans invalid type for ") + kKeys[i];
                 return false;
-            }
-            out.hasCorpusSummary = true;
-            out.meanComposite = mc->nval;
-            out.activeComposite = ac->nval;
-            static constexpr const char* kKeys[6] = {"M1", "M2", "M3", "M4", "M5", "M6"};
-            for (size_t i = 0; i < 6; ++i) {
-                const detail::JsonVal* v = am->field(kKeys[i]);
-                if (!v) {
-                    error = std::string("baseline JSON activeDimensionMeans missing ") + kKeys[i];
-                    return false;
-                }
-                if (v->kind == detail::JsonVal::Kind::Null) {
-                    out.hasActiveDimMean[i] = false;
-                    out.activeDimMean[i] = 0.0;
-                } else if (v->kind == detail::JsonVal::Kind::Number) {
-                    out.hasActiveDimMean[i] = true;
-                    out.activeDimMean[i] = v->nval;
-                } else {
-                    error = std::string("baseline JSON activeDimensionMeans invalid type for ") + kKeys[i];
-                    return false;
-                }
             }
         }
         return true;

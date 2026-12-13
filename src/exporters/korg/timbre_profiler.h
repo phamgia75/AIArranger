@@ -71,8 +71,9 @@ struct TimbreProfileOptions {
 //   PC 98: FX 3 (Crystal)
 //   PC 100: FX 5 (Brightness)
 // These programs combine a bell/chime attack transient with a sustained synth pad;
-// pairing them on MSB=0 with a MalletPerc track name ("BellMel", "Bell", "Chime",
-// "Crystal") corroborates SynthPad rather than triggering ForbiddenCrossFamily.
+// pairing them on MSB=0 with a MalletPerc track name (e.g. "BellMel", "Bell",
+// "Chime", "CrystalBell") corroborates SynthPad rather than triggering
+// ForbiddenCrossFamily (bare "Crystal" already avoids MalletPerc conflict directly).
 inline constexpr bool isGmBellAttackPadProgram(int pc) noexcept {
     return pc == 88 || pc == 98 || pc == 100;
 }
@@ -620,21 +621,25 @@ inline TrackTimbreProfile profileTrackTimbre(
 
             if (isDrumTarget || isPercTarget) {
                 TimbreSubFamily sub{};
+                const bool isStandardXgDrumBank = (yamaha_msb == 127 && yamaha_lsb == 0 && cat->is_drum_kit);
                 const bool dedicatedXgDrumKit =
-                    (yamaha_msb == 127 && yamaha_lsb == 0 &&
-                     cat->is_drum_kit && cat->family == TimbreFamily::DrumKit &&
-                     yamaha_pc >= 16 && yamaha_pc <= 47);
+                    isStandardXgDrumBank && cat->family == TimbreFamily::DrumKit &&
+                    yamaha_pc >= 16 && yamaha_pc <= 47;
                 sub.family = dedicatedXgDrumKit
                                  ? TimbreFamily::DrumKit
                                  : (isPercTarget ? TimbreFamily::PercussionKit : TimbreFamily::DrumKit);
                 if (cat->is_drum_kit && cat->sub_family && cat->sub_family[0]) {
-                    sub.sub_family = (isPercTarget && yamaha_msb == 127 && yamaha_lsb == 0 && yamaha_pc <= 7)
+                    sub.sub_family = (isPercTarget && isStandardXgDrumBank && yamaha_pc <= 7)
                                          ? std::string("Standard Percussion Kit")
                                          : std::string(cat->sub_family);
                 } else {
                     sub.sub_family = isPercTarget ? "Percussion Kit" : "Drum Kit";
                 }
-                if (kw.confidence > 0 && kw.sub.family == sub.family &&
+                // Restrict track-name sub-family refinement strictly to generic XG 127/0 kits
+                // (Standard/Room PC <= 8); NEVER let a track name override verified Revo! 127/8
+                // or 126/8 catalog kits or dedicated XG kits (Rock/Elec/Jazz/Brush/Symphony).
+                if (isStandardXgDrumBank && yamaha_pc <= 8 &&
+                    kw.confidence > 0 && kw.sub.family == sub.family &&
                     kw.matched_rule != "keyword:drum-kit" && kw.matched_rule != "keyword:perc") {
                     sub.sub_family = kw.sub.sub_family;
                 }
@@ -989,8 +994,8 @@ inline TrackTimbreProfile profileTrackTimbre(
             if (gm.family != TimbreFamily::Unknown) {
                 // Canonical GM1/XG bell-attack synth pad rule: PC 88 (New Age / Fantasia),
                 // PC 98 (Crystal), and PC 100 (Brightness) with a MalletPerc track name
-                // ("BellMel", "Bell", "Chime", "Crystal") corroborate SynthPad instead of
-                // triggering ForbiddenCrossFamily.
+                // (e.g. "BellMel", "Bell", "Chime", "CrystalBell") corroborate SynthPad
+                // instead of triggering ForbiddenCrossFamily.
                 if (isGmBellAttackPadProgram(yamaha_pc) &&
                     kw.confidence > 0 && kw.sub.family == TimbreFamily::MalletPerc) {
                     gm.family = TimbreFamily::SynthPad;

@@ -1001,6 +1001,35 @@ static void testM33ReferenceTranslatorAndRegressionGate() {
              !bench::parseBaselineJson("{ \"schema\": \"wrong/1\" }", badSnap, err) &&
              !bench::parseBaselineJson("[1, 2, 3]", badSnap, err));
 
+        // PR #112 R1 P2a: unknown gateSummary verdict string (e.g. "ACCEPTED") MUST fail closed!
+        {
+            std::string badVerdJson = revoRefJson;
+            const size_t vp = badVerdJson.find("\"verdict\": \"");
+            if (vp != std::string::npos) {
+                const size_t ve = badVerdJson.find('"', vp + 12);
+                if (ve != std::string::npos) {
+                    badVerdJson.replace(vp + 12, ve - (vp + 12), "ACCEPTED");
+                }
+            }
+            bench::BaselineSnapshot badVerdSnap;
+            std::string badVerdErr;
+            TEST("M3-3 R1-P2a: unknown gateSummary verdict ('ACCEPTED') fails closed in parseBaselineJson",
+                 !bench::parseBaselineJson(badVerdJson, badVerdSnap, badVerdErr) &&
+                 badVerdErr.find("unknown verdict") != std::string::npos);
+        }
+
+        // PR #112 R1 P2b: batch baseline JSON missing corpusSummary MUST fail closed!
+        {
+            const std::string batchMissingCs =
+                std::string("{\n  \"schema\": \"") + bench::kSchemaId +
+                "\",\n  \"fixtures\": [\n" + revoRefJson + "\n  ]\n}\n";
+            bench::BaselineSnapshot noCsSnap;
+            std::string noCsErr;
+            TEST("M3-3 R1-P2b: batch baseline JSON missing corpusSummary fails closed in parseBaselineJson",
+                 !bench::parseBaselineJson(batchMissingCs, noCsSnap, noCsErr) &&
+                 noCsErr.find("corpusSummary") != std::string::npos);
+        }
+
         // Missing fixture fail-closed check
         bench::BenchResult otherFx = revoRef;
         otherFx.fixtureName = "OTHER_FIXTURE.sty";
@@ -1104,11 +1133,49 @@ static void testM33ReferenceTranslatorAndRegressionGate() {
         const int stReg = std::system(cmdReg.c_str());
         const int rcReg = WIFEXITED(stReg) ? WEXITSTATUS(stReg) : -1;
 
+        // PR #112 R1 P2 CLI fail-closed: unknown gateSummary verdict ('ACCEPTED') & stripped corpusSummary!
+        const fs::path badVerdFile = tmpDir / "bad_verdict.json";
+        const fs::path noCsFile = tmpDir / "no_corpus_summary.json";
+        {
+            std::ifstream inf(baseJson, std::ios::binary);
+            std::string txt((std::istreambuf_iterator<char>(inf)), {});
+
+            std::string bv = txt;
+            const size_t vp = bv.find("\"verdict\": \"");
+            if (vp != std::string::npos) {
+                const size_t ve = bv.find('"', vp + 12);
+                if (ve != std::string::npos) bv.replace(vp + 12, ve - (vp + 12), "ACCEPTED");
+            }
+            std::ofstream bvf(badVerdFile, std::ios::binary);
+            bvf << bv;
+
+            std::string ncs = txt;
+            const size_t csPos = ncs.find("  \"corpusSummary\":");
+            const size_t fxPos = ncs.find("  \"fixtures\":");
+            if (csPos != std::string::npos && fxPos != std::string::npos && fxPos > csPos) {
+                ncs.erase(csPos, fxPos - csPos);
+            }
+            std::ofstream ncsf(noCsFile, std::ios::binary);
+            ncsf << ncs;
+        }
+        const std::string cmdBadVerd = std::string("\"") + BENCH_BIN + "\" --input-dir \"" + synthDir +
+                                       "\" --reference-translator --baseline-json \"" + badVerdFile.string() +
+                                       "\" --fail-on-regression >/dev/null 2>&1";
+        const int stBadVerd = std::system(cmdBadVerd.c_str());
+        const int rcBadVerd = WIFEXITED(stBadVerd) ? WEXITSTATUS(stBadVerd) : -1;
+
+        const std::string cmdNoCs = std::string("\"") + BENCH_BIN + "\" --input-dir \"" + synthDir +
+                                    "\" --reference-translator --baseline-json \"" + noCsFile.string() +
+                                    "\" --fail-on-regression >/dev/null 2>&1";
+        const int stNoCs = std::system(cmdNoCs.c_str());
+        const int rcNoCs = WIFEXITED(stNoCs) ? WEXITSTATUS(stNoCs) : -1;
+
         std::ifstream cf(curJson, std::ios::binary);
         const std::string curTxt((std::istreambuf_iterator<char>(cf)), {});
 
-        TEST("M3-3 CLI: --reference-translator + --baseline-json + --fail-on-regression passes repeat run and fails closed on missing/malformed/regressed baseline",
+        TEST("M3-3 CLI: --reference-translator + --baseline-json + --fail-on-regression passes repeat run and fails closed on missing/malformed/unknown-verdict/missing-corpusSummary/regressed baseline",
              rcBase == 0 && rcSame == 0 && rcMissing != 0 && rcBad != 0 && rcReg != 0 &&
+             rcBadVerd != 0 && rcNoCs != 0 &&
              curTxt.find("\"gateCorpusSummary\"") != std::string::npos &&
              curTxt.find("\"baselineComparison\"") != std::string::npos &&
              curTxt.find(REPO_DIR) == std::string::npos &&

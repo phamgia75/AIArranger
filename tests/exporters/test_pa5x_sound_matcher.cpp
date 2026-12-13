@@ -1197,6 +1197,18 @@ int main() {
         }
         TEST("M3-3: standard XG drum kit PCs {0,1,8,16,24,25,32,40,48} on 127/0 are PrimaryDocVerified in yamahaVerifiedCatalog",
              allXgDrumsDoc);
+
+        // PR #112 R1 P1 regression: verified Revo! 127/8/17 (Revo! RockDrumKit) MUST NOT be
+        // overridden by a conflicting track name ("BrushKit") — Rock/Power kit stays selected!
+        const auto revoRockMisnamed = profileTrackTimbre(127, 8, 17, "BrushKit", TrackRole::Drum, {}, {}, 9, kDrumCh);
+        const auto mRevoRockMisnamed = matchTrackSound(revoRockMisnamed, {}, nullptr, opt);
+        TEST("M3-3 R1-P1: verified Revo! 127/8/17 ('BrushKit') keeps Rock / Power Drum Kit (120/0/16, never Brush 120/0/40)",
+             revoRockMisnamed.inferred.family == TimbreFamily::DrumKit &&
+             revoRockMisnamed.inferred.sub_family == "Rock / Power Drum Kit" &&
+             mRevoRockMisnamed.selected.has_value() &&
+             mRevoRockMisnamed.selected->msb == 120 && mRevoRockMisnamed.selected->lsb == 0 &&
+             mRevoRockMisnamed.selected->pc == 16 &&
+             mRevoRockMisnamed.top_candidates[0].display_name == "Rock / Power Kit GM2");
     }
 
     std::printf("\n%d passed, %d failed\n", passes, failures);
