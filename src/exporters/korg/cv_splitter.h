@@ -223,7 +223,41 @@ inline bool compatibleWithAll(const SectionTrackInput& candidate,
 struct RankedEntry {
     const SectionTrackInput* ptr = nullptr;
     size_t                   order = 0;
+    uint32_t                 note_count = 0;
 };
+
+inline uint32_t trackNoteCount(const SectionTrackInput& t) noexcept {
+    if (!t.track) return 0;
+    uint32_t count = 0;
+    for (const auto& e : t.track->events) {
+        if (e.type == uasf::MidiEventType::NoteOn && e.data2 > 0) ++count;
+    }
+    return count;
+}
+
+// Deterministic single-CV Major tie-breaking when tracks share a Korg channel:
+// (1) Major-bit coverage (popcount(cm & kMaskMajor)),
+// (2) widest note_mute_mask (full-range foundation beats narrow split),
+// (3) active note_count (non-zero / denser Major track beats empty or sparser fragment),
+// (4) deterministic source channel index (casm.src_ch), then input order.
+inline bool betterForSingleCvMajor(const RankedEntry& a, const RankedEntry& b) noexcept {
+    const uint64_t ca = effectiveChordMask(*a.ptr);
+    const uint64_t cb = effectiveChordMask(*b.ptr);
+    const int maj_a = std::popcount(ca & kMaskMajor);
+    const int maj_b = std::popcount(cb & kMaskMajor);
+    if (maj_a != maj_b) return maj_a > maj_b;
+
+    const int nm_a = std::popcount(static_cast<unsigned>(effectiveNoteMask(*a.ptr)));
+    const int nm_b = std::popcount(static_cast<unsigned>(effectiveNoteMask(*b.ptr)));
+    if (nm_a != nm_b) return nm_a > nm_b;
+
+    if (a.note_count != b.note_count) return a.note_count > b.note_count;
+
+    if (a.ptr->casm.src_ch != b.ptr->casm.src_ch) {
+        return a.ptr->casm.src_ch < b.ptr->casm.src_ch;
+    }
+    return a.order < b.order;
+}
 
 // Scores how strongly `entry` fits `family_mask`: prefers dedicated tracks whose
 // chord_mute_mask lies exclusively inside `family_mask`, then highest overlap
@@ -281,7 +315,7 @@ inline CvSplitPlan planSingleCvMajor(
             ++plan.shadowed_tracks_dropped;
             continue;
         }
-        by_ch[t.korg_ch].push_back({&t, i});
+        by_ch[t.korg_ch].push_back({&t, i, cv_detail::trackNoteCount(t)});
     }
 
     std::vector<cv_detail::RankedEntry> chosen;
@@ -301,17 +335,10 @@ inline CvSplitPlan planSingleCvMajor(
         }
 
         // Deterministic Major-family winner selection for cv1:
-        // Prefer tracks active on kMaskMajor (highest Major-family coverage, then
-        // best focus on kMaskMajor, then note-mask coverage, then input order).
+        // (1) Major-bit coverage, (2) widest note_mute_mask, (3) active note_count,
+        // (4) deterministic source channel index (and input order).
         std::vector<cv_detail::RankedEntry> sorted = group;
-        std::stable_sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
-            const uint64_t ca = cv_detail::effectiveChordMask(*a.ptr);
-            const uint64_t cb = cv_detail::effectiveChordMask(*b.ptr);
-            const bool maj_active_a = (ca & kMaskMajor) != 0;
-            const bool maj_active_b = (cb & kMaskMajor) != 0;
-            if (maj_active_a != maj_active_b) return maj_active_a;
-            return cv_detail::betterForFamily(a, b, kMaskMajor);
-        });
+        std::stable_sort(sorted.begin(), sorted.end(), cv_detail::betterForSingleCvMajor);
 
         std::vector<const SectionTrackInput*> kept_on_ch;
         for (const auto& e : sorted) {

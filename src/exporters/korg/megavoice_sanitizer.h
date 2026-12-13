@@ -511,50 +511,78 @@ inline void applySff2GuitarTranslator(std::vector<TrackedNote>& items,
             }
         }
 
-        // 2b. Per-cluster same-pitch deduplication (keep most recent) & 6-string cap
-        //     BEFORE Stroke stagger so step budget & spacing reflect the <= 6 surviving strings.
-        std::vector<size_t> unique_idx;
-        unique_idx.reserve(count);
+        // 2b. Retrigger-safe per-onset same-pitch deduplication & 6-string simultaneous cap
+        //     BEFORE Stroke stagger so step budget & spacing reflect <= 6 surviving simultaneous strings.
+        //     - True same-tick same-pitch duplicates (on_tick equal) deduplicate (keep latest).
+        //     - Rapid same-pitch retriggers (later on_tick > earlier on_tick) preserve BOTH hits and
+        //       clamp the earlier note's off_tick <= later on_tick (zero KSV-010 overlap).
+        //     - > 6 distinct pitches genuinely starting at the exact same onset trim to lowest bass +
+        //       top 5 upper strings.
+        size_t g_begin = cr.begin;
+        while (g_begin < cr.end) {
+            const uint32_t g_tick = items[g_begin].note.on_tick;
+            size_t g_end = g_begin + 1;
+            while (g_end < cr.end && items[g_end].note.on_tick == g_tick) {
+                ++g_end;
+            }
+
+            std::vector<size_t> unique_at_tick;
+            unique_at_tick.reserve(g_end - g_begin);
+            for (size_t i = g_begin; i < g_end; ++i) {
+                bool dup = false;
+                for (size_t& u : unique_at_tick) {
+                    if (items[u].note.pitch == items[i].note.pitch) {
+                        keep[u] = false;
+                        ++stats.guitar_voices_trimmed;
+                        u = i;
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) unique_at_tick.push_back(i);
+            }
+
+            if (unique_at_tick.size() > 6) {
+                std::vector<size_t> by_pitch = unique_at_tick;
+                std::stable_sort(by_pitch.begin(), by_pitch.end(), [&](size_t a, size_t b) {
+                    if (items[a].note.pitch != items[b].note.pitch) {
+                        return items[a].note.pitch < items[b].note.pitch;
+                    }
+                    return items[a].note.off_tick > items[b].note.off_tick;
+                });
+
+                std::set<size_t> survivors;
+                survivors.insert(by_pitch.front()); // lowest bass string
+                for (size_t k = 0; k < 5; ++k) {
+                    survivors.insert(by_pitch[by_pitch.size() - 1 - k]); // top 5 upper strings
+                }
+
+                for (size_t idx : unique_at_tick) {
+                    if (survivors.count(idx) == 0) {
+                        keep[idx] = false;
+                        ++stats.guitar_voices_trimmed;
+                    }
+                }
+            }
+
+            g_begin = g_end;
+        }
+
+        // Clamp rapid same-pitch retriggers within the strum window so earlier note closes at re-pick onset.
         for (size_t i = cr.begin; i < cr.end; ++i) {
-            bool dup = false;
-            for (size_t& u : unique_idx) {
-                if (items[u].note.pitch == items[i].note.pitch) {
-                    keep[u] = false;
-                    ++stats.guitar_voices_trimmed;
-                    u = i;
-                    dup = true;
-                    break;
-                }
-            }
-            if (!dup) unique_idx.push_back(i);
-        }
-
-        if (unique_idx.size() > 6) {
-            std::vector<size_t> by_pitch = unique_idx;
-            std::stable_sort(by_pitch.begin(), by_pitch.end(), [&](size_t a, size_t b) {
-                if (items[a].note.pitch != items[b].note.pitch) {
-                    return items[a].note.pitch < items[b].note.pitch;
-                }
-                return items[a].note.on_tick > items[b].note.on_tick;
-            });
-
-            std::set<size_t> survivors;
-            survivors.insert(by_pitch.front()); // lowest bass string
-            for (size_t k = 0; k < 5; ++k) {
-                survivors.insert(by_pitch[by_pitch.size() - 1 - k]); // top 5 upper strings
-            }
-
-            for (size_t idx : unique_idx) {
-                if (survivors.count(idx) == 0) {
-                    keep[idx] = false;
-                    ++stats.guitar_voices_trimmed;
+            if (!keep[i]) continue;
+            for (size_t u = cr.begin; u < i; ++u) {
+                if (!keep[u]) continue;
+                if (items[u].note.pitch == items[i].note.pitch &&
+                    items[i].note.on_tick > items[u].note.on_tick) {
+                    items[u].note.off_tick = std::min(items[u].note.off_tick, items[i].note.on_tick);
                 }
             }
         }
 
-        // Collect surviving indices for this cluster (<= 6 distinct pitches).
+        // Collect surviving indices for this cluster.
         std::vector<size_t> surv;
-        surv.reserve(6);
+        surv.reserve(count);
         for (size_t i = cr.begin; i < cr.end; ++i) {
             if (keep[i]) surv.push_back(i);
         }
@@ -614,55 +642,106 @@ inline void applySff2GuitarTranslator(std::vector<TrackedNote>& items,
         return a.note.off_tick < b.note.off_tick;
     });
 
-    // 4. Cross-cluster active overlap sweep: ensure <= 6 simultaneous notes at every tick
-    //    and zero same-pitch overlap.
+    // 4. Cross-cluster active overlap sweep: ensure <= 6 simultaneously sounding notes at every tick
+    //    and zero same-pitch overlap. Always choke oldest ringing voices from earlier onsets before
+    //    trimming any new onset note; count guitar_voices_trimmed ONLY when a note is actually dropped.
     std::vector<size_t> active; // indices into `filtered`
     std::vector<bool> final_keep(filtered.size(), true);
-    for (size_t i = 0; i < filtered.size(); ++i) {
-        const uint32_t t = filtered[i].note.on_tick;
+    size_t pos = 0;
+    while (pos < filtered.size()) {
+        const uint32_t t = filtered[pos].note.on_tick;
+        size_t group_end = pos + 1;
+        while (group_end < filtered.size() && filtered[group_end].note.on_tick == t) {
+            ++group_end;
+        }
+
         // Drop notes that have already finished at or before `t`.
         active.erase(std::remove_if(active.begin(), active.end(), [&](size_t idx) {
             return !final_keep[idx] || filtered[idx].note.off_tick <= t;
         }), active.end());
 
-        // Prevent same-pitch overlap from an earlier cluster by closing the earlier voice at `t`.
-        for (size_t j = 0; j < active.size(); ) {
-            const size_t idx = active[j];
-            if (filtered[idx].note.pitch == filtered[i].note.pitch) {
-                if (filtered[idx].note.on_tick < t) {
-                    filtered[idx].note.off_tick = t;
+        // Deduplicate true same-tick same-pitch duplicates within this onset group.
+        std::vector<size_t> incoming;
+        incoming.reserve(group_end - pos);
+        for (size_t i = pos; i < group_end; ++i) {
+            bool dup = false;
+            for (size_t& u : incoming) {
+                if (filtered[u].note.pitch == filtered[i].note.pitch) {
+                    final_keep[u] = false;
+                    ++stats.guitar_voices_trimmed;
+                    u = i;
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) incoming.push_back(i);
+        }
+
+        // Defensive 6-string cap if > 6 distinct pitches genuinely start simultaneously at `t`.
+        if (incoming.size() > 6) {
+            std::vector<size_t> by_pitch = incoming;
+            std::stable_sort(by_pitch.begin(), by_pitch.end(), [&](size_t a, size_t b) {
+                return filtered[a].note.pitch < filtered[b].note.pitch;
+            });
+            std::set<size_t> survivors;
+            survivors.insert(by_pitch.front());
+            for (size_t k = 0; k < 5; ++k) {
+                survivors.insert(by_pitch[by_pitch.size() - 1 - k]);
+            }
+            std::vector<size_t> kept_incoming;
+            kept_incoming.reserve(6);
+            for (size_t idx : incoming) {
+                if (survivors.count(idx) != 0) {
+                    kept_incoming.push_back(idx);
                 } else {
                     final_keep[idx] = false;
                     ++stats.guitar_voices_trimmed;
                 }
-                active.erase(active.begin() + static_cast<std::ptrdiff_t>(j));
-            } else {
-                ++j;
+            }
+            incoming.swap(kept_incoming);
+        }
+
+        // Prevent same-pitch overlap from an earlier onset by choking the earlier string cleanly at `t`.
+        for (size_t i : incoming) {
+            for (size_t j = 0; j < active.size(); ) {
+                const size_t idx = active[j];
+                if (filtered[idx].note.pitch == filtered[i].note.pitch) {
+                    if (filtered[idx].note.on_tick < t) {
+                        filtered[idx].note.off_tick = std::min(filtered[idx].note.off_tick, t);
+                    } else {
+                        final_keep[idx] = false;
+                        ++stats.guitar_voices_trimmed;
+                    }
+                    active.erase(active.begin() + static_cast<std::ptrdiff_t>(j));
+                } else {
+                    ++j;
+                }
             }
         }
 
-        active.push_back(i);
-
-        // If > 6 voices overlap simultaneously, trim oldest overlapping voice(s).
-        while (active.size() > 6) {
+        // If > 6 voices would sound simultaneously at `t`, first choke the oldest ringing voice(s)
+        // from earlier onsets (`on_tick < t`) rather than deleting new strum notes.
+        while (active.size() + incoming.size() > 6 && !active.empty()) {
             size_t victim_pos = 0;
-            // Find the oldest active voice (smallest on_tick, excluding current note i).
             for (size_t j = 1; j < active.size(); ++j) {
-                if (active[j] == i) continue;
                 if (filtered[active[j]].note.on_tick < filtered[active[victim_pos]].note.on_tick) {
                     victim_pos = j;
                 }
             }
             const size_t victim = active[victim_pos];
             if (filtered[victim].note.on_tick < t) {
-                // Close the ringing old string cleanly at the new chord attack.
-                filtered[victim].note.off_tick = t;
+                filtered[victim].note.off_tick = std::min(filtered[victim].note.off_tick, t);
             } else {
                 final_keep[victim] = false;
+                ++stats.guitar_voices_trimmed;
             }
-            ++stats.guitar_voices_trimmed;
             active.erase(active.begin() + static_cast<std::ptrdiff_t>(victim_pos));
         }
+
+        for (size_t idx : incoming) {
+            active.push_back(idx);
+        }
+        pos = group_end;
     }
 
     items.clear();

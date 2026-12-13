@@ -1114,6 +1114,182 @@ int main() {
                  dd.decomposition_applicable && !dd.both_outputs_empty && !dd.both_sources_empty &&
                  std::fabs(compSum - dd.total_delta) < 1e-12);
         }
+
+        // 16. M3-1 Regression: Channel-Exclusive CV1 Conditioning on 2-CV Sections
+        //     (a) Mutually exclusive multi-CV tracks on dest_ch in 2-CV sections (Intro/Fill) do NOT
+        //         falsely inflate srcFp and report tracks_excluded_by_conflict > 0;
+        //     (b) Compatible non-clashing tracks on dest_ch in 2-CV sections still fold cleanly;
+        //     (c) Genuine rhythmic/density collapse STILL triggers RHYTHMIC_OR_DENSITY_LOSS and fails Dim #7.
+        {
+            const std::vector<NoteTuple> drumPulse = {
+                {0, 200, 36, 100}, {480, 680, 38, 95}, {960, 1160, 36, 100}, {1440, 1640, 38, 95}
+            };
+            const std::vector<NoteTuple> majChords = {
+                {0, 440, 60, 88}, {0, 440, 64, 88}, {0, 440, 67, 88},
+                {960, 1400, 60, 86}, {960, 1400, 64, 86}, {960, 1400, 67, 86}
+            };
+            const std::vector<NoteTuple> altVariantA = {
+                {240, 440, 60, 84}, {720, 920, 64, 84}, {1200, 1400, 67, 84}, {1680, 1880, 70, 84}
+            };
+            const std::vector<NoteTuple> altVariantB = {
+                {120, 240, 60, 82}, {360, 480, 65, 82}, {600, 720, 67, 82}, {840, 960, 60, 82},
+                {1080, 1200, 65, 82}, {1320, 1440, 67, 82}
+            };
+
+            // 16a. 6 mutually exclusive chord-variant tracks on dest=14 across Intro1 (2-CV), Fill1 (2-CV), Main1 (6-CV)
+            StyleDefinition conflictSt{};
+            conflictSt.name = "SYNTH_M31_2CV_EXCLUSIVE";
+            conflictSt.tempo_bpm = 120;
+            conflictSt.resolution = 480;
+            auto makeSixVariantTracks = [&]() {
+                return std::vector<TrackDefinition>{
+                    makeTrack(9, "Drum", TrackRole::Drum, 0, 0x00, kMaskAllChords, true, drumPulse, 1, 0, 9),
+                    makeTrack(0, "EP_Maj", TrackRole::Chord, 0, 0x00, kMaskMajor, true, majChords, 0, 2, 14),
+                    makeTrack(1, "EP_Min", TrackRole::Chord, 0, 0x08, kMaskMinor, true, altVariantA, 0, 2, 14),
+                    makeTrack(2, "EP_Dom7", TrackRole::Chord, 0, 0x13, kMaskDom7, true, altVariantA, 0, 2, 14),
+                    makeTrack(3, "EP_Dim7", TrackRole::Chord, 0, 0x12, kMaskDim, true, altVariantA, 0, 2, 14),
+                    makeTrack(4, "EP_Sus4", TrackRole::Chord, 0, 0x20, kMaskSus, true, altVariantB, 0, 2, 14),
+                    makeTrack(5, "EP_Alt", TrackRole::Chord, 0, 0x1F, kMaskOther, true, altVariantB, 0, 2, 14)
+                };
+            };
+            conflictSt.sections = {
+                makeSection(SectionType::Intro1, "Intro A", 1, 4, 4, makeSixVariantTracks()),
+                makeSection(SectionType::Main1, "Main A", 1, 4, 4, makeSixVariantTracks()),
+                makeSection(SectionType::Fill1, "Fill In AA", 1, 4, 4, makeSixVariantTracks())
+            };
+
+            const auto fpCondExcl = fingerprintSourceConditioned(conflictSt, 1);
+            const auto fpRefExcl = fingerprintSourceCommonReference(conflictSt, 1);
+            TEST("M3-1 (a): 2-CV Intro/Fill exclude conflicting Dom7/Sus/Other on occupied dest=14 without inflating srcFp",
+                 fpCondExcl.size() == 3 && fpRefExcl.size() == 3 &&
+                 fpCondExcl[0].note_count == 10u && fpCondExcl[1].note_count == 10u && fpCondExcl[2].note_count == 10u &&
+                 fpCondExcl[0].tracks_total == 7u && fpCondExcl[0].tracks_selected == 2u &&
+                 fpCondExcl[0].tracks_excluded_by_mask == 2u && fpCondExcl[0].tracks_excluded_by_conflict == 3u &&
+                 fpCondExcl[2].tracks_excluded_by_conflict == 3u &&
+                 fpRefExcl[0].note_count == 10u && fpRefExcl[0].tracks_excluded_by_conflict == 3u &&
+                 fpRefExcl[2].note_count == 10u && fpRefExcl[2].tracks_excluded_by_conflict == 3u);
+
+            const auto mappedExcl = mapToKorg(conflictSt, MapOptions::referenceTranslatorV1());
+            const auto writtenExcl = write(mappedExcl.style);
+            const auto smfExcl = validator::validateBytes(writtenExcl.bytes);
+            GateInputs giExcl;
+            giExcl.source = &conflictSt;
+            giExcl.final_style = &mappedExcl.style;
+            giExcl.report = &mappedExcl.report;
+            giExcl.smf = &smfExcl;
+            giExcl.requested_mode = "faithful";
+            giExcl.effective_mode = "faithful";
+            const auto gateExcl = evaluateIndependentAcceptance(giExcl);
+            TEST("M3-1 (a): 2-CV exclusive conditioning eliminates false Dim #7 RHYTHMIC_OR_DENSITY_LOSS collapses",
+                 mappedExcl.ok && writtenExcl.ok &&
+                 gateExcl.dimensions[6].verdict == "PASS" &&
+                 gateExcl.dim7_rhythmic_or_density_collapsed == 0u &&
+                 gateExcl.dim7_collapsed_common_reference == 0u &&
+                 gateExcl.verdict != "REVIEW");
+
+            // 16b. Compatible (non-clashing) tracks on dest_ch in 2-CV Intro1 still fold cleanly
+            StyleDefinition compatSt{};
+            compatSt.name = "SYNTH_M31_2CV_COMPAT_FOLD";
+            compatSt.tempo_bpm = 120;
+            compatSt.resolution = 480;
+            compatSt.sections = {
+                makeSection(SectionType::Intro1, "Intro A", 1, 4, 4, {
+                    // dest=14: lone Dom7 track (no conflicting Major peer) -> folds cleanly onto cv1
+                    makeTrack(2, "SoloDom7", TrackRole::Chord, 0, 0x13, kMaskDom7, true, altVariantA, 0, 2, 14),
+                    // dest=15: AllChords foundation + compatible Dom7 layer -> BOTH kept on cv1
+                    makeTrack(3, "PadAll", TrackRole::Pad, 0, 0x00, kMaskAllChords, true, majChords, 0, 2, 15),
+                    makeTrack(4, "PadDom7", TrackRole::Pad, 0, 0x13, kMaskDom7, true, altVariantA, 0, 2, 15),
+                    // dest=13: lone Dim-only track -> folds to cv2 (mask-excluded on cv1, selected on cv2)
+                    makeTrack(5, "SoloDim", TrackRole::Chord, 0, 0x12, kMaskDim, true, altVariantB, 0, 2, 13)
+                })
+            };
+            const auto fpCompatCv1 = fingerprintSourceConditioned(compatSt, 1);
+            const auto fpCompatRef1 = fingerprintSourceCommonReference(compatSt, 1);
+            const auto fpCompatCv2 = fingerprintSourceConditioned(compatSt, 2);
+            TEST("M3-1 (b): compatible non-clashing 2-CV fold tracks still fold cleanly (0 conflict exclusions)",
+                 fpCompatCv1.size() == 1 && fpCompatRef1.size() == 1 && fpCompatCv2.size() == 1 &&
+                 fpCompatCv1[0].tracks_total == 4u &&
+                 fpCompatCv1[0].tracks_selected == 3u &&
+                 fpCompatCv1[0].tracks_excluded_by_mask == 1u &&
+                 fpCompatCv1[0].tracks_excluded_by_conflict == 0u &&
+                 fpCompatCv1[0].note_count == 14u &&
+                 fpCompatRef1[0].note_count == 14u &&
+                 fpCompatRef1[0].tracks_excluded_by_conflict == 0u &&
+                 fpCompatCv2[0].tracks_selected == 2u &&
+                 fpCompatCv2[0].tracks_excluded_by_conflict == 0u);
+
+            // 16c. Genuine rhythmic/density collapse STILL triggers RHYTHMIC_OR_DENSITY_LOSS and fails Dim #7
+            const std::vector<NoteTuple> sparseMaj = {
+                {0, 900, 60, 88}, {0, 900, 64, 88}, {0, 900, 67, 88}
+            };
+            std::vector<NoteTuple> denseMaj;
+            for (uint32_t s = 0; s < 16; ++s) {
+                const uint32_t tk = s * 120u;
+                denseMaj.push_back({tk, tk + 90u, 60, 88});
+                denseMaj.push_back({tk, tk + 90u, 64, 88});
+                denseMaj.push_back({tk, tk + 90u, 67, 88});
+            }
+            StyleDefinition realLossSt{};
+            realLossSt.name = "SYNTH_M31_GENUINE_RHYTHM_LOSS";
+            realLossSt.tempo_bpm = 120;
+            realLossSt.resolution = 480;
+            realLossSt.sections = {
+                makeSection(SectionType::Intro1, "Intro A", 1, 4, 4, {
+                    makeTrack(0, "EP_Maj", TrackRole::Chord, 0, 0x00, kMaskMajor, true, sparseMaj, 0, 2, 14),
+                    makeTrack(1, "EP_Min", TrackRole::Chord, 0, 0x08, kMaskMinor, true, altVariantA, 0, 2, 14),
+                    makeTrack(2, "EP_Dom7", TrackRole::Chord, 0, 0x13, kMaskDom7, true, altVariantA, 0, 2, 14)
+                }),
+                makeSection(SectionType::Main1, "Main A", 1, 4, 4, {
+                    makeTrack(0, "EP_Maj", TrackRole::Chord, 0, 0x00, kMaskMajor, true, denseMaj, 0, 2, 14),
+                    makeTrack(1, "EP_Min", TrackRole::Chord, 0, 0x08, kMaskMinor, true, altVariantA, 0, 2, 14)
+                })
+            };
+            const auto realBase = mapToKorg(realLossSt, MapOptions::referenceTranslatorV1());
+            Style collapsedOut = realBase.style;
+            Report collapsedOutRep = realBase.report;
+            const Element* introEl = nullptr;
+            for (const auto& el : collapsedOut.elements) if (el.marker == "i1cv1") introEl = &el;
+            if (introEl) {
+                for (auto& el : collapsedOut.elements) {
+                    if (el.marker == "v1cv1") el.events = introEl->events;
+                }
+            }
+            const uint64_t emittedReal = countKorgStyleNoteOns(collapsedOut);
+            const uint64_t droppedReal = (collapsedOutRep.fidelity_ledger.output_note_count > emittedReal)
+                                             ? (collapsedOutRep.fidelity_ledger.output_note_count - emittedReal)
+                                             : 0u;
+            if (droppedReal > 0) {
+                uint64_t rem = droppedReal;
+                const uint64_t fromPres = std::min(rem, collapsedOutRep.fidelity_ledger.notes_preserved);
+                collapsedOutRep.fidelity_ledger.notes_preserved -= fromPres;
+                collapsedOutRep.fidelity_ledger.preserved_unchanged -= fromPres;
+                rem -= fromPres;
+                const uint64_t fromAdap = std::min(rem, collapsedOutRep.fidelity_ledger.notes_adapted);
+                collapsedOutRep.fidelity_ledger.notes_adapted -= fromAdap;
+                collapsedOutRep.fidelity_ledger.mandatory_target_adapted -= fromAdap;
+                collapsedOutRep.fidelity_ledger.notes_suppressed += droppedReal;
+                collapsedOutRep.fidelity_ledger.suppressed_or_dropped += droppedReal;
+                collapsedOutRep.fidelity_ledger.suppression_reasons["cv_shadowed_track"] += droppedReal;
+                collapsedOutRep.fidelity_ledger.output_note_count = emittedReal;
+                collapsedOutRep.fidelity_ledger.setActualOutputNotes(emittedReal);
+            }
+            const auto wReal = write(collapsedOut);
+            const auto smfReal = validator::validateBytes(wReal.bytes);
+            GateInputs giReal;
+            giReal.source = &realLossSt;
+            giReal.final_style = &collapsedOut;
+            giReal.report = &collapsedOutRep;
+            giReal.smf = &smfReal;
+            giReal.requested_mode = "faithful";
+            giReal.effective_mode = "faithful";
+            const auto gateReal = evaluateIndependentAcceptance(giReal);
+            TEST("M3-1 (c): genuine rhythmic/density collapse STILL triggers RHYTHMIC_OR_DENSITY_LOSS and fails Dim #7",
+                 wReal.ok &&
+                 gateReal.verdict == "REVIEW" &&
+                 gateReal.dimensions[6].verdict == "FAIL" &&
+                 gateReal.dim7_rhythmic_or_density_collapsed == 1u &&
+                 gateReal.dim7_collapsed_common_reference == 1u);
+        }
     }
 
     std::printf("\n%d passed, %d failed\n", passes, failures);
