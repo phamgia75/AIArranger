@@ -544,10 +544,10 @@ add_subdirectory(tools/korg_validation)
 # Zone A target may depend on it (checked below at configure time and by AIMT_ZONE_A_PURITY).
 option(AIARR_ENABLE_AIMT "Build offline AIMT (Acoustic Intelligence & Music Transcription) libraries and CLI tools" OFF)
 if(AIARR_ENABLE_AIMT)
-    add_library(aimt-dsp STATIC src/aimt/dsp/wav_reader.cpp src/aimt/dsp/audio_analyzer.cpp src/aimt/dsp/report_json.cpp src/aimt/dsp/beat_tracker.cpp)
+    add_library(aimt-dsp STATIC src/aimt/dsp/wav_reader.cpp src/aimt/dsp/audio_analyzer.cpp src/aimt/dsp/report_json.cpp src/aimt/dsp/beat_tracker.cpp src/aimt/dsp/percussion_decomposer.cpp)
     target_include_directories(aimt-dsp PUBLIC src/aimt)
     target_compile_options(aimt-dsp PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Wsign-compare -Wmisleading-indentation -Werror>)
     # GCC 15 diagnoses the analyzer's bounded middle-envelope slice after vector inlining.
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 15
        AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 16)
@@ -576,14 +576,17 @@ if(AIARR_ENABLE_AIMT)
     target_link_libraries(aimt-analyze PRIVATE aimt-dsp)
     add_executable(test_aimt_dsp tests/aimt/test_aimt_dsp.cpp)
     target_link_libraries(test_aimt_dsp PRIVATE aimt-dsp)
+    add_executable(test_aimt_percussion_decomposer tests/aimt/test_aimt_percussion_decomposer.cpp)
+    target_link_libraries(test_aimt_percussion_decomposer PRIVATE aimt-dsp aimt-ingest)
     add_executable(aimt_odr_check tests/aimt/odr_tu1.cpp tests/aimt/odr_tu2.cpp)
     target_link_libraries(aimt_odr_check PRIVATE aimt-dsp aimt-ingest)
-    foreach(t test_aimt_dsp aimt-analyze aimt_odr_check test_aimt_m2 test_aimt_m4 aimt-ingest-cli
+    foreach(t test_aimt_dsp test_aimt_percussion_decomposer aimt-analyze aimt_odr_check test_aimt_m2 test_aimt_m4 aimt-ingest-cli
               aimt-audio-to-stg test_aimt_audio_to_stg)
         target_compile_options(${t} PRIVATE
             $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Wsign-compare -Wmisleading-indentation -Werror>)
     endforeach()
     add_test(NAME test_aimt_dsp COMMAND test_aimt_dsp $<TARGET_FILE:aimt-analyze>)
+    add_test(NAME test_aimt_percussion_decomposer COMMAND test_aimt_percussion_decomposer)
     add_test(NAME test_aimt_m2 COMMAND test_aimt_m2 $<TARGET_FILE:aimt-ingest-cli>)
     add_test(NAME test_aimt_audio_to_stg COMMAND test_aimt_audio_to_stg $<TARGET_FILE:aimt-audio-to-stg>)
     add_test(NAME test_aimt_m4 COMMAND test_aimt_m4)
