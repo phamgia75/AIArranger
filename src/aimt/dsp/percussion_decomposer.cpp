@@ -122,6 +122,7 @@ struct BandFeatures {
     std::vector<double> e_low;
     std::vector<double> e_mid_ref;
     std::vector<double> e_body;
+    std::vector<double> e_mid_body;  // 280-2000 Hz: snare body/crack strictly above Kick's 140 Hz Hann sidelobe
     std::vector<double> e_wire;
     std::vector<double> e_hi;
     std::vector<double> e_total;
@@ -401,6 +402,7 @@ PercussionDecomposition decomposePercussion(const std::vector<float>& mono,
     const BinRange kick_bins = makeBinRange(30.0, 160.0, sample_rate, fft_size, bins, false);
     const BinRange mid_ref_bins = makeBinRange(160.0, 1200.0, sample_rate, fft_size, bins, false);
     const BinRange snare_body_bins = makeBinRange(180.0, 2200.0, sample_rate, fft_size, bins, false);
+    const BinRange snare_mid_body_bins = makeBinRange(280.0, 2000.0, sample_rate, fft_size, bins, false);
     const BinRange snare_wire_bins = makeBinRange(2000.0, 5500.0, sample_rate, fft_size, bins, true);
     const BinRange snare_flat_bins = makeBinRange(1800.0, 5500.0, sample_rate, fft_size, bins, true);
     const BinRange hat_bins = makeBinRange(5500.0, 12000.0, sample_rate, fft_size, bins, false);
@@ -413,6 +415,7 @@ PercussionDecomposition decomposePercussion(const std::vector<float>& mono,
     feat.e_low.assign(N, 0.0);
     feat.e_mid_ref.assign(N, 0.0);
     feat.e_body.assign(N, 0.0);
+    feat.e_mid_body.assign(N, 0.0);
     feat.e_wire.assign(N, 0.0);
     feat.e_hi.assign(N, 0.0);
     feat.e_total.assign(N, 0.0);
@@ -475,6 +478,11 @@ PercussionDecomposition decomposePercussion(const std::vector<float>& mono,
             }
             feat.f_body[lt] = fl / double(snare_body_bins.count());
             feat.e_body[lt] = en;
+        }
+        if (!snare_mid_body_bins.empty()) {
+            double en = 0.0;
+            for (std::size_t b = snare_mid_body_bins.lo; b < snare_mid_body_bins.hi; ++b) en += cur_pow[b];
+            feat.e_mid_body[lt] = en;
         }
         if (!snare_wire_bins.empty()) {
             double fl = 0.0;
@@ -545,6 +553,7 @@ PercussionDecomposition decomposePercussion(const std::vector<float>& mono,
         snare_energy[lt] = feat.e_body[lt] + feat.e_wire[lt];
         const double loc_flat = localMax(feat.flatness, lt, 2);
         const double loc_e_body = localMax(feat.e_body, lt, 2);
+        const double loc_e_mid_body = localMax(feat.e_mid_body, lt, 2);
         const double loc_e_wire = localMax(feat.e_wire, lt, 2);
         const double loc_e_hi = localMax(feat.e_hi, lt, 2);
         if (loc_flat > kSnareFlatnessMin && loc_e_wire >= 0.4 * band_abs_e_floor &&
@@ -552,7 +561,8 @@ PercussionDecomposition decomposePercussion(const std::vector<float>& mono,
             const bool pure_hat_bleed =
                 feat.has_hat_band && (loc_e_hi > kEps) &&
                 (loc_e_wire < 0.45 * loc_e_hi) &&
-                ((loc_e_body < 0.04 * loc_e_hi) || (r_low > 1.5 && loc_e_body < 0.15 * loc_e_low));
+                ((loc_e_body < 0.04 * loc_e_hi) ||
+                 (r_low > 1.5 && loc_e_mid_body < 0.03 * loc_e_low && loc_e_mid_body < 0.04 * loc_e_hi));
             if (!pure_hat_bleed) {
                 const double flat_w = std::min(1.0, 0.35 + (loc_flat - kSnareFlatnessMin) / 0.35);
                 const double combined_flux = 0.45 * feat.f_body[lt] + 0.55 * feat.f_wire[lt];
@@ -624,19 +634,47 @@ PercussionDecomposition decomposePercussion(const std::vector<float>& mono,
     pruneWeakBleed(snare_peaks);
     pruneWeakBleed(hat_peaks);
 
-    // Cross-band coincidence suppression: strong Kick within +-15 ms with E_low/E_mid > 3.5 and low flatness
-    // suppresses false snare leak while preserving true simultaneous Kick+Snare and Kick+Hat hits.
+    // Cross-band coincidence suppression:
+    // 1) Kick-only coincidence: strong Kick within +-15 ms with E_low/E_mid > 3.5 and low flatness
+    //    suppresses false snare leak while preserving true simultaneous Kick+Snare hits.
+    // 2) Kick+Hat coincidence: a coincident Closed Hi-Hat raises 1800-5500 Hz flatness via its lower
+    //    skirt, so require positive Snare evidence (wire exceeding hat skirt OR clean 280-2000 Hz
+    //    snare body above Kick's 140 Hz Hann sidelobe) rather than letting hat flatness defeat suppression.
     if (!kick_peaks.empty() && !snare_peaks.empty()) {
         std::vector<CandidatePeak> filtered_snare;
         filtered_snare.reserve(snare_peaks.size());
         for (const auto& sp : snare_peaks) {
             bool suppress = false;
+            const CandidatePeak* coin_hat = nullptr;
+            for (const auto& hp : hat_peaks) {
+                if (std::abs(hp.onset_s - sp.onset_s) <= kCoincidenceWindowS) {
+                    if (!coin_hat || hp.peak_energy > coin_hat->peak_energy) coin_hat = &hp;
+                }
+            }
             for (const auto& kp : kick_peaks) {
                 if (std::abs(kp.onset_s - sp.onset_s) <= kCoincidenceWindowS) {
-                    const double ratio = std::max(kp.low_to_mid_ratio, sp.low_to_mid_ratio);
-                    if (ratio > kKickSnareLeakRatio && sp.flatness < kKickSnareLeakMaxFlatness) {
-                        suppress = true;
-                        break;
+                    const double sp_e_wire = localMax(feat.e_wire, sp.local_frame, 3);
+                    const double sp_e_hi = std::max(localMax(feat.e_hi, sp.local_frame, 3),
+                                                    coin_hat ? coin_hat->peak_energy : 0.0);
+                    const bool has_hat_skirt =
+                        coin_hat != nullptr ||
+                        (feat.has_hat_band && sp_e_hi >= band_abs_e_floor && sp_e_hi >= 1.5 * sp_e_wire);
+                    if (has_hat_skirt) {
+                        const double sp_e_mid_body = localMax(feat.e_mid_body, sp.local_frame, 3);
+                        const double kp_e_low = std::max(localMax(feat.e_low, sp.local_frame, 3), kp.peak_energy);
+                        const bool wire_exceeds_hat_skirt = (sp_e_wire >= 0.50 * sp_e_hi);
+                        const bool clean_mid_body_present =
+                            (sp_e_mid_body >= 0.03 * kp_e_low) && (sp_e_mid_body >= 0.04 * sp_e_hi);
+                        if (!wire_exceeds_hat_skirt && !clean_mid_body_present) {
+                            suppress = true;
+                            break;
+                        }
+                    } else {
+                        const double ratio = std::max(kp.low_to_mid_ratio, sp.low_to_mid_ratio);
+                        if (ratio > kKickSnareLeakRatio && sp.flatness < kKickSnareLeakMaxFlatness) {
+                            suppress = true;
+                            break;
+                        }
                     }
                 }
             }

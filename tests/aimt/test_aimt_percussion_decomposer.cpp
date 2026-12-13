@@ -575,6 +575,89 @@ void testMultiSampleRateExactGrid() {
     }
 }
 
+void testHighRateTempoKickHatNoSnareLeak() {
+    // Regression test for PR #111 R2 P1: at 48/96/192 kHz (46.875 Hz/bin) across 90/110/130 BPM,
+    // coincident Kick + Closed Hi-Hat must produce 0 false snare leaks while preserving simultaneous
+    // Kick + Snare and Kick + Snare + Closed Hi-Hat hits.
+    constexpr uint32_t kBars = 6;
+    constexpr double kLeadS = 0.25;
+    constexpr uint32_t kRates[] = {48000, 96000, 192000};
+    constexpr double kBpms[] = {90.0, 110.0, 130.0};
+
+    for (uint32_t sr : kRates) {
+        for (double bpm : kBpms) {
+            const double step_s = (60.0 / bpm) / 4.0;
+            const double bar_s = 16.0 * step_s;
+            const auto exactGrid = makeExactGrid(bpm, 4, kBars, kLeadS);
+            std::vector<float> audio(std::size_t((kLeadS + (kBars + 1) * bar_s) * double(sr)), 0.0f);
+            std::vector<ExpectedHit> truth;
+            uint64_t seed = 9000 + sr + uint64_t(bpm);
+
+            for (uint32_t b = 0; b < kBars; ++b) {
+                const double bt = kLeadS + double(b) * bar_s;
+                // Coincident Kick + Hat on steps 0, 8, 10 (no snare!).
+                addKick(audio, sr, bt + 0 * step_s, 0.72);
+                truth.push_back({dsp::kKickMidiPitch, b, 0, true});
+                addKick(audio, sr, bt + 8 * step_s, 0.56);
+                truth.push_back({dsp::kKickMidiPitch, b, 8, true});
+                addKick(audio, sr, bt + 10 * step_s, 0.24);
+                truth.push_back({dsp::kKickMidiPitch, b, 10, false});
+
+                // Backbeat Snare on steps 4 & 12 (12 total snares in 6 bars).
+                addSnare(audio, sr, bt + 4 * step_s, 0.50, seed++);
+                truth.push_back({dsp::kSnareMidiPitch, b, 4, true});
+                addSnare(audio, sr, bt + 12 * step_s, 0.50, seed++);
+                truth.push_back({dsp::kSnareMidiPitch, b, 12, true});
+
+                for (uint32_t s = 0; s < 16; s += 2) {
+                    const bool acc = (s % 4 == 0);
+                    addClosedHat(audio, sr, bt + double(s) * step_s, acc ? 0.34 : 0.14, seed++);
+                    truth.push_back({dsp::kClosedHatMidiPitch, b, s, acc});
+                }
+            }
+            addKick(audio, sr, kLeadS + double(kBars) * bar_s, 0.72);
+
+            const auto res = dsp::decomposePercussion(audio, sr, exactGrid);
+            CHECK(res.ok && res.complete_bars == kBars);
+            const auto kM = scoreVoice(res.hits, truth, dsp::kKickMidiPitch, 16, kBars);
+            const auto sM = scoreVoice(res.hits, truth, dsp::kSnareMidiPitch, 16, kBars);
+            const auto hM = scoreVoice(res.hits, truth, dsp::kClosedHatMidiPitch, 16, kBars);
+            std::printf("sr=%6u bpm=%5.1f F1: kick=%.3f snare=%.3f (count=%u fp=%zu) hat=%.3f\n",
+                        sr, bpm, kM.f1, sM.f1, res.snare_count, sM.fp, hM.f1);
+            CHECK(kM.f1 >= 0.95);
+            CHECK(sM.f1 >= 0.95);
+            CHECK(hM.f1 >= 0.95);
+            CHECK(sM.fp == 0);
+            CHECK(res.snare_count == 2 * kBars);
+        }
+
+        // Verify simultaneous Kick+Snare (step 0) and Kick+Snare+Hat (step 8) are preserved at 48/96/192 kHz,
+        // while Kick+Hat (step 4, step 12) produces 0 false snares.
+        const double step_s = (60.0 / 110.0) / 4.0;
+        const double bar_s = 16.0 * step_s;
+        const auto exactGrid = makeExactGrid(110.0, 4, 4, kLeadS);
+        std::vector<float> audio(std::size_t((kLeadS + 5.0 * bar_s) * double(sr)), 0.0f);
+        uint64_t seed = 11000 + sr;
+        for (uint32_t b = 0; b < 4; ++b) {
+            const double bt = kLeadS + double(b) * bar_s;
+            addKick(audio, sr, bt + 0 * step_s, 0.70);
+            addSnare(audio, sr, bt + 0 * step_s, 0.50, seed++);
+            addKick(audio, sr, bt + 4 * step_s, 0.72);
+            addClosedHat(audio, sr, bt + 4 * step_s, 0.34, seed++);
+            addKick(audio, sr, bt + 8 * step_s, 0.70);
+            addSnare(audio, sr, bt + 8 * step_s, 0.50, seed++);
+            addClosedHat(audio, sr, bt + 8 * step_s, 0.34, seed++);
+            addKick(audio, sr, bt + 12 * step_s, 0.72);
+            addClosedHat(audio, sr, bt + 12 * step_s, 0.14, seed++);
+        }
+        const auto res = dsp::decomposePercussion(audio, sr, exactGrid);
+        CHECK(res.ok);
+        CHECK(res.kick_count == 16);
+        CHECK(res.snare_count == 8);  // strictly steps 0 and 8 only; 0 leaks on Kick+Hat steps 4 and 12
+        CHECK(res.hat_count == 12);
+    }
+}
+
 void testLowSampleRate8kHz() {
     constexpr uint32_t kSr = 8000;
     constexpr double kBpm = 120.0;
@@ -677,6 +760,7 @@ int main() {
     testPattern34();
     testCoincidenceAndBleedRejection();
     testMultiSampleRateExactGrid();
+    testHighRateTempoKickHatNoSnareLeak();
     testLowSampleRate8kHz();
     testAdversarialBounds();
     if (g_failures != 0) {
