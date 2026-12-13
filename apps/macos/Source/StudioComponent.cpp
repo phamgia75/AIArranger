@@ -1877,6 +1877,50 @@ void StudioComponent::cancelStyleConversion() {
     refreshAvailability();
 }
 
+std::string StudioComponent::converterResultHeading(const st::StyleConvertSnapshot& s) {
+    if (s.rollback_incomplete) return "FAILED / ROLLBACK_INCOMPLETE";
+    if (s.cancelled) return "CANCELLED";
+    return st::exportStatusLabel(s.status);
+}
+
+juce::String StudioComponent::converterResultLine(const st::StyleConvertSnapshot& s) {
+    const bool native = s.output_format == st::ExportOutputFormat::NativePa5xStg;
+    // 1. Rollback uncertainty is never hidden by cancellation or status: files may remain on disk.
+    if (s.rollback_incomplete) {
+        juce::String paths;
+        for (const auto& p : s.rollback_retained_paths) {
+            paths += (paths.isEmpty() ? "" : ", ") + juce::String::fromUTF8(p.c_str());
+        }
+        juce::String r = "FAILED / ROLLBACK_INCOMPLETE — files may remain; manual recovery required";
+        if (paths.isNotEmpty()) r += " (" + paths + ")";
+        if (s.cancelled) r += " | CANCELLED";
+        return r;
+    }
+    // 2. Cancellation: never show a stale file name or the structural-success label.
+    if (s.cancelled) {
+        if (s.batch_mode && s.batch_succeeded > 0u) {
+            return "CANCELLED — " + juce::String(s.batch_succeeded) + " item(s) published before cancel (see batch report)";
+        }
+        return "CANCELLED — (nothing published)";
+    }
+    // 3. Normal outcome.
+    const auto& outFile = native ? s.output_stg_path : s.output_mid_path;
+    const juce::String name = outFile.empty() ? juce::String("(nothing written)")
+                                              : juce::String::fromUTF8(outFile.filename().string().c_str());
+    juce::String r = juce::String(st::exportStatusLabel(s.status)) + " — " + (s.batch_mode ? juce::String("batch") : name);
+    if (native && s.ok && !s.epistemic_label.empty()) {
+        r += " (" + juce::String::fromUTF8(s.epistemic_label.c_str()) + ")";
+    } else if (native && !s.ok && s.template_compatibility_audited && !s.template_blocked_families.empty()) {
+        std::string fams;
+        for (size_t i = 0u; i < s.template_blocked_families.size(); ++i) {
+            if (i > 0u) fams += ", ";
+            fams += s.template_blocked_families[i];
+        }
+        r += " (Template blocked: " + juce::String::fromUTF8(fams.c_str()) + ")";
+    }
+    return r;
+}
+
 void StudioComponent::refreshConverterUi() {
     const auto s = converter_.snapshot();
     const int pct = static_cast<int>(std::clamp(s.progress_0_1, 0.0, 1.0) * 100.0);
@@ -1886,35 +1930,11 @@ void StudioComponent::refreshConverterUi() {
         status += " — " + juce::String::fromUTF8(s.error.c_str());
     }
     convStatus_.setText(status, juce::dontSendNotification);
-    if (s.finished && s.status != st::ExportStatus::None) {
-        const auto& outFile = (s.output_format == st::ExportOutputFormat::NativePa5xStg)
-                                  ? s.output_stg_path
-                                  : s.output_mid_path;
-        // A failed rollback may have left files behind: never claim "(nothing written)" then.
-        juce::String rollbackPaths;
-        for (const auto& p : s.rollback_retained_paths) {
-            rollbackPaths += (rollbackPaths.isEmpty() ? "" : ", ") + juce::String::fromUTF8(p.c_str());
-        }
-        const juce::String name = s.rollback_incomplete
-                                      ? "ROLLBACK INCOMPLETE — files may remain; manual recovery required" +
-                                            (rollbackPaths.isEmpty() ? juce::String() : " (" + rollbackPaths + ")")
-                                  : outFile.empty() ? juce::String("(nothing written)")
-                                                    : juce::String::fromUTF8(outFile.filename().string().c_str());
-        juce::String resultStr = juce::String(st::exportStatusLabel(s.status)) + " — " + (s.batch_mode && !s.rollback_incomplete ? juce::String("batch") : name);
-        if (s.output_format == st::ExportOutputFormat::NativePa5xStg && (s.ok || s.cancelled || s.rollback_incomplete) &&
-            !s.epistemic_label.empty()) {
-            resultStr += " (" + juce::String::fromUTF8(s.epistemic_label.c_str()) + ")";
-        } else if (s.output_format == st::ExportOutputFormat::NativePa5xStg && !s.ok &&
-                   s.template_compatibility_audited && !s.template_blocked_families.empty()) {
-            std::string fams;
-            for (size_t i = 0u; i < s.template_blocked_families.size(); ++i) {
-                if (i > 0u) fams += ", ";
-                fams += s.template_blocked_families[i];
-            }
-            resultStr += " (Template blocked: " + juce::String::fromUTF8(fams.c_str()) + ")";
-        }
+    if (s.finished && (s.status != st::ExportStatus::None || s.cancelled || s.rollback_incomplete)) {
+        const juce::String resultStr = converterResultLine(s);
         convResult_.setText(resultStr, juce::dontSendNotification);
-        convResult_.setColour(juce::Label::textColourId, s.status == st::ExportStatus::Rejected ? kPending : kAccent);
+        convResult_.setColour(juce::Label::textColourId,
+                              (s.status == st::ExportStatus::Rejected || s.cancelled || s.rollback_incomplete) ? kPending : kAccent);
     }
 
     const int tab = convReportTab_.getSelectedId();
@@ -1923,8 +1943,8 @@ void StudioComponent::refreshConverterUi() {
     else if (tab == 3) body = s.style_edit_sheet_text.empty() ? s.summary_report_text : s.style_edit_sheet_text;
     else if (tab == 4) body = s.batch_summary_text.empty() ? s.summary_report_text : s.batch_summary_text;
     else body = s.mode_comparison_text.empty() ? s.summary_report_text : s.mode_comparison_text;
-    if (tab != 2 && tab != 3 && s.finished && s.status != st::ExportStatus::None) {
-        std::string head = std::string("RESULT: ") + st::exportStatusLabel(s.status) + "\n";
+    if (tab != 2 && tab != 3 && s.finished && (s.status != st::ExportStatus::None || s.cancelled || s.rollback_incomplete)) {
+        std::string head = "RESULT: " + converterResultHeading(s) + "\n";
         for (const auto& w : s.warnings) head += "  - " + w + "\n";
         if (s.diagnostic_requested && !s.diagnostic_ok) head += "  - DIAGNOSTIC BUNDLE FAILED: " + s.diagnostic_error + "\n";
         body = head + "\n" + body;

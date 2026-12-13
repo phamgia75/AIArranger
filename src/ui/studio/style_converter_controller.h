@@ -972,56 +972,115 @@ inline bool isSafeOutputLeaf(const std::string& leaf) {
 // Asks the destination filesystem itself whether two planned leaf names are one directory entry (case folding,
 // Unicode normalization): each leaf is created exclusively in a fresh scratch folder inside destDir, then removed.
 // Returns false with `err` set on an alias or on any probe error (fail closed).
+#ifndef _WIN32
+// One name-probe entry this invocation created, with the identity it had at creation.
+struct ProbeEntry {
+    std::string name;
+    dev_t       dev = 0;
+    ino_t       ino = 0;
+    bool        haveId = false;
+};
+
+// Removes only probe entries whose current (dev, ino, regular-file) identity still matches what this invocation
+// created, then rmdirs the scratch dir. Anything unexpected is preserved and reported in cleanupErr.
+inline void cleanupNameProbeEntries(int dfd, const std::string& probePath, const struct stat& probeId,
+                                    const std::vector<ProbeEntry>& created, std::string& cleanupErr) {
+    struct stat nowId {};
+    const bool sameDir = ::lstat(probePath.c_str(), &nowId) == 0 && S_ISDIR(nowId.st_mode) &&
+                         nowId.st_dev == probeId.st_dev && nowId.st_ino == probeId.st_ino;
+    if (!sameDir) {
+        cleanupErr += "; name-probe folder moved or replaced, nothing removed; uncertain residue:";
+        for (const auto& c : created) cleanupErr += " " + probePath + "/" + c.name;
+        return;
+    }
+    bool allRemoved = true;
+    for (const auto& c : created) {
+        struct stat st {};
+        if (::fstatat(dfd, c.name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (errno == ENOENT) continue;   // already gone
+            allRemoved = false;
+            cleanupErr += "; cannot verify " + probePath + "/" + c.name + " (" + std::strerror(errno) + "), preserved";
+            continue;
+        }
+        if (!c.haveId || !S_ISREG(st.st_mode) || st.st_dev != c.dev || st.st_ino != c.ino) {
+            allRemoved = false;
+            cleanupErr += "; unexpected entry " + probePath + "/" + c.name + " (identity changed), preserved";
+            continue;
+        }
+        if (::unlinkat(dfd, c.name.c_str(), 0) != 0 && errno != ENOENT) {
+            allRemoved = false;
+            cleanupErr += "; unlink " + probePath + "/" + c.name + " failed (" + std::strerror(errno) + ")";
+        }
+    }
+    if (allRemoved && ::rmdir(probePath.c_str()) != 0) {
+        cleanupErr += "; rmdir failed (" + std::string(std::strerror(errno)) + ")";
+    }
+}
+#endif
+
 inline bool probeDestinationNameAliases(const std::filesystem::path& destDir, const std::vector<std::string>& leaves,
                                         std::string& err) {
     namespace fs = std::filesystem;
-    // Private scratch dir (exclusive, 0700); only entries this call created are ever unlinked, and only after the
-    // scratch dir's (dev, ino) identity is re-verified. No pathname remove_all.
+    // Private scratch dir; only entries this call created are ever removed, each identity-verified (POSIX) or
+    // deleted through its own creating handle (Windows). No pathname remove_all.
     bool ok = true;
     std::string cleanupErr;
 #ifdef _WIN32
-    // shortcut: Windows uses exclusive create_directory + tracked fs::remove (no dev/ino re-check); upgrade if Windows
-    // batch export ships.
     fs::path probe;
     for (int attempt = 0; attempt < 16 && probe.empty(); ++attempt) {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         const fs::path cand = destDir / (".aiarr_name_probe_" + std::to_string(stamp) + "_" + std::to_string(attempt));
-        std::error_code ec;
-        if (fs::create_directory(cand, ec) && !ec) probe = cand;
+        if (::CreateDirectoryW(cand.c_str(), nullptr)) probe = cand;   // fails if anything already exists there
     }
     if (probe.empty()) {
         err = "Refused: cannot create a name-probe folder in " + destDir.string();
         return false;
     }
-    std::vector<std::string> created;
+    const std::string probePath = probe.string();
+    // Each entry is created CREATE_NEW + DELETE_ON_CLOSE: closing our own handle deletes exactly the file object we
+    // created, never whatever a pathname resolves to later.
+    std::vector<std::pair<std::string, HANDLE>> created;
     for (size_t i = 0; i < leaves.size() && ok; ++i) {
-        std::FILE* f = std::fopen((probe / leaves[i]).string().c_str(), "wx");
-        if (f != nullptr) {
-            std::fclose(f);
-            created.push_back(leaves[i]);
+        const fs::path entry = probe / leaves[i];
+        HANDLE h = ::CreateFileW(entry.c_str(), GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                                 CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            created.emplace_back(leaves[i], h);
             continue;
         }
-        const int e = errno;
+        const DWORD e = ::GetLastError();
         ok = false;
-        if (e == EEXIST) {
+        if (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS) {
             std::string other = "an earlier output";
-            for (const auto& c : created) {
-                std::error_code qec;
-                if (fs::equivalent(probe / c, probe / leaves[i], qec) && !qec) { other = c; break; }
+            HANDLE q = ::CreateFileW(entry.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                     OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            BY_HANDLE_FILE_INFORMATION qi {};
+            if (q != INVALID_HANDLE_VALUE && ::GetFileInformationByHandle(q, &qi)) {
+                for (const auto& c : created) {
+                    BY_HANDLE_FILE_INFORMATION ci {};
+                    if (::GetFileInformationByHandle(c.second, &ci) && ci.dwVolumeSerialNumber == qi.dwVolumeSerialNumber &&
+                        ci.nFileIndexHigh == qi.nFileIndexHigh && ci.nFileIndexLow == qi.nFileIndexLow) {
+                        other = c.first;
+                        break;
+                    }
+                }
             }
+            if (q != INVALID_HANDLE_VALUE) ::CloseHandle(q);
             err = "Refused: '" + other + "' and '" + leaves[i] +
                   "' are the same file name on the destination volume (case/Unicode alias)";
         } else {
-            err = "Refused: cannot probe output name '" + leaves[i] + "': " + std::strerror(e);
+            err = "Refused: cannot probe output name '" + leaves[i] + "' (Win32 error " + std::to_string(e) + ")";
         }
     }
     for (const auto& c : created) {
-        std::error_code rc;
-        if (!fs::remove(probe / c, rc) || rc) cleanupErr += "; unlink " + c + " failed (" + rc.message() + ")";
+        if (!::CloseHandle(c.second)) {
+            cleanupErr += "; delete-on-close of " + probePath + "\\" + c.first + " failed (Win32 error " +
+                          std::to_string(::GetLastError()) + ")";
+        }
     }
-    std::error_code rc;
-    if (cleanupErr.empty() && (!fs::remove(probe, rc) || rc)) cleanupErr += "; rmdir failed (" + rc.message() + ")";
-    const std::string probePath = probe.string();
+    if (cleanupErr.empty() && !::RemoveDirectoryW(probe.c_str())) {   // removes only an empty directory
+        cleanupErr += "; rmdir failed (Win32 error " + std::to_string(::GetLastError()) + ")";
+    }
 #else
     std::string tmpl = (destDir / ".aiarr_name_probe_XXXXXX").string();
     std::vector<char> buf(tmpl.begin(), tmpl.end());
@@ -1040,18 +1099,24 @@ inline bool probeDestinationNameAliases(const std::filesystem::path& destDir, co
               " [name-probe folder retained for manual removal: " + probePath + "]";
         return false;
     }
-    std::vector<std::pair<std::string, ino_t>> created;   // only names this invocation created
+    std::vector<ProbeEntry> created;   // only names this invocation created
     for (size_t i = 0; i < leaves.size() && ok; ++i) {
         const int fd = ::openat(dfd, leaves[i].c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (fd >= 0) {
             struct stat st {};
-            const bool haveId = ::fstat(fd, &st) == 0;
+            ProbeEntry pe;
+            pe.name = leaves[i];
+            pe.haveId = ::fstat(fd, &st) == 0;
+            const int se = errno;
             ::close(fd);
-            created.emplace_back(leaves[i], haveId ? st.st_ino : ino_t{0});
-            if (!haveId) {
+            if (pe.haveId) {
+                pe.dev = st.st_dev;
+                pe.ino = st.st_ino;
+            } else {
                 ok = false;
-                err = "Refused: cannot stat probe entry '" + leaves[i] + "': " + std::strerror(errno);
+                err = "Refused: cannot stat probe entry '" + leaves[i] + "': " + std::strerror(se);
             }
+            created.push_back(pe);
             continue;
         }
         const int e = errno;
@@ -1061,7 +1126,7 @@ inline bool probeDestinationNameAliases(const std::filesystem::path& destDir, co
             struct stat st {};
             if (::fstatat(dfd, leaves[i].c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
                 for (const auto& c : created) {
-                    if (c.second == st.st_ino) { other = c.first; break; }
+                    if (c.haveId && c.dev == st.st_dev && c.ino == st.st_ino) { other = c.name; break; }
                 }
             }
             err = "Refused: '" + other + "' and '" + leaves[i] +
@@ -1070,22 +1135,7 @@ inline bool probeDestinationNameAliases(const std::filesystem::path& destDir, co
             err = "Refused: cannot probe output name '" + leaves[i] + "': " + std::strerror(e);
         }
     }
-    // Re-verify that the path still names our scratch dir before touching anything inside it.
-    struct stat nowId {};
-    const bool sameDir = ::lstat(probePath.c_str(), &nowId) == 0 && S_ISDIR(nowId.st_mode) &&
-                         nowId.st_dev == probeId.st_dev && nowId.st_ino == probeId.st_ino;
-    if (!sameDir) {
-        cleanupErr += "; name-probe folder identity changed, nothing removed";
-    } else {
-        for (const auto& c : created) {
-            if (::unlinkat(dfd, c.first.c_str(), 0) != 0 && errno != ENOENT) {
-                cleanupErr += "; unlink " + c.first + " failed (" + std::strerror(errno) + ")";
-            }
-        }
-        if (cleanupErr.empty() && ::rmdir(probePath.c_str()) != 0) {
-            cleanupErr += "; rmdir failed (" + std::string(std::strerror(errno)) + ")";
-        }
-    }
+    cleanupNameProbeEntries(dfd, probePath, probeId, created, cleanupErr);
     ::close(dfd);
 #endif
     if (!cleanupErr.empty()) {

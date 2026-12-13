@@ -2132,6 +2132,90 @@ void testSlice3Round2ReviewRegressions() {
     fs::remove_all(work, ec);
 }
 
+void testSlice3Round3ReviewRegressions() {
+    std::printf("\n[Slice 3 R3] Review Regressions (probe entry identity, cancellation state)\n");
+    const fs::path work = makeTempWorkDir("s3r3");
+    auto has = [](const std::string& hay, const char* needle) { return hay.find(needle) != std::string::npos; };
+    auto makeEntry = [](int dfd, const char* name, conv_detail::ProbeEntry& pe) {
+        const int fd = ::openat(dfd, name, O_WRONLY | O_CREAT | O_EXCL, 0600);
+        struct stat st {};
+        pe.name = name;
+        pe.haveId = fd >= 0 && ::fstat(fd, &st) == 0;
+        pe.dev = st.st_dev;
+        pe.ino = st.st_ino;
+        if (fd >= 0) ::close(fd);
+        return pe.haveId;
+    };
+
+    // P2-1: an entry whose inode was replaced after creation is preserved and reported; verified ones are removed.
+    {
+        const fs::path probe = work / "probe_swap";
+        fs::create_directories(probe);
+        const int dfd = ::open(probe.c_str(), O_RDONLY | O_DIRECTORY);
+        struct stat probeId {};
+        ::fstat(dfd, &probeId);
+        std::vector<conv_detail::ProbeEntry> created(2);
+        const bool made = makeEntry(dfd, "a.stg", created[0]) && makeEntry(dfd, "b.stg", created[1]);
+        writeStringFile(probe / "intruder.tmp", "not ours");   // exists alongside b.stg, so its inode differs
+        fs::rename(probe / "intruder.tmp", probe / "b.stg");
+        std::string cleanupErr;
+        conv_detail::cleanupNameProbeEntries(dfd, probe.string(), probeId, created, cleanupErr);
+        ::close(dfd);
+        CHECK("R3 P2-1: replaced probe entry is preserved and surfaced; verified entry removed; scratch dir kept",
+              made && !fs::exists(probe / "a.stg") && slurpString(probe / "b.stg") == "not ours" &&
+                  has(cleanupErr, "unexpected entry") && has(cleanupErr, (probe / "b.stg").string().c_str()) &&
+                  fs::is_directory(probe));
+    }
+    // P2-1: a moved/replaced scratch dir removes nothing and reports every tracked entry as uncertain residue.
+    {
+        const fs::path probe = work / "probe_dir_swap";
+        fs::create_directories(probe);
+        const int dfd = ::open(probe.c_str(), O_RDONLY | O_DIRECTORY);
+        struct stat probeId {};
+        ::fstat(dfd, &probeId);
+        std::vector<conv_detail::ProbeEntry> created(1);
+        const bool made = makeEntry(dfd, "a.stg", created[0]);
+        fs::rename(probe, work / "probe_dir_moved");
+        fs::create_directories(probe);
+        writeStringFile(probe / "a.stg", "victim");
+        std::string cleanupErr;
+        conv_detail::cleanupNameProbeEntries(dfd, probe.string(), probeId, created, cleanupErr);
+        ::close(dfd);
+        CHECK("R3 P2-1: replaced scratch dir -> nothing removed, residue reported as uncertain",
+              made && slurpString(probe / "a.stg") == "victim" && fs::exists(work / "probe_dir_moved" / "a.stg") &&
+                  has(cleanupErr, "moved or replaced") && has(cleanupErr, (probe / "a.stg").string().c_str()));
+    }
+    // P2-1: the normal path still removes everything it created.
+    {
+        const fs::path dest = work / "probe_ok";
+        fs::create_directories(dest);
+        std::string err;
+        CHECK("R3 P2-1: clean probe leaves the destination empty",
+              conv_detail::probeDestinationNameAliases(dest, {"a.stg", "b.stg"}, err) && countDirEntries(dest) == 0);
+    }
+
+    // P2-2: a cancelled single-file run is finished + cancelled with no published output and no structural label.
+    {
+        StyleConverterController ctl;
+        StyleConverterController* c = &ctl;
+        StyleConvertRequest req;
+        req.source_path = fixturePath("SYNTH_FULL_SFF2.sty");
+        req.output_dir = work / "cancel_single";
+        req.output_format = ExportOutputFormat::NativePa5xStg;
+        std::string err;
+        const bool started = ctl.start(req, [c]() { c->cancel(); }, &err);
+        ctl.waitForCompletion();
+        const auto s = ctl.snapshot();
+        CHECK("R3 P2-2: cancelled single file -> finished, cancelled, no output path, CANCELLED label",
+              started && s.finished && s.cancelled && !s.ok && s.output_stg_path.empty() &&
+                  s.epistemic_label == kNativeLabelCancelled && !s.rollback_incomplete &&
+                  !has(s.status_banner, "STRUCTURALLY VALID") && countDirEntries(req.output_dir) == 0);
+    }
+
+    std::error_code ec;
+    fs::remove_all(work, ec);
+}
+
 } // namespace
 
 int main() {
@@ -2143,6 +2227,7 @@ int main() {
     testSlice3CliNativeBatchAndHonestStatus();
     testSlice3Round1ReviewRegressions();
     testSlice3Round2ReviewRegressions();
+    testSlice3Round3ReviewRegressions();
 
     std::printf("\n=== NF-09 / NF-10 Native Export Integration Test Summary ===\n");
     std::printf("Passed: %d, Failed: %d\n", g_passes, g_failures);

@@ -3457,6 +3457,29 @@ int main() {
                          !stgSnap.unresolved_blockers.empty() &&
                          st.converterResultText().contains("SYNTH_WALTZ_68.stg") &&
                          st.converterResultText().contains("NOT VERIFIED ON A PA5X"));
+                    // Round-4 P2-2: Result line / report heading precedence (rollback > cancelled > status).
+                    using SC = app::StudioComponent;
+                    ui::studio::StyleConvertSnapshot cs;   // cancelled single file: status None, no output
+                    cs.finished = true;
+                    cs.cancelled = true;
+                    cs.output_format = ui::studio::ExportOutputFormat::NativePa5xStg;
+                    cs.epistemic_label = "CANCELLED";
+                    auto pb = cs;                          // cancelled batch after 1 published item
+                    pb.batch_mode = true;
+                    pb.batch_succeeded = 1;
+                    pb.status = ui::studio::ExportStatus::ReviewRequired;
+                    auto rb = pb;                          // rollback incomplete wins over cancellation
+                    rb.rollback_incomplete = true;
+                    rb.rollback_retained_paths = {"/x/Keep.stg.bak"};
+                    const auto lineCs = SC::converterResultLine(cs), linePb = SC::converterResultLine(pb),
+                               lineRb = SC::converterResultLine(rb);
+                    TEST("R4 studio: cancelled single/partial batch show CANCELLED (no stale name, no REVIEW_REQUIRED); rollback first",
+                         lineCs.startsWith("CANCELLED") && !lineCs.contains(".stg") && !lineCs.contains("STRUCTURALLY") &&
+                             SC::converterResultHeading(cs) == "CANCELLED" &&
+                             linePb.startsWith("CANCELLED") && linePb.contains("1 item(s) published") &&
+                             !linePb.contains("REVIEW_REQUIRED") && SC::converterResultHeading(pb) == "CANCELLED" &&
+                             lineRb.startsWith("FAILED / ROLLBACK_INCOMPLETE") && lineRb.contains("/x/Keep.stg.bak") &&
+                             SC::converterResultHeading(rb) == "FAILED / ROLLBACK_INCOMPLETE");
                     st.setConverterOutputFormat(ui::studio::ExportOutputFormat::Pa5xSmfMidi);
                 }
                 st.showDomain(D::StyleStudio, 0);
