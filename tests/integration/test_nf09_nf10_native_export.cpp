@@ -2214,6 +2214,41 @@ void testSlice3Round3ReviewRegressions() {
               !ok2 && has(err2, "identity mismatch") && !has(err2, "retained for manual removal") &&
                   slurpString(probe2 / "a.stg") == "unrelated");
     }
+    // R5 P2-2: any cleanup failure (unowned contents, unverifiable entry) is reported neutrally, never as removal advice.
+    {
+        const fs::path dest = work / "probe_wrap_notempty";
+        fs::create_directories(dest);
+        fs::path probe;
+        std::string err;
+        const bool ok = conv_detail::probeDestinationNameAliases(dest, {"a.stg"}, err, [&](const std::string& probePath) {
+            probe = probePath;
+            writeStringFile(fs::path(probePath) / "sentinel.txt", "unowned");   // makes rmdir fail with ENOTEMPTY
+        });
+        CHECK("R5 P2-2 (ENOTEMPTY): unowned sentinel preserved; neutral 'unverified' wording, no manual-removal advice",
+              !ok && slurpString(probe / "sentinel.txt") == "unowned" && !fs::exists(probe / "a.stg") &&
+                  has(err, "probe cleanup incomplete") && has(err, "unverified") && has(err, "do not blindly remove") &&
+                  !has(err, "retained for manual removal"));
+    }
+    if (::geteuid() != 0) {
+        const fs::path dest = work / "probe_wrap_eacces";
+        fs::create_directories(dest);
+        fs::path probe;
+        struct PermRestore {
+            fs::path* p;
+            ~PermRestore() {
+                std::error_code e;
+                if (!p->empty()) fs::permissions(*p, fs::perms::owner_all, fs::perm_options::replace, e);
+            }
+        } restore{&probe};
+        std::string err;
+        const bool ok = conv_detail::probeDestinationNameAliases(dest, {"a.stg"}, err, [&](const std::string& probePath) {
+            probe = probePath;
+            fs::permissions(probe, fs::perms::none, fs::perm_options::replace);   // entries can no longer be verified
+        });
+        CHECK("R5 P2-2 (EACCES): unverifiable scratch dir -> cleanup incomplete, no manual-removal advice",
+              !ok && has(err, "probe cleanup incomplete") && has(err, "unverified") &&
+                  !has(err, "retained for manual removal"));
+    }
     // P2-1: the normal path still removes everything it created.
     {
         const fs::path dest = work / "probe_ok";

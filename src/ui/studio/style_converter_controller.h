@@ -1026,87 +1026,40 @@ inline bool probeDestinationNameAliases(const std::filesystem::path& destDir, co
                                         std::string& err,
                                         const std::function<void(const std::string& probePath)>& beforeCleanupForTesting = {}) {
     namespace fs = std::filesystem;
-    // Private scratch dir; only entries this call created are ever removed, each identity-verified (POSIX) or
-    // deleted through its own creating handle (Windows). No pathname remove_all.
+    // POSIX: private scratch dir; only entries this call created are removed, each identity-verified first. Windows: no
+    // disk access at all (in-memory ordinal case-folded comparison). No pathname remove_all anywhere.
     bool ok = true;
     bool identityMismatch = false;   // never recommend removing a pathname that may now name something else
     std::string cleanupErr;
 #ifdef _WIN32
-    fs::path probe;
-    for (int attempt = 0; attempt < 16 && probe.empty(); ++attempt) {
-        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        const fs::path cand = destDir / (".aiarr_name_probe_" + std::to_string(stamp) + "_" + std::to_string(attempt));
-        if (::CreateDirectoryW(cand.c_str(), nullptr)) probe = cand;   // fails if anything already exists there
-    }
-    if (probe.empty()) {
-        err = "Refused: cannot create a name-probe folder in " + destDir.string();
-        return false;
-    }
-    const std::string probePath = probe.string();
-    // Pin the scratch dir by handle (no FILE_SHARE_DELETE: nobody else can rename or replace it while held) and
-    // verify it is a real directory, not a junction/reparse point. It is later deleted through this handle only.
-    HANDLE dirH = ::CreateFileW(probe.c_str(), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-    BY_HANDLE_FILE_INFORMATION dirInfo {};
-    if (dirH == INVALID_HANDLE_VALUE || !::GetFileInformationByHandle(dirH, &dirInfo) ||
-        !(dirInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (dirInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-        if (dirH != INVALID_HANDLE_VALUE) ::CloseHandle(dirH);
-        err = "Refused: cannot pin and verify the name-probe folder [former path " + probePath +
-              " unverified (identity mismatch); not removed]";
-        return false;
-    }
-    // Each entry is created CREATE_NEW + DELETE_ON_CLOSE: closing our own handle deletes exactly the file object we
-    // created, never whatever a pathname resolves to later.
-    std::vector<std::pair<std::string, HANDLE>> created;
+    // No scratch directory on Windows (no create->open provenance gap, no residue): compare the planned leaves in
+    // memory with the OS's UTF-16 ordinal case-insensitive comparison, which matches NTFS/FAT/exFAT name aliasing.
+    (void)destDir;
+    (void)beforeCleanupForTesting;
+    (void)identityMismatch;
+    const std::string probePath;
+    auto toWide = [](const std::string& u8, std::wstring& out) {
+        const int n = ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, u8.data(), static_cast<int>(u8.size()), nullptr, 0);
+        if (n <= 0) return u8.empty();
+        out.assign(static_cast<size_t>(n), L'\0');
+        return ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, u8.data(), static_cast<int>(u8.size()), out.data(), n) == n;
+    };
+    std::vector<std::wstring> wide(leaves.size());
     for (size_t i = 0; i < leaves.size() && ok; ++i) {
-        const fs::path entry = probe / leaves[i];
-        HANDLE h = ::CreateFileW(entry.c_str(), GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
-                                 CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-        if (h != INVALID_HANDLE_VALUE) {
-            created.emplace_back(leaves[i], h);
-            continue;
+        if (!toWide(leaves[i], wide[i])) {
+            ok = false;
+            err = "Refused: cannot probe output name '" + leaves[i] + "': not valid UTF-8";
+            break;
         }
-        const DWORD e = ::GetLastError();
-        ok = false;
-        if (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS) {
-            std::string other = "an earlier output";
-            HANDLE q = ::CreateFileW(entry.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                     OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
-            BY_HANDLE_FILE_INFORMATION qi {};
-            if (q != INVALID_HANDLE_VALUE && ::GetFileInformationByHandle(q, &qi)) {
-                for (const auto& c : created) {
-                    BY_HANDLE_FILE_INFORMATION ci {};
-                    if (::GetFileInformationByHandle(c.second, &ci) && ci.dwVolumeSerialNumber == qi.dwVolumeSerialNumber &&
-                        ci.nFileIndexHigh == qi.nFileIndexHigh && ci.nFileIndexLow == qi.nFileIndexLow) {
-                        other = c.first;
-                        break;
-                    }
-                }
+        for (size_t j = 0; j < i; ++j) {
+            if (::CompareStringOrdinal(wide[j].c_str(), -1, wide[i].c_str(), -1, TRUE) == CSTR_EQUAL) {
+                ok = false;
+                err = "Refused: '" + leaves[j] + "' and '" + leaves[i] +
+                      "' are the same file name on the destination volume (case/Unicode alias)";
+                break;
             }
-            if (q != INVALID_HANDLE_VALUE) ::CloseHandle(q);
-            err = "Refused: '" + other + "' and '" + leaves[i] +
-                  "' are the same file name on the destination volume (case/Unicode alias)";
-        } else {
-            err = "Refused: cannot probe output name '" + leaves[i] + "' (Win32 error " + std::to_string(e) + ")";
         }
     }
-    if (beforeCleanupForTesting) beforeCleanupForTesting(probePath);
-    for (const auto& c : created) {
-        if (!::CloseHandle(c.second)) {
-            cleanupErr += "; delete-on-close of " + probePath + "\\" + c.first + " failed (Win32 error " +
-                          std::to_string(::GetLastError()) + ")";
-        }
-    }
-    if (cleanupErr.empty()) {
-        // Delete the pinned directory object itself (never a pathname lookup); it must be empty by now.
-        FILE_DISPOSITION_INFO di {};
-        di.DeleteFile = TRUE;
-        if (!::SetFileInformationByHandle(dirH, FileDispositionInfo, &di, sizeof(di))) {
-            cleanupErr += "; delete of pinned name-probe folder failed (Win32 error " +
-                          std::to_string(::GetLastError()) + ")";
-        }
-    }
-    ::CloseHandle(dirH);
 #else
     std::string tmpl = (destDir / ".aiarr_name_probe_XXXXXX").string();
     std::vector<char> buf(tmpl.begin(), tmpl.end());
@@ -1122,7 +1075,8 @@ inline bool probeDestinationNameAliases(const std::filesystem::path& destDir, co
         const int e = errno;
         if (dfd >= 0) ::close(dfd);
         err = "Refused: cannot open name-probe folder: " + std::string(std::strerror(e)) +
-              " [name-probe folder retained for manual removal: " + probePath + "]";
+              " [probe cleanup incomplete; former scratch path unverified (inspect contents manually; do not blindly"
+              " remove): " + probePath + "]";
         return false;
     }
     std::vector<ProbeEntry> created;   // only names this invocation created
@@ -1167,9 +1121,10 @@ inline bool probeDestinationNameAliases(const std::filesystem::path& destDir, co
 #endif
     if (!cleanupErr.empty()) {
         if (ok) err = "Refused: cannot remove name-probe folder";
-        err += " [name-probe cleanup failed" + cleanupErr +
-               (identityMismatch ? "; former path " + probePath + " unverified (identity mismatch) - do not remove it by name"
-                                 : "; retained for manual removal: " + probePath) + "]";
+        // Never advise deleting the scratch path: its contents/ownership are unverified once cleanup fails.
+        err += " [name-probe cleanup failed" + cleanupErr + "; probe cleanup incomplete; former scratch path unverified" +
+               (identityMismatch ? std::string(" (identity mismatch)") : std::string()) +
+               " (inspect contents manually; do not blindly remove): " + probePath + "]";
         ok = false;
     }
     return ok;
