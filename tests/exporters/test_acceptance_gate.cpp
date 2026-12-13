@@ -1185,7 +1185,92 @@ int main() {
                  gateExcl.dimensions[6].verdict == "PASS" &&
                  gateExcl.dim7_rhythmic_or_density_collapsed == 0u &&
                  gateExcl.dim7_collapsed_common_reference == 0u &&
+                 gateExcl.dim7_tracks_excluded_by_conflict == 6u &&
                  gateExcl.verdict != "REVIEW");
+
+            const std::string gjExcl = formatGateJson(gateExcl);
+            TEST("M3-1 P2-c: tracksExcludedByConflict propagated into GateReport, Dim #7 detail, and JSON",
+                 gateExcl.dimensions[6].detail.find("tracks_excluded_by_conflict=6") != std::string::npos &&
+                 gjExcl.find("\"tracksExcludedByConflict\": 6") != std::string::npos);
+
+            // 16a-ii. Round-1 P1 + P2-a Regression: A=(kMaskAllChords & ~1, 2 notes) vs B=(1ULL<<0, 16 notes)
+            //         on ch14 in Main1 -> srcFp, srcFpCommonRef, planSingleCvMajor (refV1), and planSectionCvs
+            //         MUST ALL select B (plain Major active) with 100% agreement!
+            {
+                const std::vector<NoteTuple> twoNotes = {
+                    {0, 440, 62, 85}, {960, 1400, 65, 85}
+                };
+                std::vector<NoteTuple> sixteenMajNotes;
+                for (uint32_t s = 0; s < 16; ++s) {
+                    const uint32_t tk = s * 120u;
+                    sixteenMajNotes.push_back({tk, tk + 90u, static_cast<uint8_t>(60 + (s % 3) * 4), 88});
+                }
+                StyleDefinition probeSt{};
+                probeSt.name = "SYNTH_M31_PLAIN_MAJ_PROBE";
+                probeSt.tempo_bpm = 120;
+                probeSt.resolution = 480;
+                probeSt.sections = {
+                    makeSection(SectionType::Main1, "Main A", 1, 4, 4, {
+                        makeTrack(2, "NonPlainMaj", TrackRole::Chord, 0, 0x02, kMaskAllChords & ~1ULL, true, twoNotes, 0, 2, 14),
+                        makeTrack(3, "PlainMaj", TrackRole::Chord, 0, 0x00, 1ULL << 0, true, sixteenMajNotes, 0, 2, 14)
+                    })
+                };
+
+                const auto fpProbe = fingerprintSourceConditioned(probeSt, 1);
+                const auto fpProbeRef = fingerprintSourceCommonReference(probeSt, 1);
+                const auto mapRefV1 = mapToKorg(probeSt, MapOptions::referenceTranslatorV1());
+                MapOptions splitOpt = MapOptions::quality();
+                splitOpt.enable_cv_split = true;
+                const auto mapMultiCv = mapToKorg(probeSt, splitOpt);
+                const auto outFpRefV1 = fingerprintKorgStyle(mapRefV1.style);
+                const auto outFpMulti = fingerprintKorgStyle(mapMultiCv.style);
+
+                TEST("M3-1 P1/P2-a: A=(all&~1, 2 notes) vs B=(Maj-only, 16 notes) agrees 100% across srcFp, refV1, and multi-CV",
+                     fpProbe.size() == 1 && fpProbeRef.size() == 1 &&
+                     fpProbe[0].note_count == 16u &&
+                     fpProbe[0].tracks_selected == 1u &&
+                     fpProbe[0].tracks_excluded_by_conflict == 1u &&
+                     fpProbeRef[0].note_count == 16u &&
+                     fpProbeRef[0].tracks_excluded_by_conflict == 1u &&
+                     mapRefV1.ok && mapMultiCv.ok &&
+                     outFpRefV1.size() == 1 && outFpRefV1[0].note_count == 16u &&
+                     outFpMulti.size() == 1 && outFpMulti[0].note_count == 16u &&
+                     fingerprintSimilarity(fpProbe[0], outFpRefV1[0]) > 0.999 &&
+                     fingerprintSimilarity(fpProbe[0], outFpMulti[0]) > 0.999);
+            }
+
+            // 16a-iii. Round-1 P2-c Fallback Regression: style with both a raw-fallback section (Minor-only
+            //          Main1) AND a 2-CV conflict section (Intro1) preserves tracks_excluded_by_conflict cleanly!
+            {
+                StyleDefinition fbConflictSt{};
+                fbConflictSt.name = "SYNTH_M31_FALLBACK_AND_CONFLICT";
+                fbConflictSt.tempo_bpm = 120;
+                fbConflictSt.resolution = 480;
+                fbConflictSt.sections = {
+                    makeSection(SectionType::Intro1, "Intro A", 1, 4, 4, makeSixVariantTracks()),
+                    makeSection(SectionType::Main1, "Main A", 1, 4, 4, {
+                        makeTrack(1, "MinorOnly", TrackRole::Chord, 0, 0x08, kMaskMinor, true, altVariantA, 0, 2, 14)
+                    })
+                };
+                const auto mapFb = mapToKorg(fbConflictSt, MapOptions::referenceTranslatorV1());
+                const auto wFb = write(mapFb.style);
+                const auto smfFb = validator::validateBytes(wFb.bytes);
+                GateInputs giFb;
+                giFb.source = &fbConflictSt;
+                giFb.final_style = &mapFb.style;
+                giFb.report = &mapFb.report;
+                giFb.smf = &smfFb;
+                giFb.requested_mode = "faithful";
+                giFb.effective_mode = "faithful";
+                const auto gateFb = evaluateIndependentAcceptance(giFb);
+                const std::string gjFb = formatGateJson(gateFb);
+                TEST("M3-1 P2-c: fallback path preserves tracks_excluded_by_conflict and serializes cleanly in JSON",
+                     mapFb.ok && wFb.ok &&
+                     gateFb.matched_fallback_sections == 1u &&
+                     gateFb.dim7_tracks_excluded_by_conflict == 3u &&
+                     gjFb.find("\"matchedFallbackSections\": 1") != std::string::npos &&
+                     gjFb.find("\"tracksExcludedByConflict\": 3") != std::string::npos);
+            }
 
             // 16b. Compatible (non-clashing) tracks on dest_ch in 2-CV Intro1 still fold cleanly
             StyleDefinition compatSt{};

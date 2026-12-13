@@ -203,13 +203,17 @@ inline bool isValidKorgChannel(uint8_t ch) noexcept {
     return ch >= korg::kBassCh && ch <= 15;
 }
 
+inline constexpr uint64_t kMaskPlainMajorBit = (1ULL << 0); // Yamaha SFF chord code 0x00 (plain Major)
+
+inline bool areMasksMutuallyExclusive(uint64_t cm_a, uint16_t nm_a,
+                                      uint64_t cm_b, uint16_t nm_b) noexcept {
+    return ((cm_a & cm_b) == 0) || ((nm_a & nm_b) == 0);
+}
+
 inline bool areMutuallyExclusive(const SectionTrackInput& a,
                                  const SectionTrackInput& b) noexcept {
-    const uint64_t cm_a = effectiveChordMask(a);
-    const uint64_t cm_b = effectiveChordMask(b);
-    const uint16_t nm_a = effectiveNoteMask(a);
-    const uint16_t nm_b = effectiveNoteMask(b);
-    return ((cm_a & cm_b) == 0) || ((nm_a & nm_b) == 0);
+    return areMasksMutuallyExclusive(effectiveChordMask(a), effectiveNoteMask(a),
+                                     effectiveChordMask(b), effectiveNoteMask(b));
 }
 
 inline bool compatibleWithAll(const SectionTrackInput& candidate,
@@ -219,6 +223,14 @@ inline bool compatibleWithAll(const SectionTrackInput& candidate,
     }
     return true;
 }
+
+struct TrackRankKey {
+    uint64_t chord_mask = 0;
+    uint16_t note_mask  = 0;
+    uint32_t note_count = 0;
+    uint8_t  src_ch     = 0;
+    size_t   order      = 0;
+};
 
 struct RankedEntry {
     const SectionTrackInput* ptr = nullptr;
@@ -235,37 +247,64 @@ inline uint32_t trackNoteCount(const SectionTrackInput& t) noexcept {
     return count;
 }
 
-// Deterministic single-CV Major tie-breaking when tracks share a Korg channel:
-// (1) Major-bit coverage (popcount(cm & kMaskMajor)),
-// (2) widest note_mute_mask (full-range foundation beats narrow split),
-// (3) active note_count (non-zero / denser Major track beats empty or sparser fragment),
-// (4) deterministic source channel index (casm.src_ch), then input order.
-inline bool betterForSingleCvMajor(const RankedEntry& a, const RankedEntry& b) noexcept {
-    const uint64_t ca = effectiveChordMask(*a.ptr);
-    const uint64_t cb = effectiveChordMask(*b.ptr);
+inline TrackRankKey makeRankKey(const RankedEntry& e) noexcept {
+    TrackRankKey k{};
+    k.chord_mask = effectiveChordMask(*e.ptr);
+    k.note_mask = effectiveNoteMask(*e.ptr);
+    k.note_count = e.note_count;
+    k.src_ch = e.ptr->casm.src_ch;
+    k.order = e.order;
+    return k;
+}
+
+// Canonical CV1 / Major-family ranking shared across planSingleCvMajor(),
+// planSectionCvs() (cv1 & Break), and section_fingerprint.h:
+// (1) Plain Major bit active ((cm & (1ULL << 0)) != 0 — Yamaha hardware plays cv1 on plain Maj),
+// (2) Major-bit coverage (popcount(cm & kMaskMajor)),
+// (3) When both tracks are non-Major (fallback/Break), wider total chord-mask coverage,
+// (4) Widest note_mute_mask (full-range foundation beats narrow split),
+// (5) Active note_count (non-zero / denser track beats empty or sparser fragment),
+// (6) Deterministic source channel index (src_ch), then input order.
+inline bool betterForSingleCvMajorKey(const TrackRankKey& a, const TrackRankKey& b) noexcept {
+    const uint64_t ca = a.chord_mask & kMaskAllChords;
+    const uint64_t cb = b.chord_mask & kMaskAllChords;
+    const bool plain_maj_a = (ca & kMaskPlainMajorBit) != 0;
+    const bool plain_maj_b = (cb & kMaskPlainMajorBit) != 0;
+    if (plain_maj_a != plain_maj_b) return plain_maj_a;
+
     const int maj_a = std::popcount(ca & kMaskMajor);
     const int maj_b = std::popcount(cb & kMaskMajor);
     if (maj_a != maj_b) return maj_a > maj_b;
 
-    const int nm_a = std::popcount(static_cast<unsigned>(effectiveNoteMask(*a.ptr)));
-    const int nm_b = std::popcount(static_cast<unsigned>(effectiveNoteMask(*b.ptr)));
+    if (maj_a == 0) {
+        const int tot_a = std::popcount(ca);
+        const int tot_b = std::popcount(cb);
+        if (tot_a != tot_b) return tot_a > tot_b;
+    }
+
+    const int nm_a = std::popcount(static_cast<unsigned>(a.note_mask & kMaskAllNotes));
+    const int nm_b = std::popcount(static_cast<unsigned>(b.note_mask & kMaskAllNotes));
     if (nm_a != nm_b) return nm_a > nm_b;
 
     if (a.note_count != b.note_count) return a.note_count > b.note_count;
 
-    if (a.ptr->casm.src_ch != b.ptr->casm.src_ch) {
-        return a.ptr->casm.src_ch < b.ptr->casm.src_ch;
-    }
+    if (a.src_ch != b.src_ch) return a.src_ch < b.src_ch;
     return a.order < b.order;
 }
 
-// Scores how strongly `entry` fits `family_mask`: prefers dedicated tracks whose
-// chord_mute_mask lies exclusively inside `family_mask`, then highest overlap
-// count, then highest note_mute coverage, then earliest input order.
-inline bool betterForFamily(const RankedEntry& a, const RankedEntry& b,
-                            uint64_t family_mask) noexcept {
-    const uint64_t ca = effectiveChordMask(*a.ptr);
-    const uint64_t cb = effectiveChordMask(*b.ptr);
+// Canonical per-CV-slot ranking shared by planSectionCvs() and section_fingerprint.h.
+// For cv1 (kMaskMajor), delegates directly to betterForSingleCvMajorKey() so single-CV,
+// multi-CV cv1, Break, and CV1-conditioned source fingerprints agree 100%.
+// For non-Major slots (cv2..cv6), prefers dedicated exact-family tracks, then concentration,
+// then overlap count, then widest note_mute_mask, then note_count, then src_ch / order.
+inline bool betterForFamilyKey(const TrackRankKey& a, const TrackRankKey& b,
+                               uint64_t family_mask) noexcept {
+    if (family_mask == kMaskMajor) {
+        return betterForSingleCvMajorKey(a, b);
+    }
+
+    const uint64_t ca = a.chord_mask & kMaskAllChords;
+    const uint64_t cb = b.chord_mask & kMaskAllChords;
     const int ov_a = std::popcount(ca & family_mask);
     const int ov_b = std::popcount(cb & family_mask);
     const bool exact_a = (ov_a > 0) && ((ca & ~family_mask) == 0);
@@ -281,11 +320,23 @@ inline bool betterForFamily(const RankedEntry& a, const RankedEntry& b,
 
     if (ov_a != ov_b) return ov_a > ov_b;
 
-    const int nm_a = std::popcount(static_cast<unsigned>(effectiveNoteMask(*a.ptr)));
-    const int nm_b = std::popcount(static_cast<unsigned>(effectiveNoteMask(*b.ptr)));
+    const int nm_a = std::popcount(static_cast<unsigned>(a.note_mask & kMaskAllNotes));
+    const int nm_b = std::popcount(static_cast<unsigned>(b.note_mask & kMaskAllNotes));
     if (nm_a != nm_b) return nm_a > nm_b;
 
+    if (a.note_count != b.note_count) return a.note_count > b.note_count;
+
+    if (a.src_ch != b.src_ch) return a.src_ch < b.src_ch;
     return a.order < b.order;
+}
+
+inline bool betterForSingleCvMajor(const RankedEntry& a, const RankedEntry& b) noexcept {
+    return betterForSingleCvMajorKey(makeRankKey(a), makeRankKey(b));
+}
+
+inline bool betterForFamily(const RankedEntry& a, const RankedEntry& b,
+                            uint64_t family_mask) noexcept {
+    return betterForFamilyKey(makeRankKey(a), makeRankKey(b), family_mask);
 }
 
 } // namespace cv_detail
@@ -387,7 +438,7 @@ inline CvSplitPlan planSectionCvs(
         if (cv_detail::effectiveChordMask(t) == 0 || cv_detail::effectiveNoteMask(t) == 0) {
             continue;
         }
-        cv_detail::RankedEntry entry{&t, i};
+        cv_detail::RankedEntry entry{&t, i, cv_detail::trackNoteCount(t)};
         active_tracks.push_back(entry);
         by_ch[t.korg_ch].push_back(entry);
     }
@@ -418,22 +469,9 @@ inline CvSplitPlan planSectionCvs(
                 continue;
             }
 
-            // Pick Major-active track with highest overlap on kMaskMajor; drop mutually exclusive peers.
+            // Pick Major-active track via canonical single-CV Major ranking; drop mutually exclusive peers.
             std::vector<cv_detail::RankedEntry> sorted = group;
-            std::stable_sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) {
-                const uint64_t ca = cv_detail::effectiveChordMask(*a.ptr);
-                const uint64_t cb = cv_detail::effectiveChordMask(*b.ptr);
-                const int maj_a = std::popcount(ca & kMaskMajor);
-                const int maj_b = std::popcount(cb & kMaskMajor);
-                if (maj_a != maj_b) return maj_a > maj_b;
-                const int tot_a = std::popcount(ca);
-                const int tot_b = std::popcount(cb);
-                if (tot_a != tot_b) return tot_a > tot_b;
-                const int nm_a = std::popcount(static_cast<unsigned>(cv_detail::effectiveNoteMask(*a.ptr)));
-                const int nm_b = std::popcount(static_cast<unsigned>(cv_detail::effectiveNoteMask(*b.ptr)));
-                if (nm_a != nm_b) return nm_a > nm_b;
-                return a.order < b.order;
-            });
+            std::stable_sort(sorted.begin(), sorted.end(), cv_detail::betterForSingleCvMajor);
 
             std::vector<const SectionTrackInput*> kept_on_ch;
             for (const auto& e : sorted) {

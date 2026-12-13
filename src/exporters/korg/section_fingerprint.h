@@ -185,10 +185,7 @@ inline std::vector<NoteSpan> extractTrackSpansForCommonRef(const std::vector<uas
 struct ConditionedTrackCandidate {
     size_t index = 0;
     int dest_ch = 0;
-    uint8_t src_ch = 0;
-    uint64_t chord_mask = 0;
-    uint16_t note_mask = 0;
-    uint32_t note_count = 0;
+    cv_detail::TrackRankKey rank;
 };
 
 struct ConditionedTrackSelection {
@@ -202,10 +199,9 @@ struct ConditionedTrackSelection {
 };
 
 // Selects source tracks active under (want, maxCv) with per-destination-channel CASM exclusivity,
-// aligning 2-CV folding with Yamaha hardware chord-mute exclusivity and cv_splitter.h:500-541.
-// Major/family-active tracks are placed first; non-Major/Minor 2-CV fold candidates only fold onto
-// want when pairwise compatible (chord_mute_mask & note_mute_mask) with all tracks already active
-// on the same destination channel.
+// reusing cv_splitter.h's canonical cv_detail::betterForFamilyKey() and areMasksMutuallyExclusive()
+// so single-CV, multi-CV cv1, Break, and CV-conditioned source fingerprints share one ranking and
+// agree 100%.
 inline ConditionedTrackSelection selectConditionedSourceTracks(const uasf::SectionDefinition& sec,
                                                                uint8_t want,
                                                                uint8_t maxCv) {
@@ -224,7 +220,13 @@ inline ConditionedTrackSelection selectConditionedSourceTracks(const uasf::Secti
         const uint64_t cm = (t.articulation.has_casm_meta ? t.articulation.chord_mute_mask : kMaskAllChords) & kMaskAllChords;
         const uint16_t nm = static_cast<uint16_t>(
             (t.articulation.has_casm_meta ? t.articulation.note_mute_mask : kMaskAllNotes) & kMaskAllNotes);
-        byDest[ch].push_back({i, ch, t.midi_channel, cm, nm, noteCount});
+        cv_detail::TrackRankKey rk{};
+        rk.chord_mask = cm;
+        rk.note_mask = nm;
+        rk.note_count = noteCount;
+        rk.src_ch = t.midi_channel;
+        rk.order = i;
+        byDest[ch].push_back({i, ch, rk});
     }
 
     for (const auto& [ch, group] : byDest) {
@@ -232,7 +234,7 @@ inline ConditionedTrackSelection selectConditionedSourceTracks(const uasf::Secti
         bool disjoint = false;
         for (size_t i = 0; i < group.size() && !disjoint; ++i) {
             for (size_t j = i + 1; j < group.size(); ++j) {
-                if ((group[i].chord_mask & group[j].chord_mask) == 0) {
+                if ((group[i].rank.chord_mask & group[j].rank.chord_mask) == 0) {
                     disjoint = true;
                     break;
                 }
@@ -261,7 +263,8 @@ inline ConditionedTrackSelection selectConditionedSourceTracks(const uasf::Secti
     auto compatibleWithAll = [](const ConditionedTrackCandidate& cand,
                                 const std::vector<ConditionedTrackCandidate>& kept) noexcept {
         for (const auto& ex : kept) {
-            if ((cand.chord_mask & ex.chord_mask) == 0 || (cand.note_mask & ex.note_mask) == 0) {
+            if (cv_detail::areMasksMutuallyExclusive(cand.rank.chord_mask, cand.rank.note_mask,
+                                                     ex.rank.chord_mask, ex.rank.note_mask)) {
                 return false;
             }
         }
@@ -269,27 +272,11 @@ inline ConditionedTrackSelection selectConditionedSourceTracks(const uasf::Secti
     };
     auto betterDirect = [familyMask](const ConditionedTrackCandidate& a,
                                      const ConditionedTrackCandidate& b) noexcept {
-        const int famA = std::popcount(a.chord_mask & familyMask);
-        const int famB = std::popcount(b.chord_mask & familyMask);
-        if (famA != famB) return famA > famB;
-        const int nmA = std::popcount(static_cast<unsigned>(a.note_mask));
-        const int nmB = std::popcount(static_cast<unsigned>(b.note_mask));
-        if (nmA != nmB) return nmA > nmB;
-        if (a.note_count != b.note_count) return a.note_count > b.note_count;
-        if (a.src_ch != b.src_ch) return a.src_ch < b.src_ch;
-        return a.index < b.index;
+        return cv_detail::betterForFamilyKey(a.rank, b.rank, familyMask);
     };
     auto betterFold = [](const ConditionedTrackCandidate& a,
                          const ConditionedTrackCandidate& b) noexcept {
-        const int cmA = std::popcount(a.chord_mask);
-        const int cmB = std::popcount(b.chord_mask);
-        if (cmA != cmB) return cmA > cmB;
-        const int nmA = std::popcount(static_cast<unsigned>(a.note_mask));
-        const int nmB = std::popcount(static_cast<unsigned>(b.note_mask));
-        if (nmA != nmB) return nmA > nmB;
-        if (a.note_count != b.note_count) return a.note_count > b.note_count;
-        if (a.src_ch != b.src_ch) return a.src_ch < b.src_ch;
-        return a.index < b.index;
+        return cv_detail::betterForSingleCvMajorKey(a.rank, b.rank);
     };
 
     for (const auto& [ch, group] : byDest) {
@@ -297,18 +284,18 @@ inline ConditionedTrackSelection selectConditionedSourceTracks(const uasf::Secti
         std::vector<ConditionedTrackCandidate> direct;
         std::vector<ConditionedTrackCandidate> fold;
         for (const auto& cand : group) {
-            if (cand.chord_mask == 0 || cand.note_mask == 0) {
+            if (cand.rank.chord_mask == 0 || cand.rank.note_mask == 0) {
                 ++sel.tracks_excluded_by_mask;
                 continue;
             }
-            if ((cand.chord_mask & familyMask) != 0) {
+            if ((cand.rank.chord_mask & familyMask) != 0) {
                 direct.push_back(cand);
             } else if (maxCv == 2) {
-                if ((cand.chord_mask & (kMaskMajor | kMaskMinor)) != 0) {
+                if ((cand.rank.chord_mask & (kMaskMajor | kMaskMinor)) != 0) {
                     ++sel.tracks_excluded_by_mask;
                 } else {
-                    const bool dimOnly = (cand.chord_mask & kMaskDim) != 0 &&
-                                         (cand.chord_mask & (kMaskDom7 | kMaskSus | kMaskOther)) == 0;
+                    const bool dimOnly = (cand.rank.chord_mask & kMaskDim) != 0 &&
+                                         (cand.rank.chord_mask & (kMaskDom7 | kMaskSus | kMaskOther)) == 0;
                     if ((dimOnly ? uint8_t{2} : uint8_t{1}) == want) {
                         fold.push_back(cand);
                     } else {

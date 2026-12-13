@@ -777,18 +777,29 @@ int main() {
              maxSimultaneousVoices(r_chug.notes) == 3 &&
              !hasSamePitchOverlap(r_chug.notes));
 
-        // 10b. True same-tick duplicate pitch still deduplicates and increments guitar_voices_trimmed
+        // 10b. True same-tick duplicate pitch deduplicates keeping higher velocity, tie-breaking longer duration (P3)
         const std::vector<NoteSpan> same_tick_dup = {
-            {0, 240, 52, 50, false},
-            {0, 480, 52, 55, false}, // true simultaneous duplicate pitch 52 at tick 0
+            {0, 240, 52, 40, false}, // lower vel (40 -> mapped lower) -> dropped
+            {0, 120, 52, 60, false}, // higher vel (60), shorter dur -> dropped on duration tie-break
+            {0, 480, 52, 60, false}, // higher vel (60), longest dur -> KEPT!
             {0, 480, 59, 50, false},
             {60, 240, 52, 50, false} // rapid re-pick at tick 60 -> must be preserved!
         };
         const auto r_dup = sanitizeMegaVoiceTrack(
             same_tick_dup, 63, 120, 30, "MegaDist", TrackRole::Chord, gtr_casm, rock_opt);
-        TEST("M3-1: true same-tick duplicate deduplicates (trimmed=1) while rapid re-pick survives with 0 overlaps",
+        uint8_t kept_t0_p52_vel = 0;
+        uint32_t kept_t0_p52_off = 0;
+        for (const auto& n : r_dup.notes) {
+            if (n.on_tick == 0 && n.pitch == 52) {
+                kept_t0_p52_vel = n.vel;
+                kept_t0_p52_off = n.off_tick;
+            }
+        }
+        TEST("M3-1 P3: true same-tick duplicate keeps higher vel & longer dur (trimmed=2) while rapid re-pick survives",
              r_dup.notes.size() == 3 &&
-             r_dup.stats.guitar_voices_trimmed == 1 &&
+             r_dup.stats.guitar_voices_trimmed == 2 &&
+             kept_t0_p52_vel == detail::mapMegaVoiceVelocity(60) &&
+             kept_t0_p52_off == 60 &&
              !hasSamePitchOverlap(r_dup.notes) &&
              maxSimultaneousVoices(r_dup.notes) <= 6);
 
@@ -809,11 +820,68 @@ int main() {
         TEST("M3-1: genuine 7-note simultaneous strum enforces 6-string cap fail-closed (trimmed=1, lowest + top 5)",
              r_seven.notes.size() == 6 &&
              r_seven.stats.guitar_voices_trimmed == 1 &&
+             r_seven.stats.guitar_voices_choked == 0 &&
              maxSimultaneousVoices(r_seven.notes) == 6 &&
              kept7 == std::set<uint8_t>({40, 48, 52, 55, 59, 64}));
 
-        // 10d. Ringing chord + new strum chokes oldest ringing strings instead of deleting new notes
-        //      (tested both across clusters at tick 240 AND inside 60 ms window at tick 48!)
+        // 10c-ii. Round-1 P2-b Regression: Humanized 7-pitch down-strum spread across 35 ms
+        //         MUST keep bass at FULL duration [0..480] + top 5 pitches, trimming 1 middle voice!
+        SanitizeOptions std_opt{};
+        std_opt.ppqn = 480;
+        std_opt.tempo_mpqn = 500000; // 120 BPM -> 60 ms = 57 ticks (30 ticks <= 57 ticks)
+        const std::vector<NoteSpan> humanized_seven = {
+            {0,  480, 52, 55, false},
+            {5,  480, 57, 55, false},
+            {10, 480, 62, 55, false},
+            {15, 480, 64, 55, false},
+            {20, 480, 67, 55, false},
+            {25, 480, 71, 55, false},
+            {30, 480, 76, 55, false}
+        };
+        const auto r_hum7 = sanitizeMegaVoiceTrack(
+            humanized_seven, 63, 120, 21, "AcGuitar", TrackRole::Chord, gtr_casm, std_opt);
+        std::set<uint8_t> kept_hum7;
+        uint32_t bass_p52_off = 0;
+        for (const auto& n : r_hum7.notes) {
+            kept_hum7.insert(n.pitch);
+            if (n.pitch == 52) bass_p52_off = n.off_tick;
+        }
+        TEST("M3-1 P2-b: humanized 7-pitch down-strum keeps full-duration bass p52 + top 5, trims middle p57 (trimmed=1)",
+             r_hum7.notes.size() == 6 &&
+             r_hum7.stats.guitar_voices_trimmed == 1 &&
+             r_hum7.stats.guitar_voices_choked == 0 &&
+             bass_p52_off == 480 &&
+             kept_hum7 == std::set<uint8_t>({52, 62, 64, 67, 71, 76}) &&
+             maxSimultaneousVoices(r_hum7.notes) == 6 &&
+             !hasSamePitchOverlap(r_hum7.notes));
+
+        // Wide 27-st humanized 7-pitch down-strum (p52[0]..p79[30]): span-folds cleanly and trims 1 middle voice
+        // with ALL 6 surviving strings retaining full duration 480 (never chopping bass to a 30-tick stub!).
+        const std::vector<NoteSpan> humanized_seven_wide = {
+            {0,  480, 52, 55, false},
+            {5,  480, 57, 55, false},
+            {10, 480, 62, 55, false},
+            {15, 480, 67, 55, false},
+            {20, 480, 71, 55, false},
+            {25, 480, 76, 55, false},
+            {30, 480, 79, 55, false}
+        };
+        const auto r_hum7w = sanitizeMegaVoiceTrack(
+            humanized_seven_wide, 63, 120, 21, "AcGuitar", TrackRole::Chord, gtr_casm, std_opt);
+        bool all_full_dur = (r_hum7w.notes.size() == 6);
+        for (const auto& n : r_hum7w.notes) {
+            if (n.off_tick != 480) all_full_dur = false;
+        }
+        TEST("M3-1 P2-b: wide 27-st humanized 7-pitch down-strum keeps all 6 surviving strings full duration (trimmed=1, choked=0)",
+             all_full_dur &&
+             r_hum7w.stats.guitar_span_folded >= 1 &&
+             r_hum7w.stats.guitar_voices_trimmed == 1 &&
+             r_hum7w.stats.guitar_voices_choked == 0 &&
+             maxSimultaneousVoices(r_hum7w.notes) == 6 &&
+             !hasSamePitchOverlap(r_hum7w.notes));
+
+        // 10d. Cross-cluster ringing chord + new strum chokes oldest ringing strings and increments
+        //      guitar_voices_choked > 0 without deleting new notes!
         const std::vector<NoteSpan> ring_and_strum = {
             {0, 960, 40, 50, false},
             {0, 960, 47, 50, false},
@@ -832,36 +900,14 @@ int main() {
             if (n.on_tick == 0 && n.off_tick == 240) ++choked_old;
             if (n.on_tick == 240 && n.off_tick == 960) ++intact_new;
         }
-        TEST("M3-1: ringing 4-note chord + new 4-note strum chokes 2 oldest ringing strings, keeps all 8 notes (0 trimmed)",
+        TEST("M3-1 P2-b: cross-cluster sustained chord + new strum chokes 2 oldest strings (choked=2, trimmed=0, all 8 kept)",
              r_ring.notes.size() == 8 &&
              r_ring.stats.guitar_voices_trimmed == 0 &&
+             r_ring.stats.guitar_voices_choked == 2 &&
              choked_old == 2 &&
              intact_new == 4 &&
              maxSimultaneousVoices(r_ring.notes) == 6 &&
              !hasSamePitchOverlap(r_ring.notes));
-
-        const std::vector<NoteSpan> fast_ring_and_strum = {
-            {0, 480, 40, 50, false},
-            {0, 480, 47, 50, false},
-            {0, 480, 52, 50, false},
-            {0, 480, 56, 50, false},
-            {48, 480, 43, 52, false},
-            {48, 480, 50, 52, false},
-            {48, 480, 55, 52, false},
-            {48, 480, 59, 52, false}
-        };
-        const auto r_fast_ring = sanitizeMegaVoiceTrack(
-            fast_ring_and_strum, 63, 120, 21, "AcGuitar", TrackRole::Chord, gtr_casm, rock_opt);
-        uint32_t fast_choked = 0;
-        for (const auto& n : r_fast_ring.notes) {
-            if (n.on_tick == 0 && n.off_tick == 48) ++fast_choked;
-        }
-        TEST("M3-1: ringing chord + new strum inside 60 ms window chokes oldest ringing strings (all 8 kept, <=6 voices)",
-             r_fast_ring.notes.size() == 8 &&
-             r_fast_ring.stats.guitar_voices_trimmed == 0 &&
-             fast_choked == 2 &&
-             maxSimultaneousVoices(r_fast_ring.notes) == 6 &&
-             !hasSamePitchOverlap(r_fast_ring.notes));
 
         // 10e. MegaVoice FX key stripping (>= C7 / < 36) remains intact alongside retrigger preservation
         const std::vector<NoteSpan> chug_with_fx = {
@@ -878,6 +924,64 @@ int main() {
              r_fx.notes.size() == 2 &&
              r_fx.notes[0].off_tick == 60 &&
              !hasSamePitchOverlap(r_fx.notes));
+
+        // 10f. Round-1 P2-b 20,000-case deterministic PRNG fuzz invariant check:
+        //      0 same-pitch overlaps, 0 inverted notes (off_tick <= on_tick), 0 cases > 6 simultaneous voices,
+        //      and exact note conservation across 20,000 randomized guitar inputs!
+        {
+            uint64_t rng = 0x5EED1234CAFEBEEFULL;
+            auto nextU32 = [&rng]() -> uint32_t {
+                rng ^= rng >> 12;
+                rng ^= rng << 25;
+                rng ^= rng >> 27;
+                return static_cast<uint32_t>((rng * 0x2545F4914F6CDD1DULL) >> 32);
+            };
+
+            uint32_t overlap_fails = 0;
+            uint32_t inverted_fails = 0;
+            uint32_t poly_fails = 0;
+            uint32_t conservation_fails = 0;
+
+            for (uint32_t iter = 0; iter < 20000; ++iter) {
+                CasmTrackView fcasm{};
+                fcasm.has_casm = true;
+                fcasm.ntr = 2;
+                fcasm.ntt = static_cast<uint8_t>(nextU32() % 3u);
+
+                SanitizeOptions fopt{};
+                fopt.ppqn = 480;
+                fopt.tempo_mpqn = 350000u + (nextU32() % 300000u);
+
+                const uint32_t n_notes = 1u + (nextU32() % 18u);
+                std::vector<NoteSpan> fuzz_notes;
+                fuzz_notes.reserve(n_notes);
+                for (uint32_t k = 0; k < n_notes; ++k) {
+                    const uint32_t bucket = nextU32() % 4u;
+                    const uint32_t on = (bucket == 0) ? (nextU32() % 40u)
+                                      : (bucket == 1) ? ((nextU32() % 4u) * 30u)
+                                      : (nextU32() % 480u);
+                    const uint32_t dur = 1u + (nextU32() % 360u);
+                    const uint8_t pitch = static_cast<uint8_t>(40u + (nextU32() % 36u)); // inside guitar range
+                    const uint8_t vel = static_cast<uint8_t>(22u + (nextU32() % 42u));   // Zone 1 normal playable
+                    fuzz_notes.push_back({on, on + dur, pitch, vel, false});
+                }
+
+                const auto rf = sanitizeMegaVoiceTrack(
+                    fuzz_notes, 63, 120, 21, "FuzzGtr", TrackRole::Chord, fcasm, fopt);
+
+                if (hasSamePitchOverlap(rf.notes)) ++overlap_fails;
+                for (const auto& n : rf.notes) {
+                    if (n.off_tick <= n.on_tick) { ++inverted_fails; break; }
+                }
+                if (maxSimultaneousVoices(rf.notes) > 6u) ++poly_fails;
+                if (rf.notes.size() + rf.stats.guitar_voices_trimmed != fuzz_notes.size()) {
+                    ++conservation_fails;
+                }
+            }
+
+            TEST("M3-1 P2-b 20k-case fuzz: 0 same-pitch overlaps, 0 inverted notes, 0 >6-voice violations, exact conservation",
+                 overlap_fails == 0 && inverted_fails == 0 && poly_fails == 0 && conservation_fails == 0);
+        }
     }
 
     std::printf("\n%d passed, %d failed\n", passes, failures);

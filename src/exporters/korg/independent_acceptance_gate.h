@@ -85,6 +85,7 @@ struct GateReport {
     uint32_t dim7_rhythmic_or_density_collapsed = 0;
     uint32_t dim7_mixed_collapsed = 0;
     uint32_t dim7_empty_output_collapsed = 0;
+    uint32_t dim7_tracks_excluded_by_conflict = 0;
 };
 
 namespace gate_detail {
@@ -124,7 +125,9 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
             const auto m = srcFp[i];
             srcFp[i] = srcFpRaw[i];
             srcFp[i].cv_index = 0;
-            srcFp[i].tracks_total = m.tracks_total; srcFp[i].tracks_excluded_by_mask = m.tracks_excluded_by_mask;
+            srcFp[i].tracks_total = m.tracks_total;
+            srcFp[i].tracks_excluded_by_mask = m.tracks_excluded_by_mask;
+            srcFp[i].tracks_excluded_by_conflict = m.tracks_excluded_by_conflict;
             ++R.matched_fallback_sections;
             if (!builtCommonRefUncond) {
                 srcFpCommonRefUncond = fingerprintSourceCommonReference(*in.source, 0);
@@ -135,8 +138,12 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
                 srcFpCommonRef[i].cv_index = 0;
                 srcFpCommonRef[i].tracks_total = m.tracks_total;
                 srcFpCommonRef[i].tracks_excluded_by_mask = m.tracks_excluded_by_mask;
+                srcFpCommonRef[i].tracks_excluded_by_conflict = m.tracks_excluded_by_conflict;
             }
         }
+    for (const auto& f : srcFp) {
+        R.dim7_tracks_excluded_by_conflict += f.tracks_excluded_by_conflict;
+    }
 
     // 1 source_event_conservation (+ non-circular identity)
     {
@@ -300,7 +307,8 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
            << ", drivers: pitch_only=" << col.pitch_only_collapsed_pairs
            << ", rhythmic_or_density=" << col.rhythmic_or_density_collapsed_pairs
            << ", mixed=" << col.mixed_collapsed_pairs
-           << ", empty_output=" << col.empty_output_collapsed_pairs << "]";
+           << ", empty_output=" << col.empty_output_collapsed_pairs
+           << ", tracks_excluded_by_conflict=" << R.dim7_tracks_excluded_by_conflict << "]";
         setv(D[6], col.collapsed_pairs ? "FAIL" : "PASS", m7.str());
     }
     // 8 chord_variation_fidelity (CCR-02/04: also catches minor-3rd-in-CV1 collapse on Major v1cv1..v4cv1)
@@ -545,7 +553,8 @@ inline std::string formatGateJson(const GateReport& r) {
       << ", \"pitchOnlyCollapsed\": " << r.dim7_pitch_only_collapsed
       << ", \"rhythmicOrDensityCollapsed\": " << r.dim7_rhythmic_or_density_collapsed
       << ", \"mixedCollapsed\": " << r.dim7_mixed_collapsed
-      << ", \"emptyOutputCollapsed\": " << r.dim7_empty_output_collapsed << "},\n"
+      << ", \"emptyOutputCollapsed\": " << r.dim7_empty_output_collapsed
+      << ", \"tracksExcludedByConflict\": " << r.dim7_tracks_excluded_by_conflict << "},\n"
       << "  \"rejectReasons\": [";
     for (size_t i = 0; i < r.reject_reasons.size(); ++i) o << (i ? ", " : "") << "\"" << esc(r.reject_reasons[i]) << "\"";
     o << "],\n  \"sectionPairs\": [";

@@ -619,6 +619,32 @@ int main() {
                  plan.clashes_prevented == 5 &&
                  plan.shadowed_tracks_dropped == 5);
         }
+
+        // 14f. Round-1 P1 + P2-a Regression: plain-Major bit (1ULL << 0) MUST outrank non-plain-Maj
+        //      (kMaskAllChords & ~1ULL) in BOTH planSingleCvMajor() AND planSectionCvs() v1cv1!
+        {
+            const TrackDefinition tdNonPlainMaj = makeTrackDefWithNotes(2, 2);
+            const TrackDefinition tdPlainMaj = makeTrackDefWithNotes(3, 16);
+            SectionTrackInput tA = makeTrack(2, kAcc4, kMaskAllChords & ~1ULL, kMaskAllNotes); // muted on plain Maj!
+            tA.track = &tdNonPlainMaj;
+            SectionTrackInput tB = makeTrack(3, kAcc4, 1ULL << 0, kMaskAllNotes);              // active on plain Maj!
+            tB.track = &tdPlainMaj;
+
+            const std::vector<SectionTrackInput> inputsAB = {tA, tB};
+            const std::vector<SectionTrackInput> inputsBA = {tB, tA};
+            const auto singleAB = planSingleCvMajor(SectionType::Main1, "Main A", inputsAB, "v1cv1");
+            const auto singleBA = planSingleCvMajor(SectionType::Main1, "Main A", inputsBA, "v1cv1");
+            const auto multiAB  = planSectionCvs(SectionType::Main1, "Main A", inputsAB);
+            const auto multiBA  = planSectionCvs(SectionType::Main1, "Main A", inputsBA);
+
+            TEST("M3-1 P1/P2-a: plain-Major (bit 0) beats (kMaskAllChords & ~1) in both planSingleCvMajor and planSectionCvs cv1",
+                 verifyPlanInvariants(singleAB) && verifyPlanInvariants(singleBA) &&
+                 verifyPlanInvariants(multiAB) && verifyPlanInvariants(multiBA) &&
+                 bucketContainsSrc(singleAB.buckets[0], 3) && !bucketContainsSrc(singleAB.buckets[0], 2) &&
+                 bucketContainsSrc(singleBA.buckets[0], 3) && !bucketContainsSrc(singleBA.buckets[0], 2) &&
+                 bucketContainsSrc(multiAB.buckets[0], 3) && !bucketContainsSrc(multiAB.buckets[0], 2) &&
+                 bucketContainsSrc(multiBA.buckets[0], 3) && !bucketContainsSrc(multiBA.buckets[0], 2));
+        }
     }
 
     std::printf("\n%d passed, %d failed\n", passes, failures);

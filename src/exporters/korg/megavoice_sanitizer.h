@@ -99,6 +99,7 @@ struct SanitizeStats {
     uint32_t vel_reshaped_notes    = 0;  // notes whose velocity was re-curved
     uint32_t muted_gates_clamped   = 0;  // vel 65..90 gates shortened <= 1/16
     uint32_t guitar_voices_trimmed = 0;  // excess >6 simultaneous voices pruned on NTR=2
+    uint32_t guitar_voices_choked  = 0;  // earlier sustained voices shortened (off_tick = new_on_tick) on NTR=2
     uint32_t guitar_span_folded    = 0;  // notes folded within <=24 st fretboard span
     bool     guitar_mode_candidate = false;
     double   normal_zone_rms_vel   = 0.0; // post-sanitize mean vel of source [21..64] (excludes Zone 0 fret-noise 1..20)
@@ -435,17 +436,24 @@ inline void applySff2GuitarTranslator(std::vector<TrackedNote>& items,
         if (it.note.off_tick > max_end_tick) max_end_tick = it.note.off_tick;
     }
 
-    // 1. Detect strum clusters (adjacent on_tick deltas <= 60 ms).
+    // 1. Detect strum clusters anchored to cluster start (total strum span <= 60 ms).
     struct ClusterRange { size_t begin; size_t end; };
     std::vector<ClusterRange> clusters;
     size_t c_start = 0;
     for (size_t i = 1; i < items.size(); ++i) {
-        if (items[i].note.on_tick - items[i - 1].note.on_tick > strum_window) {
+        if (items[i].note.on_tick - items[c_start].note.on_tick > strum_window) {
             clusters.push_back({c_start, i});
             c_start = i;
         }
     }
     clusters.push_back({c_start, items.size()});
+
+    auto betterSameTickDup = [](const NoteSpan& cand, const NoteSpan& prev) noexcept {
+        if (cand.vel != prev.vel) return cand.vel > prev.vel;
+        const uint32_t cand_dur = cand.off_tick - cand.on_tick;
+        const uint32_t prev_dur = prev.off_tick - prev.on_tick;
+        return cand_dur >= prev_dur;
+    };
 
     // 2. Per-cluster: (a) fretboard span folding (<= 24 st inside [40, 88]),
     //                 (b) same-pitch deduplication & 6-string cap (<= 6 voices),
@@ -511,13 +519,7 @@ inline void applySff2GuitarTranslator(std::vector<TrackedNote>& items,
             }
         }
 
-        // 2b. Retrigger-safe per-onset same-pitch deduplication & 6-string simultaneous cap
-        //     BEFORE Stroke stagger so step budget & spacing reflect <= 6 surviving simultaneous strings.
-        //     - True same-tick same-pitch duplicates (on_tick equal) deduplicate (keep latest).
-        //     - Rapid same-pitch retriggers (later on_tick > earlier on_tick) preserve BOTH hits and
-        //       clamp the earlier note's off_tick <= later on_tick (zero KSV-010 overlap).
-        //     - > 6 distinct pitches genuinely starting at the exact same onset trim to lowest bass +
-        //       top 5 upper strings.
+        // 2b. Exact same-tick same-pitch deduplication (keep higher velocity, tie-break longer duration).
         size_t g_begin = cr.begin;
         while (g_begin < cr.end) {
             const uint32_t g_tick = items[g_begin].note.on_tick;
@@ -532,9 +534,13 @@ inline void applySff2GuitarTranslator(std::vector<TrackedNote>& items,
                 bool dup = false;
                 for (size_t& u : unique_at_tick) {
                     if (items[u].note.pitch == items[i].note.pitch) {
-                        keep[u] = false;
+                        if (betterSameTickDup(items[i].note, items[u].note)) {
+                            keep[u] = false;
+                            u = i;
+                        } else {
+                            keep[i] = false;
+                        }
                         ++stats.guitar_voices_trimmed;
-                        u = i;
                         dup = true;
                         break;
                     }
@@ -542,33 +548,11 @@ inline void applySff2GuitarTranslator(std::vector<TrackedNote>& items,
                 if (!dup) unique_at_tick.push_back(i);
             }
 
-            if (unique_at_tick.size() > 6) {
-                std::vector<size_t> by_pitch = unique_at_tick;
-                std::stable_sort(by_pitch.begin(), by_pitch.end(), [&](size_t a, size_t b) {
-                    if (items[a].note.pitch != items[b].note.pitch) {
-                        return items[a].note.pitch < items[b].note.pitch;
-                    }
-                    return items[a].note.off_tick > items[b].note.off_tick;
-                });
-
-                std::set<size_t> survivors;
-                survivors.insert(by_pitch.front()); // lowest bass string
-                for (size_t k = 0; k < 5; ++k) {
-                    survivors.insert(by_pitch[by_pitch.size() - 1 - k]); // top 5 upper strings
-                }
-
-                for (size_t idx : unique_at_tick) {
-                    if (survivors.count(idx) == 0) {
-                        keep[idx] = false;
-                        ++stats.guitar_voices_trimmed;
-                    }
-                }
-            }
-
             g_begin = g_end;
         }
 
-        // Clamp rapid same-pitch retriggers within the strum window so earlier note closes at re-pick onset.
+        // 2c. Rapid same-pitch retrigger clamping within the strum window: preserve BOTH hits and
+        //     close the earlier note at the re-pick onset (zero KSV-010 overlap, 0 trimmed).
         for (size_t i = cr.begin; i < cr.end; ++i) {
             if (!keep[i]) continue;
             for (size_t u = cr.begin; u < i; ++u) {
@@ -580,6 +564,49 @@ inline void applySff2GuitarTranslator(std::vector<TrackedNote>& items,
             }
         }
 
+        // 2d. Intra-cluster 6-string cap across simultaneous AND humanized strums (<= 60 ms)
+        //     BEFORE Stroke stagger: whenever > 6 distinct pitches overlap simultaneously at any
+        //     onset inside this cluster, keep lowest pitch (bass root) + top 5 highest pitches
+        //     and trim excess middle voices so humanized 7+ string down-strums never chop bass strings.
+        for (;;) {
+            std::vector<size_t> worst_peak;
+            for (size_t i = cr.begin; i < cr.end; ++i) {
+                if (!keep[i]) continue;
+                const uint32_t tk = items[i].note.on_tick;
+                std::vector<size_t> sounding;
+                for (size_t j = cr.begin; j < cr.end; ++j) {
+                    if (!keep[j]) continue;
+                    if (items[j].note.on_tick <= tk && items[j].note.off_tick > tk) {
+                        sounding.push_back(j);
+                    }
+                }
+                if (sounding.size() > worst_peak.size()) {
+                    worst_peak.swap(sounding);
+                }
+            }
+            if (worst_peak.size() <= 6) break;
+
+            std::stable_sort(worst_peak.begin(), worst_peak.end(), [&](size_t a, size_t b) {
+                if (items[a].note.pitch != items[b].note.pitch) {
+                    return items[a].note.pitch < items[b].note.pitch;
+                }
+                return items[a].note.off_tick > items[b].note.off_tick;
+            });
+
+            std::set<size_t> survivors;
+            survivors.insert(worst_peak.front()); // lowest bass string
+            for (size_t k = 0; k < 5; ++k) {
+                survivors.insert(worst_peak[worst_peak.size() - 1 - k]); // top 5 upper strings
+            }
+
+            for (size_t idx : worst_peak) {
+                if (survivors.count(idx) == 0) {
+                    keep[idx] = false;
+                    ++stats.guitar_voices_trimmed;
+                }
+            }
+        }
+
         // Collect surviving indices for this cluster.
         std::vector<size_t> surv;
         surv.reserve(count);
@@ -587,7 +614,7 @@ inline void applySff2GuitarTranslator(std::vector<TrackedNote>& items,
             if (keep[i]) surv.push_back(i);
         }
 
-        // 2c. Strum monotonicity preservation / Stroke (NTT == 1) collapsed-chord stagger.
+        // 2e. Strum monotonicity preservation / Stroke (NTT == 1) collapsed-chord stagger.
         if (casm.ntt == 1 && surv.size() >= 2) {
             uint32_t first_on = items[surv.front()].note.on_tick;
             uint32_t last_on = items[surv.front()].note.on_tick;
@@ -660,16 +687,21 @@ inline void applySff2GuitarTranslator(std::vector<TrackedNote>& items,
             return !final_keep[idx] || filtered[idx].note.off_tick <= t;
         }), active.end());
 
-        // Deduplicate true same-tick same-pitch duplicates within this onset group.
+        // Deduplicate true same-tick same-pitch duplicates within this onset group
+        // (keep higher velocity, tie-break longer duration).
         std::vector<size_t> incoming;
         incoming.reserve(group_end - pos);
         for (size_t i = pos; i < group_end; ++i) {
             bool dup = false;
             for (size_t& u : incoming) {
                 if (filtered[u].note.pitch == filtered[i].note.pitch) {
-                    final_keep[u] = false;
+                    if (betterSameTickDup(filtered[i].note, filtered[u].note)) {
+                        final_keep[u] = false;
+                        u = i;
+                    } else {
+                        final_keep[i] = false;
+                    }
                     ++stats.guitar_voices_trimmed;
-                    u = i;
                     dup = true;
                     break;
                 }
@@ -719,8 +751,9 @@ inline void applySff2GuitarTranslator(std::vector<TrackedNote>& items,
             }
         }
 
-        // If > 6 voices would sound simultaneously at `t`, first choke the oldest ringing voice(s)
-        // from earlier onsets (`on_tick < t`) rather than deleting new strum notes.
+        // If > 6 voices would sound simultaneously at `t`, choke the oldest ringing voice(s)
+        // from earlier cluster onsets (`on_tick < t`) rather than deleting new strum notes,
+        // and account every choke explicitly in stats.guitar_voices_choked.
         while (active.size() + incoming.size() > 6 && !active.empty()) {
             size_t victim_pos = 0;
             for (size_t j = 1; j < active.size(); ++j) {
@@ -730,7 +763,10 @@ inline void applySff2GuitarTranslator(std::vector<TrackedNote>& items,
             }
             const size_t victim = active[victim_pos];
             if (filtered[victim].note.on_tick < t) {
-                filtered[victim].note.off_tick = std::min(filtered[victim].note.off_tick, t);
+                if (filtered[victim].note.off_tick > t) {
+                    filtered[victim].note.off_tick = t;
+                    ++stats.guitar_voices_choked;
+                }
             } else {
                 final_keep[victim] = false;
                 ++stats.guitar_voices_trimmed;
