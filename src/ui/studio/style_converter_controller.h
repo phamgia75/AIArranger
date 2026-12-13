@@ -87,6 +87,26 @@ inline std::string replaceAllCopy(std::string s, std::string_view from, std::str
     return s;
 }
 
+// Path -> UTF-8 std::string. POSIX: identical to path::string(). Windows: never the narrow ANSI conversion, which
+// throws std::system_error for names outside the active code page (e.g. 夜.stg on a CP1252 system).
+inline std::string pathStr(const std::filesystem::path& p) {
+#ifdef _WIN32
+    const auto u8 = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+#else
+    return p.string();
+#endif
+}
+
+inline std::string pathGenericStr(const std::filesystem::path& p) {
+#ifdef _WIN32
+    const auto u8 = p.generic_u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+#else
+    return p.generic_string();
+#endif
+}
+
 inline std::string toLowerAscii(std::string_view s) {
     std::string out(s);
     for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -94,7 +114,7 @@ inline std::string toLowerAscii(std::string_view s) {
 }
 
 inline bool isYamahaStyleExt(const std::filesystem::path& p) {
-    const std::string ext = toLowerAscii(p.extension().string());
+    const std::string ext = toLowerAscii(pathStr(p.extension()));
     return ext == ".sty" || ext == ".prs" || ext == ".sst" || ext == ".bcs" || ext == ".pcs" || ext == ".fps";
 }
 
@@ -126,11 +146,11 @@ inline std::filesystem::path deriveOutputMidPath(const std::filesystem::path& so
 }
 
 inline bool hasStgExtension(const std::filesystem::path& p) {
-    return toLowerAscii(p.extension().string()) == ".stg";
+    return toLowerAscii(pathStr(p.extension())) == ".stg";
 }
 
 inline bool hasMidExtension(const std::filesystem::path& p) {
-    const std::string ext = toLowerAscii(p.extension().string());
+    const std::string ext = toLowerAscii(pathStr(p.extension()));
     return ext == ".mid" || ext == ".midi";
 }
 
@@ -183,7 +203,7 @@ inline std::filesystem::path makeUniqueSiblingPath(const std::filesystem::path& 
     const uint64_t seq = stagingSequenceCounter().fetch_add(1u, std::memory_order_relaxed);
     const auto ts = std::chrono::steady_clock::now().time_since_epoch().count();
     const long pid = currentProcessIdForStaging();
-    const std::string name = "." + dest.filename().string() + "." + std::string(tag) + "." +
+    const std::string name = "." + pathStr(dest.filename()) + "." + std::string(tag) + "." +
                              std::to_string(pid) + "." + std::to_string(seq) + "." + std::to_string(ts);
     const auto parent = dest.parent_path();
     return parent.empty() ? std::filesystem::path(name) : (parent / name);
@@ -211,9 +231,7 @@ inline bool writeExclusiveStagingFile(
     for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
         candidate = makeUniqueSiblingPath(dest, "tmp");
 #ifdef _WIN32
-        fd = ::_open(candidate.string().c_str(),
-                     _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
-                     _S_IREAD | _S_IWRITE);
+        fd = ::_wopen(candidate.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
 #else
         fd = ::open(candidate.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, static_cast<mode_t>(0600));
 #endif
@@ -247,7 +265,7 @@ inline bool writeExclusiveStagingFile(
         if (rmEc || stillExists) {
             outStagePath = candidate;
             err += " [ROLLBACK_INCOMPLETE: partial or temporary files may remain; retained temp(s): " +
-                   candidate.string() + "; details: remove staged temp " + candidate.string() +
+                   pathStr(candidate) + "; details: remove staged temp " + pathStr(candidate) +
                    " failed (" + (rmEc ? rmEc.message() : std::string("file still exists after remove")) + ")]";
         } else {
             outStagePath.clear();
@@ -324,7 +342,7 @@ inline bool moveExistingToExclusiveBackup(const std::filesystem::path& dest,
             return true;
         }
         if (errno == EEXIST) continue;
-        err = "Cannot create rollback backup for " + dest.filename().string() + ": " + std::string(std::strerror(errno));
+        err = "Cannot create rollback backup for " + pathStr(dest.filename()) + ": " + std::string(std::strerror(errno));
         return false;
 #else
         std::error_code ec;
@@ -342,7 +360,7 @@ inline bool moveExistingToExclusiveBackup(const std::filesystem::path& dest,
                 if (clEc || bakStillExists) {
                     outBackupPath = bak;
                     err += " [ROLLBACK_INCOMPLETE: partial or temporary files may remain; retained backup(s): " +
-                           bak.string() + "; details: remove backup link failed (" +
+                           pathStr(bak) + "; details: remove backup link failed (" +
                            (clEc ? clEc.message() : std::string("file still exists after remove")) + ")]";
                 }
                 return false;
@@ -360,11 +378,11 @@ inline bool moveExistingToExclusiveBackup(const std::filesystem::path& dest,
             outBackupPath = bak;
             return true;
         }
-        err = "Cannot move existing " + dest.filename().string() + " to backup: " + ec.message();
+        err = "Cannot move existing " + pathStr(dest.filename()) + " to backup: " + ec.message();
         return false;
 #endif
     }
-    err = "Exhausted unique backup attempts for " + dest.filename().string();
+    err = "Exhausted unique backup attempts for " + pathStr(dest.filename());
     return false;
 }
 
@@ -378,13 +396,13 @@ inline bool replaceFileAtomic(const std::filesystem::path& src,
         return true;
     }
     const unsigned long code = static_cast<unsigned long>(::GetLastError());
-    err = "MoveFileExW failed for " + dst.filename().string() + " (Win32 error " + std::to_string(code) + ")";
+    err = "MoveFileExW failed for " + pathStr(dst.filename()) + " (Win32 error " + std::to_string(code) + ")";
     return false;
 #else
     std::error_code ec;
     std::filesystem::rename(src, dst, ec);
     if (ec) {
-        err = "rename failed for " + dst.filename().string() + ": " + ec.message();
+        err = "rename failed for " + pathStr(dst.filename()) + ": " + ec.message();
         return false;
     }
     return true;
@@ -401,7 +419,7 @@ inline bool publishStagedFile(const std::filesystem::path& stagePath,
     std::error_code ec;
     if (allowOverwrite) {
         if (!replaceFileAtomic(stagePath, dest, err)) {
-            err = "Cannot publish output file " + dest.filename().string() + ": " + err;
+            err = "Cannot publish output file " + pathStr(dest.filename()) + ": " + err;
             return false;
         }
         return true;
@@ -411,7 +429,7 @@ inline bool publishStagedFile(const std::filesystem::path& stagePath,
     // Atomic no-replace rename (also on FAT/exFAT sticks that lack hard links). EEXIST: someone created dest first.
     if (::renamex_np(stagePath.c_str(), dest.c_str(), RENAME_EXCL) == 0) return true;
     if (errno == EEXIST) {
-        err = "Refused to overwrite existing " + dest.filename().string();
+        err = "Refused to overwrite existing " + pathStr(dest.filename());
         return false;
     }
 #endif
@@ -423,7 +441,7 @@ inline bool publishStagedFile(const std::filesystem::path& stagePath,
         return false;
     }
     if (ec) {
-        err = "Refused to overwrite existing " + dest.filename().string() + " (" + ec.message() + ")";
+        err = "Refused to overwrite existing " + pathStr(dest.filename()) + " (" + ec.message() + ")";
         return false;
     }
     fs::remove(stagePath, rc);
@@ -456,18 +474,18 @@ inline bool publishFileAtomic(const std::filesystem::path& dest, const std::vect
     std::error_code stEc;
     const auto st = fs::symlink_status(dest, stEc);
     if (!stEc && fs::is_directory(st)) {
-        err = "Refused: destination path is a directory: " + dest.string();
+        err = "Refused: destination path is a directory: " + pathStr(dest);
         return false;
     }
     std::error_code tgtEc;
     const auto tgtSt = fs::status(dest, tgtEc);
     if (!tgtEc && fs::is_directory(tgtSt)) {
-        err = "Refused: destination path points to a directory: " + dest.string();
+        err = "Refused: destination path points to a directory: " + pathStr(dest);
         return false;
     }
     fs::path tmp;
     if (!writeExclusiveStagingFile(dest, bytes.data(), bytes.size(), tmp, err)) {
-        if (!tmp.empty()) markRollbackIncomplete(outcome, {tmp.string()});   // staging temp survived its removal
+        if (!tmp.empty()) markRollbackIncomplete(outcome, {pathStr(tmp)});   // staging temp survived its removal
         return false;
     }
     if (!publishStagedFile(tmp, dest, allowOverwrite, err)) {
@@ -477,9 +495,9 @@ inline bool publishFileAtomic(const std::filesystem::path& dest, const std::vect
         const auto exSt = fs::symlink_status(tmp, exEc);
         const bool stillExists = (!exEc && exSt.type() != fs::file_type::not_found);
         if (rc || stillExists) {
-            markRollbackIncomplete(outcome, {tmp.string()});
+            markRollbackIncomplete(outcome, {pathStr(tmp)});
             err += " [ROLLBACK_INCOMPLETE: partial or temporary files may remain; retained temp(s): " +
-                   tmp.string() + "; details: remove staged temp failed (" +
+                   pathStr(tmp) + "; details: remove staged temp failed (" +
                    (rc ? rc.message() : std::string("file still exists after remove")) + ")]";
         }
         return false;
@@ -579,7 +597,7 @@ inline bool publishFilesTransactional(
         // Check duplicate destination paths within this transaction.
         for (size_t j = 0; j < i; ++j) {
             if (samePath(sp.dest, specs[j].dest)) {
-                err = "Refused: duplicate destination path in transactional publish: " + sp.dest.filename().string();
+                err = "Refused: duplicate destination path in transactional publish: " + pathStr(sp.dest.filename());
                 return false;
             }
         }
@@ -587,7 +605,7 @@ inline bool publishFilesTransactional(
         for (const auto& forbidden : forbiddenOverwritePaths) {
             if (!forbidden.empty() && samePath(sp.dest, forbidden)) {
                 err = "Refused: output path would overwrite a protected input or already-published output: " +
-                      sp.dest.filename().string();
+                      pathStr(sp.dest.filename());
                 return false;
             }
         }
@@ -630,17 +648,17 @@ inline bool publishFilesTransactional(
         const bool entryExists = (!lstatEc && lstat.type() != fs::file_type::not_found);
         if (entryExists) {
             if (fs::is_directory(lstat)) {
-                err = "Refused: destination path is an existing directory: " + sp.dest.string();
+                err = "Refused: destination path is an existing directory: " + pathStr(sp.dest);
                 return false;
             }
             std::error_code statEc;
             const auto targetStat = fs::status(sp.dest, statEc);
             if (!statEc && fs::is_directory(targetStat)) {
-                err = "Refused: destination path points to a directory: " + sp.dest.string();
+                err = "Refused: destination path points to a directory: " + pathStr(sp.dest);
                 return false;
             }
             if (!allowOverwrite) {
-                err = "Refused to overwrite existing " + sp.dest.filename().string();
+                err = "Refused to overwrite existing " + pathStr(sp.dest.filename());
                 return false;
             }
         }
@@ -650,7 +668,7 @@ inline bool publishFilesTransactional(
             std::error_code pec;
             const auto pst = fs::status(parent, pec);
             if (!pec && pst.type() != fs::file_type::not_found && !fs::is_directory(pst)) {
-                err = "Refused: parent path exists and is not a directory: " + parent.string();
+                err = "Refused: parent path exists and is not a directory: " + pathStr(parent);
                 return false;
             }
         }
@@ -672,9 +690,9 @@ inline bool publishFilesTransactional(
             const bool stillExists = (!exEc && st.type() != fs::file_type::not_found);
             if (rc || stillExists) {
                 // Retain the path (do not clear sp) and report the surviving temp file honestly.
-                retainedTemps.push_back(sp.string());
+                retainedTemps.push_back(pathStr(sp));
                 cleanupFailures.push_back(
-                    "remove staged temp " + sp.string() + " failed (" +
+                    "remove staged temp " + pathStr(sp) + " failed (" +
                     (rc ? rc.message() : std::string("file still exists after remove")) + ")");
             } else {
                 sp.clear();
@@ -731,7 +749,7 @@ inline bool publishFilesTransactional(
             std::error_code pec;
             fs::create_directories(parent, pec);
             if (pec) {
-                err = "Cannot create output directory " + parent.string() + ": " + pec.message();
+                err = "Cannot create output directory " + pathStr(parent) + ": " + pec.message();
                 std::vector<std::string> retainedTemps;
                 std::vector<std::string> cleanupFailures;
                 cleanupStagedRange(i, retainedTemps, cleanupFailures);
@@ -750,7 +768,7 @@ inline bool publishFilesTransactional(
             // Note: writeExclusiveStagingFile already attempted removal of stagePaths[i], kept
             // stagePaths[i] non-empty if it survived, and appended ROLLBACK_INCOMPLETE + its path.
             // Clean up any earlier staged temp files 0..i-1 as well.
-            if (!stagePaths[i].empty()) markRollbackIncomplete(outcome, {stagePaths[i].string()});
+            if (!stagePaths[i].empty()) markRollbackIncomplete(outcome, {pathStr(stagePaths[i])});
             std::vector<std::string> retainedTemps;
             std::vector<std::string> cleanupFailures;
             cleanupStagedRange(i, retainedTemps, cleanupFailures);
@@ -788,9 +806,9 @@ inline bool publishFilesTransactional(
                     rec.published = false;
                 } else {
                     // Never delete or discard the backup when restoration fails; surface its exact path.
-                    retainedBackups.push_back(rec.backup.string());
-                    rollbackFailures.push_back("restore " + rec.dest.string() +
-                                               " from backup " + rec.backup.string() +
+                    retainedBackups.push_back(pathStr(rec.backup));
+                    rollbackFailures.push_back("restore " + pathStr(rec.dest) +
+                                               " from backup " + pathStr(rec.backup) +
                                                " failed (" + rbErr + ")");
                 }
             } else if (rec.published) {
@@ -799,15 +817,15 @@ inline bool publishFilesTransactional(
                     rbErr = hooks.injectRollbackError(rec.dest, {});
                 }
                 if (!rbErr.empty()) {
-                    retainedTemps.push_back(rec.dest.string());
-                    rollbackFailures.push_back("remove newly published " + rec.dest.string() +
+                    retainedTemps.push_back(pathStr(rec.dest));
+                    rollbackFailures.push_back("remove newly published " + pathStr(rec.dest) +
                                                " failed (" + rbErr + ")");
                 } else {
                     std::error_code rc;
                     fs::remove(rec.dest, rc);
                     if (rc) {
-                        retainedTemps.push_back(rec.dest.string());
-                        rollbackFailures.push_back("remove newly published " + rec.dest.string() +
+                        retainedTemps.push_back(pathStr(rec.dest));
+                        rollbackFailures.push_back("remove newly published " + pathStr(rec.dest) +
                                                    " failed (" + rc.message() + ")");
                     } else {
                         rec.published = false;
@@ -834,12 +852,12 @@ inline bool publishFilesTransactional(
             const bool existsNow = (!lstatEc && lstat.type() != fs::file_type::not_found);
             if (existsNow) {
                 if (fs::is_directory(lstat)) {
-                    err = "Refused: destination path is a directory: " + specs[i].dest.string();
+                    err = "Refused: destination path is a directory: " + pathStr(specs[i].dest);
                     rollbackAll();
                     return false;
                 }
                 if (!moveExistingToExclusiveBackup(specs[i].dest, records[i].backup, err)) {
-                    if (!records[i].backup.empty()) markRollbackIncomplete(outcome, {records[i].backup.string()});
+                    if (!records[i].backup.empty()) markRollbackIncomplete(outcome, {pathStr(records[i].backup)});
                     rollbackAll();
                     return false;
                 }
@@ -866,7 +884,7 @@ inline bool publishFilesTransactional(
         if (rc || stillExists) {
             if (postCommitWarnings != nullptr) {
                 postCommitWarnings->push_back(
-                    "Post-commit backup cleanup left " + rec.backup.string() + " (" +
+                    "Post-commit backup cleanup left " + pathStr(rec.backup) + " (" +
                     (rc ? rc.message() : std::string("file still exists after remove")) + ")");
             }
         } else {
@@ -896,7 +914,7 @@ inline bool sanitizeStem(const std::filesystem::path& relPath, std::string& outS
     }
     std::filesystem::path withoutExt = relPath;
     withoutExt.replace_extension("");
-    const std::string raw = withoutExt.generic_string();
+    const std::string raw = pathGenericStr(withoutExt);
     std::string clean;
     clean.reserve(raw.size() + 4);
     for (unsigned char c : raw) {
@@ -967,6 +985,27 @@ inline bool isSafeOutputLeaf(const std::string& leaf) {
     for (unsigned char c : leaf) {
         if (c == '/' || c == '\\' || c < 0x20u || c == 0x7Fu) return false;
     }
+#ifdef _WIN32
+    // Windows-only rules: forbidden characters (':' would address an NTFS alternate data stream), trailing space/dot
+    // (silently stripped by Win32, so the file would land under a different name), and reserved device names.
+    for (unsigned char c : leaf) {
+        if (c == '<' || c == '>' || c == ':' || c == '"' || c == '|' || c == '?' || c == '*') return false;
+    }
+    if (leaf.back() == ' ' || leaf.back() == '.') return false;
+    // Conservative: a stem ending in space/dot ("name .stg") is trimmed or mis-handled by many Windows shells/tools.
+    const size_t lastDot = leaf.rfind('.');
+    if (lastDot != std::string::npos && lastDot > 0u && (leaf[lastDot - 1u] == ' ' || leaf[lastDot - 1u] == '.')) {
+        return false;
+    }
+    const std::string stem = toLowerAscii(leaf.substr(0, leaf.find('.')));
+    std::string base = stem;
+    while (!base.empty() && base.back() == ' ') base.pop_back();   // "CON .stg" also opens the device
+    if (base == "con" || base == "prn" || base == "aux" || base == "nul") return false;
+    if (base.size() == 4u && (base.compare(0, 3, "com") == 0 || base.compare(0, 3, "lpt") == 0) &&
+        base[3] >= '1' && base[3] <= '9') {
+        return false;
+    }
+#endif
     return true;
 }
 
@@ -1039,10 +1078,7 @@ inline bool probeDestinationNameAliases(const std::filesystem::path& destDir,
     (void)beforeCleanupForTesting;
     (void)identityMismatch;
     const std::string probePath;
-    auto u8 = [](const std::filesystem::path& p) {
-        const auto s8 = p.u8string();
-        return std::string(reinterpret_cast<const char*>(s8.data()), s8.size());
-    };
+    const auto u8 = [](const std::filesystem::path& p) { return pathStr(p); };
     std::vector<std::wstring> wide;
     for (const auto& lp : leafPaths) wide.push_back(lp.filename().wstring());
     for (size_t i = 0; i < wide.size() && ok; ++i) {
@@ -1056,10 +1092,11 @@ inline bool probeDestinationNameAliases(const std::filesystem::path& destDir,
         }
         for (size_t j = 0; j < i; ++j) {
             const int cmp = ::CompareStringOrdinal(wide[j].c_str(), -1, wide[i].c_str(), -1, TRUE);
+            const DWORD cmpErr = ::GetLastError();   // captured before any allocation can reset it
             if (cmp == 0) {
                 ok = false;
                 err = "Refused: cannot compare output names '" + u8(leafPaths[j]) + "' and '" + u8(leafPaths[i]) +
-                      "' (Win32 error " + std::to_string(::GetLastError()) + ")";
+                      "' (Win32 error " + std::to_string(cmpErr) + ")";
                 break;
             }
             if (cmp != CSTR_LESS_THAN && cmp != CSTR_GREATER_THAN) {   // CSTR_EQUAL or anything unexpected
@@ -1086,7 +1123,7 @@ inline bool probeDestinationNameAliases(const std::filesystem::path& destDir,
     std::vector<char> buf(tmpl.begin(), tmpl.end());
     buf.push_back('\0');
     if (::mkdtemp(buf.data()) == nullptr) {   // mkdtemp creates exclusively with mode 0700
-        err = "Refused: cannot create a name-probe folder in " + destDir.string() + ": " + std::strerror(errno);
+        err = "Refused: cannot create a name-probe folder in " + pathStr(destDir) + ": " + std::strerror(errno);
         return false;
     }
     const std::string probePath(buf.data());
@@ -2655,7 +2692,7 @@ private:
                                      ? conv_detail::deriveOutputStgPath(fullPath, req.output_dir)
                                      : conv_detail::deriveOutputMidPath(fullPath, req.output_dir);
             // The primary output keeps the source name verbatim; it only has to be one safe directory entry.
-            if (!conv_detail::isSafeOutputLeaf(itemOut.filename().string())) {
+            if (!conv_detail::isSafeOutputLeaf(conv_detail::pathStr(itemOut.filename()))) {
                 BatchItemSummary item{};
                 item.input_relative_path = relStr;
                 item.ok = false;
