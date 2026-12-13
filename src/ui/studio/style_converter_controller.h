@@ -206,7 +206,13 @@ inline std::filesystem::path makeUniqueSiblingPath(const std::filesystem::path& 
     const std::string name = "." + pathStr(dest.filename()) + "." + std::string(tag) + "." +
                              std::to_string(pid) + "." + std::to_string(seq) + "." + std::to_string(ts);
     const auto parent = dest.parent_path();
-    return parent.empty() ? std::filesystem::path(name) : (parent / name);
+#ifdef _WIN32
+    // path(std::string) would decode `name` with the ANSI code page; it is UTF-8 (pathStr), so decode it as UTF-8.
+    const std::filesystem::path leaf(std::u8string(reinterpret_cast<const char8_t*>(name.data()), name.size()));
+#else
+    const std::filesystem::path leaf(name);
+#endif
+    return parent.empty() ? leaf : (parent / leaf);
 }
 
 inline bool writeExclusiveStagingFile(
