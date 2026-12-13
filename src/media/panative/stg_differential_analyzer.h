@@ -16,6 +16,18 @@ inline constexpr const char* kStgDiffL3Status = "NOT_TESTED";
 inline constexpr bool kStgDiffHardwareVerified = false;
 inline constexpr bool kStgDiffNativeSoundWriteHoldActive = true;
 
+// Explicit adversarial bounds (fail closed through MIDI_PARSE_FAILED or bounded reporting).
+inline constexpr size_t kMaxChannelEventsPerLeaf = 500000;
+inline constexpr size_t kMaxMetaEventsPerLeaf = 250000;
+inline constexpr size_t kMaxSysexEventsPerLeaf = 65536;
+inline constexpr size_t kMaxSelectEventsPerLeaf = 4096;
+inline constexpr size_t kMaxTotalChannelEventsPerSide = 2000000;
+inline constexpr size_t kMaxTotalMetaEventsPerSide = 500000;
+inline constexpr size_t kMaxTotalSysexEventsPerSide = 131072;
+inline constexpr size_t kMaxTotalSelectEventsPerSide = 250000;
+inline constexpr size_t kMaxResourceRefDeltas = 4096;
+inline constexpr size_t kMaxHygieneViolationsStored = 256;
+
 struct StgDiffOptions {
     std::string pairLabel = "unnamed-pair";
     std::string changedProperty;
@@ -142,9 +154,11 @@ struct CvNodeObservation {
     int cvIndex = 1;
     std::string nodePath;
     std::string nodeKind;
-    std::string source; // "node_name", "xml_element", "xml_attr", "implicit_cv1"
+    std::string source; // "node_name", "xml_element", "xml_attr", "chord_table_ref", "smf_track", "implicit_cv1"
     size_t byteSize = 0;
     std::string sha256;
+    bool emptyPlaceholder = false; // True for "smf_track" tracks with no channel/SysEx events (e.g. sparse CV6 gap)
+    bool isReferenceOnly = false;  // True for "chord_table_ref" (CHORD_TABLE/*@cv reference, not a recorded CV)
 };
 
 struct ElementCvSummaryDelta {
@@ -163,6 +177,10 @@ struct CvNodeDelta {
     size_t variantByteSize = 0;
     std::string baselineSha256;
     std::string variantSha256;
+    std::string source; // "node_name", "xml_element", "xml_attr", "chord_table_ref", "smf_track", "implicit_cv1"
+    bool baselineEmptyPlaceholder = false;
+    bool variantEmptyPlaceholder = false;
+    bool isReferenceOnly = false;
 };
 
 struct CvDiff {
@@ -249,6 +267,8 @@ struct ResourceSelectDelta {
 
 struct ResourceRefDiff {
     std::vector<ResourceSelectDelta> deltas;
+    size_t totalDeltaCount = 0;
+    bool deltasTruncated = false;
 };
 
 struct HygieneViolation {
@@ -262,6 +282,8 @@ struct HygieneReport {
     bool nativeSoundWriteHoldActive = kStgDiffNativeSoundWriteHoldActive;
     bool clean = true;
     std::vector<HygieneViolation> violations;
+    size_t totalViolationCount = 0;
+    bool violationsTruncated = false;
 };
 
 // Dimension 8: MIDI & Korg SysEx (F0 42 7F / F0 42 3F) leaf diff
@@ -276,7 +298,10 @@ struct SysexEventDelta {
     std::string korgClass;       // "KORG_SYSEX_F0_42_7F", "KORG_SYSEX_F0_42_3F", "KORG_SYSEX_F0_42_OTHER", "OTHER_SYSEX"
     std::string manufacturerId;  // Structural header manufacturer ID (e.g. "0x42"), never payload dump
     std::string modelOrFormatId; // Structural header format/channel/model byte (e.g. "0x7F" / "0x3F")
-    std::string subtypeId;       // Structural header sub-ID byte when present (e.g. "0x01")
+    std::string subtypeId;          // Structural header sub-ID byte when present (e.g. "0x01" / "0x78")
+    std::string korgHeader;         // Structural Korg header prefix only (e.g. "42 7F 78 06 01"), never payload dump
+    std::string baselineKorgHeader; // Baseline structural Korg header prefix (populated on removed/modified/packetization_changed)
+    std::string variantKorgHeader;  // Variant structural Korg header prefix (populated on added/modified/packetization_changed)
     std::string baselineSha256;
     std::string variantSha256;
     size_t baselineByteSize = 0;
@@ -290,16 +315,38 @@ struct SysexEventDelta {
     size_t changedByteCount = 0;
     std::vector<size_t> changedByteOffsets;
     bool changedByteOffsetsTruncated = false;
+    std::string changedByteOffsetBase = "F0"; // Offset 0 = leading 0xF0 byte of logical SysEx message
 };
 
 struct MidiChannelEventDelta {
-    std::string kind;       // "note_on", "note_off", "cc", "pc", "pitch_bend"
+    std::string kind;       // "note_on", "note_off", "poly_aftertouch", "cc", "pc", "channel_pressure", "pitch_bend"
     std::string changeKind; // "added", "removed"
     size_t trackIdx = 0;
     uint64_t absTick = 0;
     int channel = 0; // 1..16
     int data1 = 0;
     int data2 = 0;
+};
+
+struct MidiPairedControllerDelta {
+    std::string changeKind; // "cc_changed" or "pc_changed"
+    size_t trackIdx = 0;
+    uint64_t absTick = 0;
+    int channel = 0;       // 1..16
+    int controller = -1;   // CC number (0..127) for "cc_changed", -1 for "pc_changed"
+    int baselineValue = 0; // Old CC value (data2) or old Program number (data1)
+    int variantValue = 0;  // New CC value (data2) or new Program number (data1)
+};
+
+// Structural diff for non-tempo/non-timesig/non-EOT SMF meta events (ZERO raw meta text leakage).
+struct MidiMetaEventDelta {
+    std::string changeKind; // "added", "removed"
+    size_t trackIdx = 0;
+    uint64_t absTick = 0;
+    uint8_t metaType = 0;
+    std::string metaTypeHex;         // Structural hex byte label (e.g. "0x59")
+    size_t payloadLength = 0;        // Payload byte length only
+    std::string payloadSha256Prefix; // First 16 hex chars of SHA-256 of meta payload bytes
 };
 
 struct MidiLeafEventDiff {
@@ -312,19 +359,30 @@ struct MidiLeafEventDiff {
     size_t notesRemoved = 0;
     size_t noteOffsAdded = 0;
     size_t noteOffsRemoved = 0;
+    size_t polyAftertouchAdded = 0;
+    size_t polyAftertouchRemoved = 0;
     size_t ccAdded = 0;
     size_t ccRemoved = 0;
     size_t pcAdded = 0;
     size_t pcRemoved = 0;
+    size_t channelPressureAdded = 0;
+    size_t channelPressureRemoved = 0;
     size_t pitchBendAdded = 0;
     size_t pitchBendRemoved = 0;
     std::vector<MidiChannelEventDelta> channelEventDeltas;
     bool channelEventDeltasTruncated = false;
+    std::vector<MidiPairedControllerDelta> pairedControllerDeltas;
+    bool pairedControllerDeltasTruncated = false;
+    size_t metaEventsAdded = 0;
+    size_t metaEventsRemoved = 0;
+    std::vector<MidiMetaEventDelta> metaEventDeltas;
+    bool metaEventDeltasTruncated = false;
 };
 
 struct MidiSysexDiff {
     size_t totalSysexDeltas = 0;
     size_t totalChannelEventDeltas = 0;
+    size_t totalMetaEventDeltas = 0;
     std::vector<MidiLeafEventDiff> leafDiffs;
 };
 
@@ -360,6 +418,7 @@ struct StgDiffSummary {
     size_t resourceRefDiffCount = 0;
     size_t sysexDiffCount = 0;
     size_t midiEventDiffCount = 0;
+    size_t metaEventDiffCount = 0;
 };
 
 struct StgDiffReport {

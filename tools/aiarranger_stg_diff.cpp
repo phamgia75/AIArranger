@@ -745,6 +745,13 @@ void printUsage(std::ostream& os) {
        << "Epistemic status: NF-12A DIFFERENTIAL EVIDENCE ONLY (hardwareVerified=false, l3Status=NOT_TESTED).\n"
        << "NATIVE_SOUND_WRITE_HOLD=ACTIVE (User-bank, forbidden artifacts, and malformed SMF payloads always fail closed).\n"
        << "\n"
+       << "Real Pa5X .stg note:\n"
+       << "  Real Pa5X-saved .stg files currently require --allow-unvalidated (strict mode exits 5),\n"
+       << "  because strict validateNativeStg() expects tick-0 bank/program selects and STAGE v1 r2\n"
+       << "  (plus StyleClip r7 / PadClip r4) pending NF-12A Part D hardware confirmation.\n"
+       << "  With --allow-unvalidated, RootTree parsing, strict SMF parsing, and NATIVE_SOUND_WRITE_HOLD\n"
+       << "  hygiene (User-bank / forbidden artifacts / MIDI_PARSE_FAILED) ALWAYS stay fail-closed.\n"
+       << "\n"
        << "Options:\n"
        << "  --baseline <file.stg>      Baseline .stg file (required, read-only)\n"
        << "  --variant <file.stg>       Variant .stg file (required, read-only)\n"
@@ -754,9 +761,11 @@ void printUsage(std::ostream& os) {
        << "  --json-out <file.json>     Write deterministic JSON evidence report atomically\n"
        << "  --md-out <file.md>         Write concise Markdown evidence report atomically\n"
        << "  --overwrite                Allow atomic replacement of existing output files\n"
-       << "  --allow-unvalidated        Allow inputs that fail strict validateStgBytes() structural checks\n"
-       << "                             (RootTree parse errors and NATIVE_SOUND_WRITE_HOLD hygiene violations\n"
-       << "                              including malformed/truncated SMF STILL fail closed unconditionally)\n"
+       << "  --allow-unvalidated        Required for real Pa5X-saved .stg files; allows inputs that fail\n"
+       << "                             strict validateStgBytes() structural checks (e.g. tick-24 selects,\n"
+       << "                             STAGE v2 r0 / PadClip r3 pending NF-12A Part D confirmation).\n"
+       << "                             RootTree parse errors and NATIVE_SOUND_WRITE_HOLD hygiene violations\n"
+       << "                             including malformed/truncated SMF STILL fail closed unconditionally.\n"
        << "  -h, --help                 Show this help message\n";
 }
 
@@ -902,9 +911,18 @@ int main(int argc, char** argv) {
     // Unconditional fail-closed gate #2: NATIVE_SOUND_WRITE_HOLD fixture hygiene (NEVER bypassable).
     if (!report.hygiene.clean) {
         std::cerr << "Error (fail-closed): NATIVE_SOUND_WRITE_HOLD fixture hygiene BLOCKED ("
-                  << report.hygiene.violations.size() << " finding(s); zero output files written).\n";
+                  << report.hygiene.totalViolationCount << " finding(s)";
+        if (report.hygiene.violationsTruncated) {
+            std::cerr << ", showing first " << report.hygiene.violations.size();
+        }
+        std::cerr << "; zero output files written).\n";
         for (const auto& v : report.hygiene.violations) {
             std::cerr << "  [" << v.side << "][" << v.category << "] " << v.path << ": " << v.detail << "\n";
+        }
+        if (report.hygiene.violationsTruncated &&
+            report.hygiene.totalViolationCount > report.hygiene.violations.size()) {
+            std::cerr << "  ... (" << (report.hygiene.totalViolationCount - report.hygiene.violations.size())
+                      << " additional violation(s) omitted)\n";
         }
         return 4;
     }
