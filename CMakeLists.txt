@@ -337,6 +337,11 @@ foreach(test_file ${EXPORTER_TEST_SRC})
     add_dependencies(${test_name} aiarranger-convert aiarranger-smf-validate)   # the CLI tests run them
     aiarr_add_test(${test_name})
 endforeach()
+if(TARGET test_style_correction_proposer)
+    target_compile_options(test_style_correction_proposer PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Wsign-compare -Wmisleading-indentation -Werror>
+        $<$<CXX_COMPILER_ID:GNU>:-Wno-free-nonheap-object>)
+endif()
 
 # ── Style Studio editing core tests (synthetic styles built in-test) ──
 file(GLOB STYLE_EDIT_TEST_SRC tests/style_edit/*.cpp)
