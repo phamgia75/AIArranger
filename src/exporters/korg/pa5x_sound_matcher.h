@@ -290,6 +290,26 @@ inline const std::vector<Pa5xFactorySoundEntry>& pa5xFactoryCatalog() {
     return kCatalog;
 }
 
+inline std::optional<SoundRef> findPa5xCatalogAddress(int msb, int lsb, int pc, bool is_drum_kit) noexcept {
+    for (const auto& entry : pa5xFactoryCatalog()) {
+        if (entry.is_drum_kit == is_drum_kit &&
+            entry.ref.msb == msb && entry.ref.lsb == lsb && entry.ref.pc == pc) {
+            return entry.ref;
+        }
+    }
+    return std::nullopt;
+}
+
+inline constexpr bool isFallbackLineage(std::string_view kind) noexcept {
+    return kind == kEpistemicGm2FamilyFallback ||
+           kind == matchClassStatusString(MatchClass::ApproximateSameFamily);
+}
+
+inline constexpr const char* sourceFamilyHint(const TrackTimbreProfile& profile) noexcept {
+    return timbreFamilyName(profile.inferred.family != TimbreFamily::Unknown
+                                ? profile.inferred.family : profile.evidence.signal_family);
+}
+
 // ── Sound Match Contracts ────────────────────────────────────────────────────
 
 struct SoundCandidate {
@@ -318,6 +338,28 @@ struct TrackSoundMatch {
     // Per-element mid-style voice override matches (populated when section voice differs from dominant track voice):
     std::map<uasf::SectionType, SoundCandidate> element_candidates;
     std::map<uasf::SectionType, SoundRef>       element_selected;
+
+    const char* lineageKind() const noexcept {
+        if (selected_epistemic_tag == kEpistemicGm2FamilyFallback) return kEpistemicGm2FamilyFallback;
+        if (!selected && selected_match_class != MatchClass::UnsupportedArticulation) {
+            return hasSourceSignalConflict() ? "UNKNOWN_UNVERIFIED" : "UNRESOLVED_LOW_CONFIDENCE";
+        }
+        return matchClassStatusString(selected_match_class);
+    }
+
+    const char* sourceFamilyHint() const noexcept { return quality::sourceFamilyHint(profile); }
+
+    std::optional<SoundRef> targetCatalogAddress() const noexcept {
+        if (!selected) return std::nullopt;
+        const bool is_drum_kit = korg_ch == kDrumCh || korg_ch == kPercCh;
+        return findPa5xCatalogAddress(selected->msb, selected->lsb, selected->pc, is_drum_kit);
+    }
+
+    bool hasSourceSignalConflict() const noexcept { return profile.evidence.signal_conflict; }
+
+    bool isFallbackLandingOnCatalogAddress() const noexcept {
+        return isFallbackLineage(lineageKind()) && targetCatalogAddress().has_value();
+    }
 };
 
 struct SoundMatchOptions {

@@ -2,6 +2,7 @@
 #define AI_ARRANGER_EXPORTERS_KORG_CONVERSION_MANIFEST_H
 
 #include "exporters/korg/genos_to_korg.h"
+#include "exporters/korg/pa5x_sound_matcher.h"
 #include "exporters/korg/sound_map.h"
 
 #include <array>
@@ -9,6 +10,8 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <locale>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -256,6 +259,18 @@ inline void writeJsonStringArray(std::ostringstream& out,
     out << indent << "]";
 }
 
+inline std::string_view lineageKindForStatus(std::string_view status) noexcept {
+    constexpr std::string_view kinds[] = {
+        "EXACT_CATALOG", "VERIFIED_SEMANTIC", "APPROX_SAME_FAMILY",
+        quality::kEpistemicGm2FamilyFallback, "USER_OVERRIDE", "EXPLICIT_SUBSTITUTE",
+        "EXACT", "APPROX", "UNRESOLVED_LOW_CONFIDENCE", "UNSUPPORTED", "UNSUPPORTED_ARTICULATION"
+    };
+    for (const auto kind : kinds) {
+        if (status == kind) return kind;
+    }
+    return "UNKNOWN_UNVERIFIED";
+}
+
 } // namespace manifest_detail
 
 struct ArtifactEntry {
@@ -294,6 +309,11 @@ struct TrackSoundResolution {
     std::string epistemic_tag;
     std::string reason;
     std::string suggested_soundmap_line;
+    std::string_view lineageKind = "UNKNOWN_UNVERIFIED";
+    std::string_view sourceFamilyHint = "Unidentified";
+    std::optional<SoundRef> targetCatalogAddress;
+    bool hasSourceSignalConflict = false;
+    bool isFallbackLandingOnCatalogAddress = false;
 };
 
 struct ConversionManifest {
@@ -353,6 +373,13 @@ struct ConversionManifest {
     std::vector<std::string> warnings;
     std::vector<std::string> reader_warnings;
     std::vector<std::string> quality_diagnostics;
+
+    uint32_t exactCatalogTrackCount = 0;
+    uint32_t verifiedSemanticTrackCount = 0;
+    uint32_t approxSameFamilyTrackCount = 0;
+    uint32_t gm2FallbackTrackCount = 0;
+    uint32_t sourceSignalConflictTrackCount = 0;
+    uint32_t fallbackToCatalogAddressTrackCount = 0;
 };
 
 struct BatchItemSummary {
@@ -433,6 +460,18 @@ inline std::vector<TrackSoundResolution> buildTrackSoundResolutions(const Report
             res.status = "APPROX";
         }
 
+        res.lineageKind = manifest_detail::lineageKindForStatus(res.status);
+        // Rebuild the hint from the report's source selection and label. The full note profile is matcher-side.
+        const auto source = quality::profileTrackTimbre(tr.msb, tr.lsb, tr.pc, tr.name,
+                                                        tr.role, {}, {}, tr.src_ch, tr.korg_ch);
+        res.sourceFamilyHint = quality::sourceFamilyHint(source);
+        res.hasSourceSignalConflict = tr.family_conflict;
+        const bool is_drum_kit = tr.korg_ch == kDrumCh || tr.korg_ch == kPercCh;
+        res.targetCatalogAddress = quality::findPa5xCatalogAddress(tr.target_msb, tr.target_lsb,
+                                                                  tr.target_pc, is_drum_kit);
+        res.isFallbackLandingOnCatalogAddress =
+            quality::isFallbackLineage(res.lineageKind) && res.targetCatalogAddress.has_value();
+
         const std::string cleanName = manifest_detail::sanitizeOneLine(tr.name);
         const std::string yamStr = std::to_string(tr.msb) + "/" + std::to_string(tr.lsb) + "/" + std::to_string(tr.pc);
         if (res.status == "USER_OVERRIDE") {
@@ -490,6 +529,14 @@ inline ConversionManifest buildConversionManifest(
     m.native_sty_binary_verified = false;
     m.artifacts = artifacts;
     m.track_resolutions = buildTrackSoundResolutions(rep);
+    for (const auto& track : m.track_resolutions) {
+        m.exactCatalogTrackCount += track.lineageKind == "EXACT_CATALOG";
+        m.verifiedSemanticTrackCount += track.lineageKind == "VERIFIED_SEMANTIC";
+        m.approxSameFamilyTrackCount += track.lineageKind == "APPROX_SAME_FAMILY";
+        m.gm2FallbackTrackCount += track.lineageKind == quality::kEpistemicGm2FamilyFallback;
+        m.sourceSignalConflictTrackCount += track.hasSourceSignalConflict;
+        m.fallbackToCatalogAddressTrackCount += track.isFallbackLandingOnCatalogAddress;
+    }
 
     m.elements_exported = static_cast<uint32_t>(style.elements.size());
     for (const auto& el : style.elements) m.exported_markers.push_back(el.marker);
@@ -521,6 +568,7 @@ inline ConversionManifest buildConversionManifest(
 inline std::string formatConversionManifestJson(const ConversionManifest& m) {
     using namespace manifest_detail;
     std::ostringstream out;
+    out.imbue(std::locale::classic());
     out << "{\n";
     out << "  \"schema\": " << jsonString(m.schema) << ",\n";
     out << "  \"ok\": " << (m.ok ? "true" : "false") << ",\n";
@@ -597,7 +645,20 @@ inline std::string formatConversionManifestJson(const ConversionManifest& m) {
             out << "      \"score\": " << static_cast<int>(t.score) << ",\n";
             out << "      \"epistemicTag\": " << jsonString(t.epistemic_tag) << ",\n";
             out << "      \"reason\": " << jsonString(t.reason) << ",\n";
-            out << "      \"suggestedSoundmapLine\": " << jsonString(t.suggested_soundmap_line) << "\n";
+            out << "      \"suggestedSoundmapLine\": " << jsonString(t.suggested_soundmap_line) << ",\n";
+            out << "      \"lineageKind\": " << jsonString(t.lineageKind) << ",\n";
+            out << "      \"sourceFamilyHint\": " << jsonString(t.sourceFamilyHint) << ",\n";
+            out << "      \"targetCatalogAddress\": ";
+            if (const auto& address = t.targetCatalogAddress) {
+                out << "{ \"msb\": " << static_cast<int>(address->msb)
+                    << ", \"lsb\": " << static_cast<int>(address->lsb)
+                    << ", \"pc\": " << static_cast<int>(address->pc) << " }";
+            } else {
+                out << "null";
+            }
+            out << ",\n      \"hasSourceSignalConflict\": " << (t.hasSourceSignalConflict ? "true" : "false")
+                << ",\n      \"isFallbackLandingOnCatalogAddress\": "
+                << (t.isFallbackLandingOnCatalogAddress ? "true" : "false") << "\n";
             out << "    }" << (i + 1 < m.track_resolutions.size() ? "," : "") << "\n";
         }
         out << "  ";
@@ -629,7 +690,13 @@ inline std::string formatConversionManifestJson(const ConversionManifest& m) {
     out << "    \"rhythmTracksSwapped\": " << (m.rhythm_tracks_swapped ? "true" : "false") << ",\n";
     out << "    \"rubatoElementsBaked\": " << m.rubato_elements_baked << ",\n";
     out << "    \"crossFamilyContaminations\": " << m.cross_family_contaminations << ",\n";
-    out << "    \"allocationCompromises\": " << m.allocation_compromises << "\n";
+    out << "    \"allocationCompromises\": " << m.allocation_compromises << ",\n";
+    out << "    \"exactCatalogTrackCount\": " << m.exactCatalogTrackCount << ",\n";
+    out << "    \"verifiedSemanticTrackCount\": " << m.verifiedSemanticTrackCount << ",\n";
+    out << "    \"approxSameFamilyTrackCount\": " << m.approxSameFamilyTrackCount << ",\n";
+    out << "    \"gm2FallbackTrackCount\": " << m.gm2FallbackTrackCount << ",\n";
+    out << "    \"sourceSignalConflictTrackCount\": " << m.sourceSignalConflictTrackCount << ",\n";
+    out << "    \"fallbackToCatalogAddressTrackCount\": " << m.fallbackToCatalogAddressTrackCount << "\n";
     out << "  },\n";
 
     out << "  \"warnings\": ";
