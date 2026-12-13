@@ -103,7 +103,7 @@ void addClosedHat(std::vector<float>& buf, uint32_t sr, double onset_s, double a
     const std::size_t start = std::size_t(std::llround(onset_s * double(sr)));
     const std::size_t len = std::size_t(0.065 * double(sr));
     DetRng rng{seed};
-    const double fc = std::min(8200.0, 0.39 * double(sr));
+    const double fc = std::min(8200.0, 0.41 * double(sr));
     Biquad bp = Biquad::bandpass(double(sr), fc, 1.4);
     for (std::size_t i = 0; i < len && start + i < buf.size(); ++i) {
         const double t = double(i) / double(sr);
@@ -478,6 +478,103 @@ void testCoincidenceAndBleedRejection() {
     }
 }
 
+void testMultiSampleRateExactGrid() {
+    constexpr double kBpm = 120.0;
+    constexpr uint32_t kBars = 4;
+    constexpr double kLeadS = 0.25;
+    const double step_s = (60.0 / kBpm) / 4.0;
+    const double bar_s = 16.0 * step_s;
+    const auto exactGrid = makeExactGrid(kBpm, 4, kBars, kLeadS);
+
+    constexpr uint32_t kRates[] = {8000, 11025, 16000, 44100, 48000, 96000, 192000};
+    for (uint32_t sr : kRates) {
+        const bool expectHat = (0.95 * 0.5 * double(sr) > 5500.0);
+        std::vector<float> audio(std::size_t((kLeadS + (kBars + 1) * bar_s) * double(sr)), 0.0f);
+        std::vector<ExpectedHit> truth;
+        uint64_t seed = 6000 + sr;
+
+        for (uint32_t b = 0; b < kBars; ++b) {
+            const double bt = kLeadS + double(b) * bar_s;
+            addKick(audio, sr, bt + 0 * step_s, 0.74);
+            truth.push_back({dsp::kKickMidiPitch, b, 0, true});
+            addKick(audio, sr, bt + 8 * step_s, 0.56);
+            truth.push_back({dsp::kKickMidiPitch, b, 8, true});
+            addKick(audio, sr, bt + 10 * step_s, 0.26);
+            truth.push_back({dsp::kKickMidiPitch, b, 10, false});
+
+            addSnare(audio, sr, bt + 4 * step_s, 0.50, seed++);
+            truth.push_back({dsp::kSnareMidiPitch, b, 4, true});
+            addSnare(audio, sr, bt + 12 * step_s, 0.50, seed++);
+            truth.push_back({dsp::kSnareMidiPitch, b, 12, true});
+
+            if (expectHat) {
+                for (uint32_t s = 0; s < 16; s += 2) {
+                    const bool acc = (s % 4 == 0);
+                    addClosedHat(audio, sr, bt + double(s) * step_s, acc ? 0.34 : 0.15, seed++);
+                    truth.push_back({dsp::kClosedHatMidiPitch, b, s, acc});
+                }
+            }
+        }
+        addKick(audio, sr, kLeadS + double(kBars) * bar_s, 0.74);
+
+        const auto res = dsp::decomposePercussion(audio, sr, exactGrid);
+        CHECK(res.ok && res.complete_bars == kBars);
+        const auto kM = scoreVoice(res.hits, truth, dsp::kKickMidiPitch, 16, kBars);
+        const auto sM = scoreVoice(res.hits, truth, dsp::kSnareMidiPitch, 16, kBars);
+        const auto hM = scoreVoice(res.hits, truth, dsp::kClosedHatMidiPitch, 16, kBars);
+
+        // Verify exact-grid 0-cell lock and |onset_s - ground_truth_s| <= 10 ms across all matched hits.
+        double maxErrMs = 0.0;
+        double worstSignedMs = 0.0;
+        uint8_t worstPitch = 0;
+        uint32_t worstStep = 0;
+        std::size_t exactCellMatches = 0;
+        for (const auto& e : truth) {
+            const double trueOnset = kLeadS + double(e.bar) * bar_s + double(e.step) * step_s;
+            for (const auto& h : res.hits) {
+                if (h.midi_pitch == e.pitch && h.bar == e.bar && h.step == e.step) {
+                    ++exactCellMatches;
+                    const double errMs = (h.onset_s - trueOnset) * 1000.0;
+                    if (std::abs(errMs) > maxErrMs) {
+                        maxErrMs = std::abs(errMs);
+                        worstSignedMs = errMs;
+                        worstPitch = e.pitch;
+                        worstStep = e.step;
+                    }
+                    break;
+                }
+            }
+        }
+        std::printf("sr=%6u exact-grid F1: kick=%.3f snare=%.3f hat=%.3f (expectHat=%d) exactCells=%zu/%zu maxOnsetErr=%.2f ms (signed=%.2f pitch=%u step=%u)\n",
+                    sr, kM.f1, sM.f1, hM.f1, int(expectHat), exactCellMatches, truth.size(), maxErrMs, worstSignedMs, unsigned(worstPitch), worstStep);
+        CHECK(kM.f1 >= 0.95);
+        CHECK(sM.f1 >= 0.95);
+        if (expectHat) {
+            CHECK(hM.f1 >= 0.95);
+        } else {
+            CHECK(res.hat_count == 0);
+        }
+        CHECK(exactCellMatches * 100 >= truth.size() * 95);
+        CHECK(maxErrMs <= 10.0);
+    }
+
+    // Explicit 192 kHz Kick-vs-Snare separation check (0 kicks misclassified as snares).
+    for (uint32_t hiSr : {96000u, 192000u}) {
+        std::vector<float> audio(std::size_t((kLeadS + (kBars + 1) * bar_s) * double(hiSr)), 0.0f);
+        for (uint32_t b = 0; b < kBars; ++b) {
+            const double bt = kLeadS + double(b) * bar_s;
+            addKick(audio, hiSr, bt + 0 * step_s, 0.80);
+            addKick(audio, hiSr, bt + 8 * step_s, 0.80);
+            addTonalChord(audio, hiSr, bt + 4 * step_s, 0.45, 0.22);
+        }
+        const auto res = dsp::decomposePercussion(audio, hiSr, exactGrid);
+        CHECK(res.ok);
+        CHECK(res.kick_count == 2 * kBars);
+        CHECK(res.snare_count == 0);
+        CHECK(res.hat_count == 0);
+    }
+}
+
 void testLowSampleRate8kHz() {
     constexpr uint32_t kSr = 8000;
     constexpr double kBpm = 120.0;
@@ -579,6 +676,7 @@ int main() {
     testPattern44();
     testPattern34();
     testCoincidenceAndBleedRejection();
+    testMultiSampleRateExactGrid();
     testLowSampleRate8kHz();
     testAdversarialBounds();
     if (g_failures != 0) {

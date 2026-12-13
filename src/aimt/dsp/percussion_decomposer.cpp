@@ -12,8 +12,17 @@ namespace ai_arranger::aimt::dsp {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-constexpr std::size_t kFft = 1024;
 constexpr double kEps = 1e-12;
+
+// Power-of-2 FFT size scaled to sample rate so window duration stays ~21-32 ms
+// and bin spacing stays ~31-47 Hz/bin across 8..192 kHz (preserving 30-160 Hz Kick resolution).
+std::size_t selectFftSize(uint32_t sample_rate) {
+    if (sample_rate <= 12000) return 256;
+    if (sample_rate <= 24000) return 512;
+    if (sample_rate <= 50000) return 1024;
+    if (sample_rate <= 100000) return 2048;
+    return 4096;
+}
 
 constexpr double kBaselineSeconds = 0.25;
 constexpr double kKickRefractoryS = 0.075;
@@ -61,11 +70,12 @@ struct BinRange {
     std::size_t count() const { return empty() ? 0 : (hi - lo); }
 };
 
-BinRange makeBinRange(double lo_hz, double hi_hz, uint32_t sample_rate, std::size_t bins, bool round_lo) {
+BinRange makeBinRange(double lo_hz, double hi_hz, uint32_t sample_rate, std::size_t fft_size,
+                      std::size_t bins, bool round_lo) {
     const double nyquist = 0.5 * double(sample_rate);
     const double hi_cap = std::min(hi_hz, 0.95 * nyquist);
     if (!(lo_hz < hi_cap)) return {};
-    const double bin_hz = double(sample_rate) / double(kFft);
+    const double bin_hz = double(sample_rate) / double(fft_size);
     const long raw_lo = round_lo ? std::lround(lo_hz / bin_hz) : long(std::ceil(lo_hz / bin_hz));
     const std::size_t lo = std::clamp<std::size_t>(raw_lo > 1 ? std::size_t(raw_lo) : 1, 1, bins);
     const std::size_t hi = std::min<std::size_t>(bins, std::size_t(std::floor(hi_cap / bin_hz)) + 1);
@@ -129,14 +139,113 @@ double localMax(const std::vector<double>& v, std::size_t idx, std::size_t looka
     return m;
 }
 
-std::vector<CandidatePeak> pickBandPeaks(const std::vector<double>& flux,
+// Local time-domain transient onset refinement around a centered STFT flux peak.
+// Because log-magnitude spectral flux peaks as a transient enters the right half of the
+// Hann window, the true acoustic attack lies near [center - fft/4, center + fft/2 + hop].
+// A band-appropriate 1-pole filter isolates the voice from simultaneous hits, and 1 ms
+// sub-frame energy rise pinpoints the attack within a few milliseconds across 8..192 kHz.
+double refineOnsetSeconds(const std::vector<float>& mono,
+                          uint32_t sample_rate,
+                          std::size_t global_frame,
+                          std::size_t hop,
+                          std::size_t fft_size,
+                          PercussionVoice voice) {
+    const std::size_t mono_n = mono.size();
+    if (mono_n == 0 || sample_rate == 0) return 0.0;
+    const std::size_t center = global_frame * hop;
+    const std::size_t fallback_sample = std::min(mono_n - 1, center + fft_size / 4);
+    const std::size_t back_pad = fft_size / 2 + hop;
+    const std::size_t lo = center > back_pad ? (center - back_pad) : 0;
+    const std::size_t tail_pad = std::max<std::size_t>(1, std::size_t(std::llround(0.010 * double(sample_rate))));
+    const std::size_t hi = std::min(mono_n, center + fft_size / 2 + hop + tail_pad);
+    if (hi <= lo + 2) return double(fallback_sample) / double(sample_rate);
+
+    const std::size_t sub_n = std::max<std::size_t>(1, sample_rate / 1000);  // ~1 ms sub-frames
+    const std::size_t num_subs = (hi - lo) / sub_n;
+    if (num_subs < 3) return double(fallback_sample) / double(sample_rate);
+
+    const std::size_t warmup = std::min(lo, std::size_t(std::llround(0.010 * double(sample_rate))));
+    const std::size_t start_idx = lo - warmup;
+    const std::size_t end_idx = lo + num_subs * sub_n;
+
+    const double sr_d = double(sample_rate);
+    const bool is_lpf = (voice == PercussionVoice::Kick);
+    const double cutoff_hz = (voice == PercussionVoice::Kick)
+                                 ? 200.0
+                                 : (voice == PercussionVoice::Snare ? 500.0 : std::min(3500.0, 0.42 * sr_d));
+    const double a = std::exp(-2.0 * kPi * cutoff_hz / sr_d);
+
+    std::vector<double> sub_e(num_subs, 0.0);
+    double y = 0.0;
+    double prev_x = double(mono[start_idx]);
+    for (std::size_t idx = start_idx; idx < end_idx; ++idx) {
+        const double x = double(mono[idx]);
+        if (is_lpf) {
+            y = (1.0 - a) * x + a * y;
+        } else {
+            y = a * (y + x - prev_x);
+            prev_x = x;
+        }
+        if (idx >= lo) {
+            const std::size_t bin = (idx - lo) / sub_n;
+            sub_e[bin] += y * y;
+        }
+    }
+    for (double& e : sub_e) e /= double(sub_n);
+
+    // Smooth 1 ms sub-frame energy slightly (5 ms for Kick to bridge 50-160 Hz zero-crossings;
+    // 3 ms for Snare to suppress short-window noise variance at 8-11 kHz; 1 ms raw for crisp Hat).
+    const std::size_t smooth_half = (voice == PercussionVoice::Kick) ? 2 : (voice == PercussionVoice::Snare ? 1 : 0);
+    if (smooth_half > 0 && num_subs >= 2 * smooth_half + 1) {
+        std::vector<double> smooth(num_subs, 0.0);
+        for (std::size_t k = 0; k < num_subs; ++k) {
+            const std::size_t wlo = k > smooth_half ? k - smooth_half : 0;
+            const std::size_t whi = std::min(num_subs, k + smooth_half + 1);
+            double s = 0.0;
+            for (std::size_t j = wlo; j < whi; ++j) s += sub_e[j];
+            smooth[k] = s / double(whi - wlo);
+        }
+        sub_e.swap(smooth);
+    }
+
+    // Track running pre-onset floor while ignoring decaying tails, and pick the FIRST genuine
+    // rising crossing above floor + 15% of the local transient peak so mid-body noise spikes
+    // can never pull the onset late.
+    std::size_t peak_idx = 0;
+    for (std::size_t k = 1; k < num_subs; ++k) {
+        if (sub_e[k] > sub_e[peak_idx]) peak_idx = k;
+    }
+    const double peak_e = sub_e[peak_idx];
+    if (!(peak_e > kEps)) return double(fallback_sample) / double(sample_rate);
+
+    double run_min = sub_e[0];
+    std::size_t onset_sub = peak_idx;
+    for (std::size_t k = 1; k <= peak_idx; ++k) {
+        if (sub_e[k] < run_min) {
+            run_min = sub_e[k];
+            continue;
+        }
+        const double thresh = run_min + 0.15 * (peak_e - run_min);
+        if (sub_e[k] >= thresh && sub_e[k] > sub_e[k - 1]) {
+            onset_sub = k;
+            break;
+        }
+    }
+    const std::size_t onset_sample = std::min(mono_n - 1, lo + onset_sub * sub_n);
+    return double(onset_sample) / sr_d;
+}
+
+std::vector<CandidatePeak> pickBandPeaks(const std::vector<float>& mono,
+                                         const std::vector<double>& flux,
                                          const std::vector<double>& energy,
                                          const std::vector<double>& low_ratio,
                                          const std::vector<double>& flatness,
                                          std::size_t f_begin,
                                          std::size_t hop,
+                                         std::size_t fft_size,
                                          uint32_t sample_rate,
                                          double fps,
+                                         PercussionVoice voice,
                                          double refractory_s,
                                          double abs_min_flux,
                                          double rel_peak_frac) {
@@ -177,7 +286,6 @@ std::vector<CandidatePeak> pickBandPeaks(const std::vector<double>& flux,
     const double p98 = percentileOf(raw_peaks, 0.98);
     const double delta_thresh = std::max(abs_min_flux, rel_peak_frac * p98);
     const std::size_t refractory_frames = std::max<std::size_t>(1, std::size_t(std::ceil(refractory_s * fps)));
-    const double lead = double(kFft / 4);
 
     std::vector<CandidatePeak> peaks;
     for (std::size_t i = 0; i < N; ++i) {
@@ -192,7 +300,7 @@ std::vector<CandidatePeak> pickBandPeaks(const std::vector<double>& flux,
         if (!(e_peak > kEps) || !std::isfinite(e_peak)) continue;
 
         const std::size_t global_frame = f_begin + i;
-        const double onset_s = std::max(0.0, double(global_frame * hop) - lead) / double(sample_rate);
+        const double onset_s = refineOnsetSeconds(mono, sample_rate, global_frame, hop, fft_size, voice);
         const CandidatePeak cand{
             i,
             onset_s,
@@ -275,27 +383,27 @@ PercussionDecomposition decomposePercussion(const std::vector<float>& mono,
     if (bar_bounds.size() < 2) return out;
     const uint32_t complete_bars = uint32_t(bar_bounds.size() - 1);
 
-    // Single-pass Hann-windowed STFT (kFft = 1024, hop ~ 5 ms) over the span covering all anchored bars.
+    // Single-pass Hann-windowed STFT (scaled power-of-2 FFT size, hop ~ 5 ms) over the span covering all anchored bars.
+    const std::size_t fft_size = selectFftSize(sample_rate);
     const std::size_t hop = std::max<std::size_t>(1, sample_rate / 200);
     const double fps = double(sample_rate) / double(hop);
     const std::size_t total_frames = (mono.size() + hop - 1) / hop + 1;
-    const std::size_t bins = kFft / 2 + 1;
-    const double lead = double(kFft / 4);
+    const std::size_t bins = fft_size / 2 + 1;
     const std::size_t margin_frames = std::size_t(std::ceil(0.5 * fps)) + 8;
 
-    const std::size_t first_bar_frame = std::size_t(std::max(0.0, bar_bounds.front() * double(sample_rate) + lead) / double(hop));
-    const std::size_t last_bar_frame = std::size_t(std::max(0.0, bar_bounds.back() * double(sample_rate) + lead) / double(hop));
+    const std::size_t first_bar_frame = std::size_t(std::max(0.0, bar_bounds.front() * double(sample_rate)) / double(hop));
+    const std::size_t last_bar_frame = std::size_t(std::max(0.0, bar_bounds.back() * double(sample_rate)) / double(hop));
     const std::size_t f_begin = first_bar_frame > margin_frames ? (first_bar_frame - margin_frames) : 0;
     const std::size_t f_end = std::min(total_frames, last_bar_frame + margin_frames);
     if (f_end <= f_begin + 2) return out;
     const std::size_t N = f_end - f_begin;
 
-    const BinRange kick_bins = makeBinRange(30.0, 160.0, sample_rate, bins, false);
-    const BinRange mid_ref_bins = makeBinRange(160.0, 1200.0, sample_rate, bins, false);
-    const BinRange snare_body_bins = makeBinRange(180.0, 2200.0, sample_rate, bins, false);
-    const BinRange snare_wire_bins = makeBinRange(2000.0, 5500.0, sample_rate, bins, true);
-    const BinRange snare_flat_bins = makeBinRange(1800.0, 5500.0, sample_rate, bins, true);
-    const BinRange hat_bins = makeBinRange(5500.0, 12000.0, sample_rate, bins, false);
+    const BinRange kick_bins = makeBinRange(30.0, 160.0, sample_rate, fft_size, bins, false);
+    const BinRange mid_ref_bins = makeBinRange(160.0, 1200.0, sample_rate, fft_size, bins, false);
+    const BinRange snare_body_bins = makeBinRange(180.0, 2200.0, sample_rate, fft_size, bins, false);
+    const BinRange snare_wire_bins = makeBinRange(2000.0, 5500.0, sample_rate, fft_size, bins, true);
+    const BinRange snare_flat_bins = makeBinRange(1800.0, 5500.0, sample_rate, fft_size, bins, true);
+    const BinRange hat_bins = makeBinRange(5500.0, 12000.0, sample_rate, fft_size, bins, false);
 
     BandFeatures feat;
     feat.f_low.assign(N, 0.0);
@@ -316,28 +424,28 @@ PercussionDecomposition decomposePercussion(const std::vector<float>& mono,
         feat.hat_min_centroid_hz = 5500.0 + 0.25 * std::max(0.0, hi_top - 5500.0);
     }
 
-    std::vector<double> win(kFft);
-    for (std::size_t i = 0; i < kFft; ++i) {
-        win[i] = 0.5 - 0.5 * std::cos(2.0 * kPi * double(i) / double(kFft));
+    std::vector<double> win(fft_size);
+    for (std::size_t i = 0; i < fft_size; ++i) {
+        win[i] = 0.5 - 0.5 * std::cos(2.0 * kPi * double(i) / double(fft_size));
     }
 
-    const double bin_hz = double(sample_rate) / double(kFft);
+    const double bin_hz = double(sample_rate) / double(fft_size);
     const std::size_t mono_n = mono.size();
     std::vector<double> prev_log(bins, 0.0);
     std::vector<double> cur_log(bins, 0.0);
     std::vector<double> cur_pow(bins, 0.0);
-    std::vector<std::complex<double>> buf(kFft);
+    std::vector<std::complex<double>> buf(fft_size);
 
     for (std::size_t lt = 0; lt < N; ++lt) {
         const std::size_t gf = f_begin + lt;
-        const long start = long(gf * hop) - long(kFft / 2);
-        for (std::size_t i = 0; i < kFft; ++i) {
+        const long start = long(gf * hop) - long(fft_size / 2);
+        for (std::size_t i = 0; i < fft_size; ++i) {
             const long k = start + long(i);
             buf[i] = (k >= 0 && std::size_t(k) < mono_n) ? win[i] * double(mono[std::size_t(k)]) : 0.0;
         }
         fft(buf);
         for (std::size_t b = 0; b < bins; ++b) {
-            const double mag = std::abs(buf[b]) / double(kFft);
+            const double mag = std::abs(buf[b]) / double(fft_size);
             cur_pow[b] = mag * mag;
             cur_log[b] = std::log1p(1000.0 * mag);
             if (b >= 1) feat.e_total[lt] += cur_pow[b];
@@ -501,13 +609,16 @@ PercussionDecomposition decomposePercussion(const std::vector<float>& mono,
                     peaks.end());
     };
 
-    auto kick_peaks = pickBandPeaks(kick_flux, feat.e_low, low_ratio, feat.flatness,
-                                    f_begin, hop, sample_rate, fps, kKickRefractoryS, 0.15, 0.14);
-    auto snare_peaks = pickBandPeaks(snare_flux, snare_energy, low_ratio, feat.flatness,
-                                     f_begin, hop, sample_rate, fps, kSnareRefractoryS, 0.12, 0.14);
+    auto kick_peaks = pickBandPeaks(mono, kick_flux, feat.e_low, low_ratio, feat.flatness,
+                                    f_begin, hop, fft_size, sample_rate, fps, PercussionVoice::Kick,
+                                    kKickRefractoryS, 0.15, 0.14);
+    auto snare_peaks = pickBandPeaks(mono, snare_flux, snare_energy, low_ratio, feat.flatness,
+                                     f_begin, hop, fft_size, sample_rate, fps, PercussionVoice::Snare,
+                                     kSnareRefractoryS, 0.12, 0.14);
     auto hat_peaks = feat.has_hat_band
-                         ? pickBandPeaks(hat_flux, feat.e_hi, low_ratio, feat.flatness,
-                                         f_begin, hop, sample_rate, fps, kHatRefractoryS, 0.12, 0.14)
+                         ? pickBandPeaks(mono, hat_flux, feat.e_hi, low_ratio, feat.flatness,
+                                         f_begin, hop, fft_size, sample_rate, fps, PercussionVoice::ClosedHat,
+                                         kHatRefractoryS, 0.12, 0.14)
                          : std::vector<CandidatePeak>{};
     pruneWeakBleed(kick_peaks);
     pruneWeakBleed(snare_peaks);
@@ -534,8 +645,51 @@ PercussionDecomposition decomposePercussion(const std::vector<float>& mono,
         snare_peaks.swap(filtered_snare);
     }
 
-    // Grid-anchored 16th-note quantization across complete consecutive downbeat bars.
+    // Compensate for BeatTracker's fixed 1024-sample STFT early bias at low sample rates (< 24 kHz)
+    // ONLY when bar downbeats consistently precede acoustic onsets by a tight constant lag and
+    // no acoustic onsets align near 0 ms (exact ground-truth BeatGrids are never shifted).
     const uint32_t steps_per_bar = uint32_t(grid.time_sig_num) * kPercStepsPerBeat;
+    if (sample_rate < 24000 && (!kick_peaks.empty() || !snare_peaks.empty())) {
+        const double nominal_step_s = (bar_bounds[1] - bar_bounds[0]) / double(steps_per_bar);
+        const double near_tol_s = 0.25 * nominal_step_s;
+        const double max_tracker_lag_s = std::min(0.95 * nominal_step_s, 0.85 * 1024.0 / double(sample_rate));
+        if (max_tracker_lag_s > near_tol_s) {
+            std::vector<double> anchor_onsets;
+            anchor_onsets.reserve(kick_peaks.size() + snare_peaks.size());
+            for (const auto& p : kick_peaks) anchor_onsets.push_back(p.onset_s);
+            for (const auto& p : snare_peaks) anchor_onsets.push_back(p.onset_s);
+            std::sort(anchor_onsets.begin(), anchor_onsets.end());
+
+            std::size_t near_zero = 0;
+            std::vector<double> lags;
+            lags.reserve(bar_bounds.size());
+            for (double db : bar_bounds) {
+                bool has_near = false;
+                double best_lag = -1.0;
+                for (double o : anchor_onsets) {
+                    const double d = o - db;
+                    if (std::abs(d) <= near_tol_s) {
+                        has_near = true;
+                        break;
+                    }
+                    if (d > near_tol_s && d <= max_tracker_lag_s && (best_lag < 0.0 || d < best_lag)) {
+                        best_lag = d;
+                    }
+                }
+                if (has_near) ++near_zero;
+                else if (best_lag > 0.0) lags.push_back(best_lag);
+            }
+            if (near_zero * 4 < bar_bounds.size() && lags.size() * 4 >= bar_bounds.size() * 3) {
+                const double med_lag = percentileOf(lags, 0.50);
+                const double iqr = percentileOf(lags, 0.75) - percentileOf(lags, 0.25);
+                if (iqr <= 0.015 && bar_bounds.back() + med_lag < duration_s) {
+                    for (double& db : bar_bounds) db += med_lag;
+                }
+            }
+        }
+    }
+
+    // Grid-anchored 16th-note quantization across complete consecutive downbeat bars.
     const uint32_t bar_ticks = uint32_t(grid.time_sig_num) * kPercGridPpqn;
     const uint64_t total_ticks = uint64_t{complete_bars} * uint64_t{bar_ticks};
 
