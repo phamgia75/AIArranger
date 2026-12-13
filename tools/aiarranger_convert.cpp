@@ -49,6 +49,9 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 using namespace ai_arranger;
 using namespace ai_arranger::exporters::korg;
@@ -457,43 +460,244 @@ struct CorrectionCliConfig {
     std::optional<fs::path> output_dir;
 };
 
+std::string resolveProposeFixesStem(const fs::path& inputPath, const std::string& explicitStem) {
+    if (!explicitStem.empty()) return explicitStem;
+    std::string stem;
+    if (sanitizeBatchStem(inputPath.filename(), stem)) return stem;
+    return "style";
+}
+
+// Fail-closed pre-validation of --propose-fixes <dir> before any conversion or output write:
+// rejects empty path, regular files / non-directories, and symlinks at the target path OR any
+// ancestor component (permitting macOS top-level OS symlinks /var, /tmp, /etc only as non-leaf prefixes).
+bool validateAndPrepareProposeFixesDir(const fs::path& rawOutDir, std::string& outError) {
+    if (rawOutDir.empty()) {
+        outError = "invalid flags: --propose-fixes directory must be non-empty";
+        return false;
+    }
+    const fs::path norm = rawOutDir.lexically_normal();
+    if (norm.empty()) {
+        outError = "invalid flags: --propose-fixes directory must be non-empty";
+        return false;
+    }
+
+    fs::path cur;
+    std::vector<fs::path> parts;
+    for (const auto& part : norm) {
+        if (part.empty() || part == ".") continue;
+        parts.push_back(part);
+    }
+    if (parts.empty()) {
+        cur = fs::path(".");
+        std::error_code ec;
+        const auto st = fs::symlink_status(cur, ec);
+        if (ec || st.type() != fs::file_type::directory) {
+            outError = "refused: --propose-fixes target is not a valid directory";
+            return false;
+        }
+        return true;
+    }
+
+    for (size_t i = 0; i < parts.size(); ++i) {
+        cur /= parts[i];
+        if (cur == cur.root_path()) continue;
+        const bool isLeaf = (i + 1u == parts.size());
+        std::error_code ec;
+        const auto st = fs::symlink_status(cur, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) {
+            outError = "cannot inspect --propose-fixes path component: " + ec.message();
+            return false;
+        }
+        if (st.type() == fs::file_type::symlink) {
+#ifdef __APPLE__
+            const std::string g = cur.generic_string();
+            const bool isMacOsSystemRootLink = (!isLeaf && (g == "/var" || g == "/tmp" || g == "/etc"));
+            if (isMacOsSystemRootLink) {
+                continue;
+            }
+#endif
+            outError = isLeaf
+                           ? "refused: --propose-fixes directory must not be a symlink"
+                           : "refused: --propose-fixes path contains a symlinked parent component";
+            return false;
+        }
+        if (st.type() == fs::file_type::not_found) {
+            std::error_code mkEc;
+            fs::create_directory(cur, mkEc);
+            if (mkEc) {
+                outError = "cannot create --propose-fixes directory: " + mkEc.message();
+                return false;
+            }
+            std::error_code reEc;
+            const auto st2 = fs::symlink_status(cur, reEc);
+            if (reEc || st2.type() != fs::file_type::directory) {
+                outError = "refused: created --propose-fixes path is not a regular directory";
+                return false;
+            }
+        } else if (st.type() != fs::file_type::directory) {
+            outError = "refused: --propose-fixes target exists and is not a directory";
+            return false;
+        }
+    }
+
+#ifndef _WIN32
+    const int dirFd = ::open(norm.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dirFd < 0) {
+        outError = "refused: --propose-fixes directory failed O_NOFOLLOW verification: " +
+                   std::string(std::strerror(errno));
+        return false;
+    }
+    ::close(dirFd);
+#endif
+    return true;
+}
+
+bool validateProposeFixesTargetFiles(
+    const fs::path& outDir,
+    const fs::path& inputPath,
+    const std::string& explicitStem,
+    std::string& outError) {
+    const std::string stem = resolveProposeFixesStem(inputPath, explicitStem);
+    const fs::path jsonPath = outDir / (stem + "_correction_proposals.json");
+    const fs::path mdPath = outDir / (stem + "_correction_proposals.md");
+    std::error_code ec1, ec2;
+    const auto st1 = fs::symlink_status(jsonPath, ec1);
+    const auto st2 = fs::symlink_status(mdPath, ec2);
+    if ((!ec1 && (st1.type() == fs::file_type::symlink || st1.type() == fs::file_type::directory)) ||
+        (!ec2 && (st2.type() == fs::file_type::symlink || st2.type() == fs::file_type::directory))) {
+        outError = "refused: --propose-fixes output target is a symlink or directory";
+        return false;
+    }
+    return true;
+}
+
+#ifndef _WIN32
+bool writeAtomicNoFollowInDir(
+    int dirFd,
+    const std::string& fileName,
+    const std::string& content,
+    std::string& outError) {
+    struct stat st{};
+    if (::fstatat(dirFd, fileName.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (S_ISLNK(st.st_mode) || S_ISDIR(st.st_mode)) {
+            outError = "refused: --propose-fixes output target is a symlink or directory";
+            return false;
+        }
+    }
+
+    static std::atomic<uint64_t> seq{0};
+    const long pid = static_cast<long>(::getpid());
+    std::string tmpName;
+    int fd = -1;
+    int lastErr = 0;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        const uint64_t n = seq.fetch_add(1u, std::memory_order_relaxed);
+        tmpName = "." + fileName + ".tmp." + std::to_string(pid) + "." + std::to_string(n);
+        fd = ::openat(dirFd, tmpName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, static_cast<mode_t>(0600));
+        if (fd >= 0) break;
+        lastErr = errno;
+        if (lastErr != EEXIST && lastErr != ELOOP) break;
+    }
+    if (fd < 0) {
+        outError = "cannot create staging file for correction proposal output: " +
+                   std::string(std::strerror(lastErr));
+        return false;
+    }
+
+    size_t written = 0u;
+    while (written < content.size()) {
+        const ssize_t rc = ::write(fd, content.data() + written, content.size() - written);
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            const int werr = errno;
+            ::close(fd);
+            ::unlinkat(dirFd, tmpName.c_str(), 0);
+            outError = "cannot write correction proposal output: " + std::string(std::strerror(werr));
+            return false;
+        }
+        written += static_cast<size_t>(rc);
+    }
+    if (::close(fd) != 0) {
+        const int cerr = errno;
+        ::unlinkat(dirFd, tmpName.c_str(), 0);
+        outError = "cannot close correction proposal output: " + std::string(std::strerror(cerr));
+        return false;
+    }
+
+    if (::fstatat(dirFd, fileName.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
+        if (S_ISLNK(st.st_mode) || S_ISDIR(st.st_mode)) {
+            ::unlinkat(dirFd, tmpName.c_str(), 0);
+            outError = "refused: --propose-fixes output target became a symlink or directory";
+            return false;
+        }
+    }
+    if (::renameat(dirFd, tmpName.c_str(), dirFd, fileName.c_str()) != 0) {
+        const int rerr = errno;
+        ::unlinkat(dirFd, tmpName.c_str(), 0);
+        outError = "cannot publish correction proposal output: " + std::string(std::strerror(rerr));
+        return false;
+    }
+    return true;
+}
+#endif
+
 bool writeCorrectionProposalOutputs(
     const fs::path& outDir,
     const fs::path& inputPath,
     const CorrectionRunReport& report,
     const std::string& explicitStem,
     std::string& outError) {
-    std::error_code ec;
-    if (fs::is_symlink(outDir, ec)) {
-        outError = "refused: --propose-fixes directory must not be a symlink";
+    if (!validateAndPrepareProposeFixesDir(outDir, outError)) {
         return false;
     }
-    if (fs::exists(outDir, ec) && !fs::is_directory(outDir, ec)) {
-        outError = "refused: --propose-fixes target exists and is not a directory";
+    const std::string stem = resolveProposeFixesStem(inputPath, explicitStem);
+    const std::string jsonFile = stem + "_correction_proposals.json";
+    const std::string mdFile = stem + "_correction_proposals.md";
+    const std::string jsonText = toJson(report);
+    const std::string mdText = toMarkdown(report);
+
+#ifndef _WIN32
+    const fs::path norm = outDir.lexically_normal();
+    const int dirFd = ::open(norm.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dirFd < 0) {
+        outError = "refused: --propose-fixes directory failed O_NOFOLLOW open: " +
+                   std::string(std::strerror(errno));
         return false;
     }
-    fs::create_directories(outDir, ec);
-    if (ec) {
-        outError = "cannot create --propose-fixes directory: " + ec.message();
+    const bool okJson = writeAtomicNoFollowInDir(dirFd, jsonFile, jsonText, outError);
+    const bool okMd = okJson && writeAtomicNoFollowInDir(dirFd, mdFile, mdText, outError);
+    ::close(dirFd);
+    return okJson && okMd;
+#else
+    if (!validateProposeFixesTargetFiles(outDir, inputPath, explicitStem, outError)) {
         return false;
     }
-    std::string stem = explicitStem;
-    if (stem.empty()) {
-        if (!sanitizeBatchStem(inputPath.filename(), stem)) {
-            stem = "style";
+    auto writeAtomicWin = [&](const fs::path& dest, const std::string& text) -> bool {
+        fs::path stage;
+        const std::vector<uint8_t> bytes(
+            reinterpret_cast<const uint8_t*>(text.data()),
+            reinterpret_cast<const uint8_t*>(text.data()) + text.size());
+        if (!ui::studio::conv_detail::writeStagingFileExclusive(dest, bytes, stage, outError)) {
+            return false;
         }
-    }
-    const fs::path jsonPath = outDir / (stem + "_correction_proposals.json");
-    const fs::path mdPath = outDir / (stem + "_correction_proposals.md");
-    if (fs::is_symlink(jsonPath, ec) || fs::is_symlink(mdPath, ec)) {
-        outError = "refused: --propose-fixes output target is a symlink";
-        return false;
-    }
-    if (!writeText(jsonPath, toJson(report)) || !writeText(mdPath, toMarkdown(report))) {
-        outError = "cannot write correction proposal report files";
-        return false;
-    }
-    return true;
+        std::error_code rec;
+        fs::rename(stage, dest, rec);
+        if (rec) {
+            std::error_code rmEc;
+            fs::remove(dest, rmEc);
+            rec.clear();
+            fs::rename(stage, dest, rec);
+        }
+        if (rec) {
+            std::error_code rmEc;
+            fs::remove(stage, rmEc);
+            outError = "cannot publish correction proposal output: " + rec.message();
+            return false;
+        }
+        return true;
+    };
+    return writeAtomicWin(outDir / jsonFile, jsonText) && writeAtomicWin(outDir / mdFile, mdText);
+#endif
 }
 
 bool parseLockTracksCsv(const std::string& csv, std::set<uint8_t>& out) {
@@ -537,6 +741,19 @@ SingleConvertOutcome convertOneStyle(
     const std::string& corrStem = {}) {
     SingleConvertOutcome outcome{};
     const std::string baseStyleName = inputPath.filename().string();
+
+    // Fail-closed pre-validation of --propose-fixes directory & target files BEFORE any conversion or output write.
+    if (corrCfg != nullptr && corrCfg->enabled && corrCfg->output_dir.has_value()) {
+        std::string corrErr;
+        if (!validateAndPrepareProposeFixesDir(*corrCfg->output_dir, corrErr) ||
+            !validateProposeFixesTargetFiles(*corrCfg->output_dir, inputPath, corrStem, corrErr)) {
+            outcome.exit_code = 1;
+            outcome.manifest.ok = false;
+            outcome.manifest.error = corrErr;
+            if (!quietStdout) std::cerr << outcome.manifest.error << "\n";
+            return outcome;
+        }
+    }
 
     // Legacy --output goes through the same fail-closed checks as Standard Export.
     if (directOutputMid.has_value()) {
@@ -1336,6 +1553,16 @@ static int runNativeStgExportCli(
         return 1;
     }
 
+    // Fail-closed pre-validation of --propose-fixes directory & target files BEFORE any conversion or .stg write.
+    if (corrCfg != nullptr && corrCfg->enabled && corrCfg->output_dir.has_value()) {
+        std::string corrErr;
+        if (!validateAndPrepareProposeFixesDir(*corrCfg->output_dir, corrErr) ||
+            !validateProposeFixesTargetFiles(*corrCfg->output_dir, inputPath, {}, corrErr)) {
+            std::cerr << corrErr << "\n";
+            return 1;
+        }
+    }
+
     // Load optional .stg template (fail closed if missing/unreadable).
     std::string templateBytes;
     if (!stgTemplatePath.empty()) {
@@ -1951,6 +2178,13 @@ int main(int argc, char** argv) {
         if (!proposeFixesDir.empty()) corrConfig.output_dir = fs::path(proposeFixesDir);
     }
 
+    // P3-c: Fail closed if --apply-verified-fixes is passed with no output target and no --propose-fixes directory.
+    if (applyVerifiedFixes && !isNativeStgMode && output.empty() && outBundleDir.empty() &&
+        batchDir.empty() && proposeFixesDir.empty()) {
+        std::cerr << "invalid flags: --apply-verified-fixes requires an output target (-o/--output, --out-bundle, --batch-dir, --format stg) or --propose-fixes <dir>\n";
+        return 1;
+    }
+
     if (isNativeStgMode) {
         if (!compareA.empty() || !compareB.empty() || !batchDir.empty() || !outBundleDir.empty() ||
             hasValidationBundle || rawModeRequested || enhanceMode == "recommended") {
@@ -1983,6 +2217,13 @@ int main(int argc, char** argv) {
             opt.enable_groove_normalization = true;
         }
         const std::string effDest = !destArg.empty() ? destArg : outDir;
+        if (corrConfig.output_dir.has_value()) {
+            std::string corrErr;
+            if (!validateAndPrepareProposeFixesDir(*corrConfig.output_dir, corrErr)) {
+                std::cerr << corrErr << "\n";
+                return 1;
+            }
+        }
         return runNativeStgExportCli(
             fs::path(input), output, effDest, stgTemplatePath, soundMap, targetKstPath,
             opt, overwriteFlag || allowOverwrite, diagnosticMidiFlag, emitResourceManifestFlag, diagnosticDirArg,
@@ -2101,10 +2342,10 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (input.empty()) return usage();
-        if (output.empty() && outBundleDir.empty() && !hasValidationBundle && analyzeQualityArg.empty() && p5ReportDirArg.empty() && !corrConfig.enabled) {
+        if (output.empty() && outBundleDir.empty() && !hasValidationBundle && analyzeQualityArg.empty() && p5ReportDirArg.empty() && proposeFixesDir.empty()) {
             return usage();
         }
-        if (outBundleDir.empty() && !hasValidationBundle && analyzeQualityArg.empty() && p5ReportDirArg.empty() && !corrConfig.enabled && target.empty()) {
+        if (outBundleDir.empty() && !hasValidationBundle && analyzeQualityArg.empty() && p5ReportDirArg.empty() && proposeFixesDir.empty() && target.empty()) {
             return usage();
         }
         if (!target.empty() && target != "pa5x") {
@@ -2120,6 +2361,13 @@ int main(int argc, char** argv) {
     if (rawModeRequested && corrConfig.enabled) {
         std::cerr << "invalid flags: --raw / --quality-mode raw cannot be combined with --propose-fixes / --apply-verified-fixes\n";
         return 1;
+    }
+    if (corrConfig.output_dir.has_value()) {
+        std::string corrErr;
+        if (!validateAndPrepareProposeFixesDir(*corrConfig.output_dir, corrErr)) {
+            std::cerr << corrErr << "\n";
+            return 1;
+        }
     }
     if (rawModeRequested && p5Config.enabled && p5Config.mode != intelligence::ArrangementMode::ModeA_Faithful) {
         std::cerr << "invalid flags: --raw / --quality-mode raw cannot be combined with --p5-mode adapt|enhance\n";

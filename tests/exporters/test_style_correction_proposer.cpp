@@ -9,14 +9,21 @@
 #include "importers/sff1/sff1_reader.h"
 #include "media/panative/ccr_canonical_stg_bridge.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 
 using namespace ai_arranger;
 using namespace ai_arranger::exporters::korg;
@@ -57,6 +64,157 @@ void addNote(Element& el, uint8_t ch, uint32_t on_t, uint32_t off_t, uint8_t pit
 
 void sortEl(Element& el) {
     quality::style_enhancer_detail::canonicalSortElement(el);
+}
+
+struct ScopedTempDir {
+    fs::path path;
+    ScopedTempDir() {
+        const fs::path base = fs::temp_directory_path();
+#ifndef _WIN32
+        std::string tmpl = (base / "aiarr_m3_2_test_XXXXXX").string();
+        std::vector<char> buf(tmpl.begin(), tmpl.end());
+        buf.push_back('\0');
+        char* created = ::mkdtemp(buf.data());
+        if (created != nullptr) {
+            path = fs::path(created);
+            return;
+        }
+#endif
+        static std::atomic<uint64_t> seq{0};
+        const auto ns = std::chrono::steady_clock::now().time_since_epoch().count();
+        std::error_code ec;
+        for (int attempt = 0; attempt < 64; ++attempt) {
+            const uint64_t id = seq.fetch_add(1u, std::memory_order_relaxed);
+#ifdef _WIN32
+            const long pid = static_cast<long>(::_getpid());
+#else
+            const long pid = static_cast<long>(::getpid());
+#endif
+            const fs::path cand = base / ("aiarr_m3_2_test_" + std::to_string(pid) + "_" +
+                                          std::to_string(ns) + "_" + std::to_string(id));
+            if (fs::create_directory(cand, ec) && !ec) {
+                path = cand;
+                return;
+            }
+        }
+    }
+    ~ScopedTempDir() {
+        if (!path.empty()) {
+            std::error_code ec;
+            fs::remove_all(path, ec);
+        }
+    }
+    ScopedTempDir(const ScopedTempDir&) = delete;
+    ScopedTempDir& operator=(const ScopedTempDir&) = delete;
+};
+
+bool sectionTypeForMarkerPrefix(const std::string& m, uasf::SectionType& out) {
+    if (m == "br") { out = uasf::SectionType::Break; return true; }
+    if (m.size() < 2u) return false;
+    const std::string p = m.substr(0, 2);
+    if (p == "i1") { out = uasf::SectionType::Intro1; return true; }
+    if (p == "i2") { out = uasf::SectionType::Intro2; return true; }
+    if (p == "i3") { out = uasf::SectionType::Intro3; return true; }
+    if (p == "v1") { out = uasf::SectionType::Main1; return true; }
+    if (p == "v2") { out = uasf::SectionType::Main2; return true; }
+    if (p == "v3") { out = uasf::SectionType::Main3; return true; }
+    if (p == "v4") { out = uasf::SectionType::Main4; return true; }
+    if (p == "f1") { out = uasf::SectionType::Fill1; return true; }
+    if (p == "f2") { out = uasf::SectionType::Fill2; return true; }
+    if (p == "f3") { out = uasf::SectionType::Fill3; return true; }
+    if (p == "f4") { out = uasf::SectionType::Fill4; return true; }
+    if (p == "e1") { out = uasf::SectionType::Ending1; return true; }
+    if (p == "e2") { out = uasf::SectionType::Ending2; return true; }
+    if (p == "e3") { out = uasf::SectionType::Ending3; return true; }
+    return false;
+}
+
+// Builds a consistent parsed-source UASF + Report + FidelityLedger matching a synthetic Korg Style
+// so the independent 13-Dim acceptance gate runs genuinely in unit tests.
+void populateSyntheticGateContext(const Style& s,
+                                  UasfStyle& outUasf,
+                                  Report& outReport,
+                                  CorrectionAnalysisContext& ctx) {
+    outUasf = UasfStyle{};
+    outUasf.name = ctx.style_name.empty() ? "SYNTH_TEST" : ctx.style_name;
+    outUasf.resolution = (s.ppqn > 0u) ? s.ppqn : 384u;
+    outUasf.tempo_bpm = (s.mpqn > 0u) ? static_cast<uint16_t>(60000000u / s.mpqn) : 120u;
+
+    outReport = Report{};
+    uint64_t totalNotes = 0u;
+    std::set<uint8_t> activeChs;
+    std::set<uasf::SectionType> seenSections;
+
+    for (const auto& el : s.elements) {
+        const bool isCv1OrBr = (el.marker == "br") || (el.marker.size() == 5u && el.marker[4] == '1');
+        uasf::SectionType st = uasf::SectionType::Main1;
+        const bool haveSec = isCv1OrBr && sectionTypeForMarkerPrefix(el.marker, st) && seenSections.insert(st).second;
+        uasf::SectionDefinition sec{};
+        if (haveSec) {
+            sec.type = st;
+            sec.beats_per_bar = el.num;
+            sec.beat_note = el.den;
+            sec.resolution = outUasf.resolution;
+            const uint32_t barTicks = quality::style_enhancer_detail::barTicksFor(s.ppqn, el.num, el.den);
+            sec.bars = (barTicks > 0u && el.length >= barTicks) ? (el.length / barTicks) : 1u;
+        }
+
+        std::map<uint8_t, uasf::TrackDefinition> trMap;
+        for (const auto& ev : el.events) {
+            const uint8_t hi = ev.status & 0xF0u;
+            const uint8_t ch = ev.status & 0x0Fu;
+            if (hi == 0x90u && ev.d2 > 0u) {
+                ++totalNotes;
+                activeChs.insert(ch);
+            }
+            if (!haveSec) continue;
+            if (hi != 0x90u && hi != 0x80u) continue;
+            auto& tr = trMap[ch];
+            if (tr.name.empty()) {
+                tr.name = korgTrackName(ch);
+                tr.is_drum = (ch == kDrumCh || ch == kPercCh);
+                if (ch == kBassCh) { tr.midi_channel = 10u; tr.role = uasf::TrackRole::Bass; }
+                else if (ch == kDrumCh) { tr.midi_channel = 9u; tr.role = uasf::TrackRole::Drum; }
+                else if (ch == kPercCh) { tr.midi_channel = 8u; tr.role = uasf::TrackRole::Percussion; }
+                else { tr.midi_channel = ch; tr.role = uasf::TrackRole::Accompaniment; }
+            }
+            uasf::MidiEvent me{};
+            me.tick = ev.tick;
+            me.channel = tr.midi_channel;
+            me.data1 = ev.d1;
+            me.data2 = ev.d2;
+            me.type = (hi == 0x90u && ev.d2 > 0u) ? uasf::MidiEventType::NoteOn : uasf::MidiEventType::NoteOff;
+            tr.events.push_back(me);
+        }
+        if (haveSec) {
+            for (auto& [ch, tr] : trMap) {
+                (void)ch;
+                sec.tracks.push_back(std::move(tr));
+            }
+            outUasf.sections.push_back(std::move(sec));
+        }
+    }
+
+    for (uint8_t ch : activeChs) {
+        TrackRow row{};
+        row.src_ch = ch;
+        row.korg_ch = ch;
+        row.name = korgTrackName(ch);
+        row.role = (ch == kBassCh) ? uasf::TrackRole::Bass
+                                   : ((ch == kDrumCh) ? uasf::TrackRole::Drum : uasf::TrackRole::Accompaniment);
+        row.match_status = "EXACT";
+        row.match_score = 95u;
+        row.match_class = quality::MatchClass::ExactCatalog;
+        outReport.tracks.push_back(std::move(row));
+    }
+
+    outReport.fidelity_ledger.setSourceTotals(totalNotes, totalNotes);
+    outReport.fidelity_ledger.addPreservedEvents(totalNotes, true);
+    outReport.fidelity_ledger.setActualOutputNotes(totalNotes);
+
+    ctx.source = &outUasf;
+    ctx.baseline = &s;
+    ctx.map_report = &outReport;
 }
 
 Style makeCleanBaseStyle() {
@@ -188,8 +346,10 @@ void testLoopCc11DeclickAndSidechainExemption() {
     const auto v3EventsBefore = s.elements.back().events;
 
     CorrectionAnalysisContext ctx{};
-    ctx.baseline = &s;
     ctx.style_name = "TEST_CC11_DECLICK_AND_SIDECHAIN.sty";
+    UasfStyle srcUasf;
+    Report rep;
+    populateSyntheticGateContext(s, srcUasf, rep, ctx);
     ctx.acoustic_metrics.present = true;
     ctx.acoustic_metrics.loop_wrap_jump_db = 9.5;
 
@@ -230,8 +390,10 @@ void testEndingCc11Snapback() {
     s.elements.push_back(std::move(e1));
 
     CorrectionAnalysisContext ctx{};
-    ctx.baseline = &s;
     ctx.style_name = "TEST_ENDING_SNAPBACK.sty";
+    UasfStyle srcUasf;
+    Report rep;
+    populateSyntheticGateContext(s, srcUasf, rep, ctx);
 
     const auto props = proposeCorrections(ctx);
     check("T2a: proposes FIX_ENDING_CC11_SNAPBACK on e1cv1",
@@ -274,8 +436,10 @@ void testBassRegisterFloor() {
     s.elements.push_back(std::move(i1));
 
     CorrectionAnalysisContext ctx{};
-    ctx.baseline = &s;
     ctx.style_name = "TEST_BASS_FLOOR.sty";
+    UasfStyle srcUasf;
+    Report rep;
+    populateSyntheticGateContext(s, srcUasf, rep, ctx);
 
     const auto props = proposeCorrections(ctx);
     check("T3a: proposes FIX_BASS_REGISTER_FLOOR on v1cv1",
@@ -313,8 +477,10 @@ void testPianoMudClusterAndExemptGuard() {
     sortEl(v1);
 
     CorrectionAnalysisContext ctx{};
-    ctx.baseline = &s;
     ctx.style_name = "TEST_PIANO_MUD.sty";
+    UasfStyle srcUasf;
+    Report rep;
+    populateSyntheticGateContext(s, srcUasf, rep, ctx);
     ctx.acoustic_metrics.present = true;
     ctx.acoustic_metrics.low_mud_ratio = 0.62;
 
@@ -390,8 +556,10 @@ void testBassKeysLowOverlapP312Mirror() {
     s.elements.push_back(std::move(i1));
 
     CorrectionAnalysisContext ctx{};
-    ctx.baseline = &s;
     ctx.style_name = "P3_12_MIRROR.sty";
+    UasfStyle srcUasf;
+    Report rep;
+    populateSyntheticGateContext(s, srcUasf, rep, ctx);
 
     const auto props = proposeCorrections(ctx);
     uint32_t overlapProps = 0u;
@@ -474,8 +642,10 @@ void testFillTurnaroundCrescendo() {
     s.elements.push_back(std::move(f4));
 
     CorrectionAnalysisContext ctx{};
-    ctx.baseline = &s;
     ctx.style_name = "TEST_FILL_CRESCENDO.sty";
+    UasfStyle srcUasf;
+    Report rep;
+    populateSyntheticGateContext(s, srcUasf, rep, ctx);
 
     const auto props = proposeCorrections(ctx);
     check("T6a: proposes FIX_FILL_TURNAROUND_CRESCENDO on f1cv1 despite ghost snare",
@@ -532,8 +702,10 @@ void testFlatDrumAndVariationEnergyArc() {
     }
 
     CorrectionAnalysisContext ctx{};
-    ctx.baseline = &s;
     ctx.style_name = "TEST_FLAT_GROOVE.sty";
+    UasfStyle srcUasf;
+    Report rep;
+    populateSyntheticGateContext(s, srcUasf, rep, ctx);
 
     const auto props = proposeCorrections(ctx);
     check("T7a: proposes FIX_FLAT_DRUM_DYNAMICS on flat snare/hat",
@@ -805,8 +977,10 @@ void testAdversarialFailClosedRollbacks() {
         const auto mudBaseBytes = styleBytes(mudStyle);
 
         CorrectionAnalysisContext mctx{};
-        mctx.baseline = &mudStyle;
         mctx.style_name = "TEST_STG_FAIL.sty";
+        UasfStyle mudUasf;
+        Report mudRep;
+        populateSyntheticGateContext(mudStyle, mudUasf, mudRep, mctx);
         const auto props = proposeCorrections(mctx);
 
         CorrectionEvalOptions eo{};
@@ -859,6 +1033,52 @@ void testAdversarialFailClosedRollbacks() {
         const auto lres = evaluateAndApplyProposals(lctx, lprops);
         check("T9g: locked Acc1 channel never mutated",
               lres.ok && !lres.report.applied && styleBytes(lres.final_style) == lockedBytes);
+    }
+
+    // 9h: P2-2 fail-closed regression: missing ctx.source or ctx.map_report MUST reject auto-applicable proposals
+    {
+        Style mudStyle = makeCleanBaseStyle();
+        addNote(mudStyle.elements[0], kAcc1Ch, 0, 320, 40, 80);
+        addNote(mudStyle.elements[0], kAcc1Ch, 0, 320, 43, 80);
+        sortEl(mudStyle.elements[0]);
+        const auto mudBaseBytes = styleBytes(mudStyle);
+
+        UasfStyle fullUasf;
+        Report fullRep;
+        CorrectionAnalysisContext fullCtx{};
+        fullCtx.style_name = "TEST_MISSING_GATE_INPUTS.sty";
+        populateSyntheticGateContext(mudStyle, fullUasf, fullRep, fullCtx);
+
+        // (i) ctx.source == nullptr (with valid map_report)
+        CorrectionAnalysisContext noSrcCtx = fullCtx;
+        noSrcCtx.source = nullptr;
+        const auto noSrcProps = proposeCorrections(noSrcCtx);
+        check("T9h_i_prop: proposeCorrections still emits proposals when source is null", !noSrcProps.empty());
+        const auto noSrcRes = evaluateAndApplyProposals(noSrcCtx, noSrcProps);
+        bool allNoSrcRejected = !noSrcRes.report.verifications.empty();
+        for (const auto& v : noSrcRes.report.verifications) {
+            if (v.status != ProposalOutcomeStatus::RejectedValidationFailed ||
+                v.reason.find("13-Dim acceptance gate unavailable") == std::string::npos) {
+                allNoSrcRejected = false;
+            }
+        }
+        check("T9h_i_apply: null source rejects all auto-applicable proposals fail-closed with 0 mutation",
+              !noSrcRes.report.applied && allNoSrcRejected && styleBytes(noSrcRes.final_style) == mudBaseBytes);
+
+        // (ii) ctx.map_report == nullptr (with valid source)
+        CorrectionAnalysisContext noRepCtx = fullCtx;
+        noRepCtx.map_report = nullptr;
+        const auto noRepProps = proposeCorrections(noRepCtx);
+        const auto noRepRes = evaluateAndApplyProposals(noRepCtx, noRepProps);
+        bool allNoRepRejected = !noRepRes.report.verifications.empty();
+        for (const auto& v : noRepRes.report.verifications) {
+            if (v.status != ProposalOutcomeStatus::RejectedValidationFailed ||
+                v.reason.find("13-Dim acceptance gate unavailable") == std::string::npos) {
+                allNoRepRejected = false;
+            }
+        }
+        check("T9h_ii_apply: null map_report rejects all auto-applicable proposals fail-closed with 0 mutation",
+              !noRepRes.report.applied && allNoRepRejected && styleBytes(noRepRes.final_style) == mudBaseBytes);
     }
 }
 
@@ -923,12 +1143,12 @@ void testSerializationAndNativeStgRepeatEquality() {
           pan::validateStgBytes(stg1.stgBytes).ok());
 }
 
-// ── Test 11: CLI Integration (Default-OFF Byte-Identity + Opt-In MIDI & Native .stg) ──
+// ── Test 11: CLI Integration (Default-OFF Byte-Identity + Opt-In MIDI & Native .stg + P2-1/P3-b/c/e) ──
 void testCliOptInAndDefaultOffByteIdentity() {
-    const fs::path tmpRoot = fs::temp_directory_path() / "aiarr_test_m3_2_cli";
+    ScopedTempDir scopedTmp;
+    check("T11_tmp: unique RAII temp dir created", !scopedTmp.path.empty() && fs::is_directory(scopedTmp.path));
+    const fs::path& tmpRoot = scopedTmp.path;
     std::error_code ec;
-    fs::remove_all(tmpRoot, ec);
-    fs::create_directories(tmpRoot, ec);
 
     const fs::path sty = fs::path(REPO_DIR) / "fixtures/synthetic/SYNTH_POP_SFF2.sty";
     const fs::path midBase1 = tmpRoot / "base1.mid";
@@ -981,26 +1201,82 @@ void testCliOptInAndDefaultOffByteIdentity() {
           rcStg == 0 && !stgBytes.empty() && pan::validateStgBytes(stgBytes).ok() &&
           fs::exists(propDirStg / "SYNTH_POP_SFF2_correction_proposals.json"));
 
-    // Fail-closed CLI error checks
+    // Fail-closed CLI error checks (P3-c: --apply-verified-fixes alone without -o / --batch-dir / --propose-fixes)
     const int rcEmptyDir = runCmd(bin + " --input " + styQ + " --propose-fixes \"\" >/dev/null 2>&1");
     const int rcRawCombo = runCmd(bin + " --input " + styQ + " --raw --apply-verified-fixes --target pa5x --output \"" +
                                   (tmpRoot / "raw_bad.mid").string() + "\" >/dev/null 2>&1");
-    check("T11f: CLI rejects empty --propose-fixes dir and --raw + --apply-verified-fixes (fail-closed)",
-          rcEmptyDir != 0 && rcRawCombo != 0);
+    const int rcApplyAlone = runCmd(bin + " --input " + styQ + " --apply-verified-fixes >/dev/null 2>&1");
+    const int rcApplyTargetOnly = runCmd(bin + " --input " + styQ + " --target pa5x --apply-verified-fixes >/dev/null 2>&1");
+    check("T11f: CLI rejects empty --propose-fixes, --raw combo, and --apply-verified-fixes without output or --propose-fixes",
+          rcEmptyDir != 0 && rcRawCombo != 0 && rcApplyAlone != 0 && rcApplyTargetOnly != 0);
 
-    // Symlink target rejection
-    const fs::path symDir = tmpRoot / "sym_dir";
-    fs::create_directories(symDir, ec);
-    const fs::path dummyTarget = tmpRoot / "dummy_target.txt";
-    { std::ofstream f(dummyTarget); f << "untouched"; }
-    fs::create_symlink(dummyTarget, symDir / "SYNTH_POP_SFF2_correction_proposals.json", ec);
-    if (!ec) {
-        const int rcSym = runCmd(bin + " --input " + styQ + " --propose-fixes \"" + symDir.string() + "\" >/dev/null 2>&1");
-        check("T11g: CLI refuses symlink overwrite in --propose-fixes directory",
-              rcSym != 0 && readFileText(dummyTarget) == "untouched");
+    // P2-1 + P3-b regression checks: invalid --propose-fixes MUST fail BEFORE writing any .mid or .stg!
+    // (a) Regular file passed as --propose-fixes
+    {
+        const fs::path regFile = tmpRoot / "not_a_dir.txt";
+        { std::ofstream f(regFile); f << "plain_file"; }
+        const fs::path outMid = tmpRoot / "must_not_exist_reg.mid";
+        const fs::path outStg = tmpRoot / "must_not_exist_reg.stg";
+        const int rcMid = runCmd(bin + " --input " + styQ + " --target pa5x --output \"" + outMid.string() +
+                                 "\" --propose-fixes \"" + regFile.string() + "\" --overwrite >/dev/null 2>&1");
+        const int rcStgBad = runCmd(bin + " " + styQ + " --format stg -o \"" + outStg.string() +
+                                    "\" --propose-fixes \"" + regFile.string() + "\" --overwrite >/dev/null 2>&1");
+        check("T11g_regfile: regular file --propose-fixes exits non-zero and writes ZERO .mid/.stg",
+              rcMid != 0 && rcStgBad != 0 && !fs::exists(outMid) && !fs::exists(outStg) &&
+              readFileText(regFile) == "plain_file");
     }
 
-    fs::remove_all(tmpRoot, ec);
+    // (b) Symlinked --propose-fixes directory
+    {
+        const fs::path realDir = tmpRoot / "real_prop_dir";
+        fs::create_directories(realDir, ec);
+        const fs::path linkDir = tmpRoot / "link_prop_dir";
+        fs::create_directory_symlink(realDir, linkDir, ec);
+        if (!ec) {
+            const fs::path outMid = tmpRoot / "must_not_exist_symdir.mid";
+            const fs::path outStg = tmpRoot / "must_not_exist_symdir.stg";
+            const int rcMid = runCmd(bin + " --input " + styQ + " --target pa5x --output \"" + outMid.string() +
+                                     "\" --propose-fixes \"" + linkDir.string() + "\" --overwrite >/dev/null 2>&1");
+            const int rcStgBad = runCmd(bin + " " + styQ + " --format stg -o \"" + outStg.string() +
+                                        "\" --propose-fixes \"" + linkDir.string() + "\" --overwrite >/dev/null 2>&1");
+            check("T11h_symdir: symlinked --propose-fixes dir exits non-zero and writes ZERO .mid/.stg",
+                  rcMid != 0 && rcStgBad != 0 && !fs::exists(outMid) && !fs::exists(outStg));
+        }
+
+        // (c) Symlinked parent component (link_prop_dir/nested_sub)
+        if (!ec) {
+            const fs::path nestedUnderLink = linkDir / "nested_sub";
+            const fs::path outMid = tmpRoot / "must_not_exist_symparent.mid";
+            const fs::path outStg = tmpRoot / "must_not_exist_symparent.stg";
+            const int rcMid = runCmd(bin + " --input " + styQ + " --target pa5x --output \"" + outMid.string() +
+                                     "\" --propose-fixes \"" + nestedUnderLink.string() + "\" --overwrite >/dev/null 2>&1");
+            const int rcStgBad = runCmd(bin + " " + styQ + " --format stg -o \"" + outStg.string() +
+                                        "\" --propose-fixes \"" + nestedUnderLink.string() + "\" --overwrite >/dev/null 2>&1");
+            check("T11i_symparent: symlinked parent component exits non-zero and writes ZERO .mid/.stg",
+                  rcMid != 0 && rcStgBad != 0 && !fs::exists(outMid) && !fs::exists(outStg) &&
+                  !fs::exists(realDir / "nested_sub"));
+        }
+    }
+
+    // (d) Pre-existing symlinked proposal target file inside valid dir refuses overwrite AND writes ZERO .mid/.stg
+    {
+        const fs::path symDir = tmpRoot / "sym_file_dir";
+        fs::create_directories(symDir, ec);
+        const fs::path dummyTarget = tmpRoot / "dummy_target.txt";
+        { std::ofstream f(dummyTarget); f << "untouched"; }
+        fs::create_symlink(dummyTarget, symDir / "SYNTH_POP_SFF2_correction_proposals.json", ec);
+        if (!ec) {
+            const fs::path outMid = tmpRoot / "must_not_exist_symfile.mid";
+            const fs::path outStg = tmpRoot / "must_not_exist_symfile.stg";
+            const int rcMid = runCmd(bin + " --input " + styQ + " --target pa5x --output \"" + outMid.string() +
+                                     "\" --propose-fixes \"" + symDir.string() + "\" --overwrite >/dev/null 2>&1");
+            const int rcStgBad = runCmd(bin + " " + styQ + " --format stg -o \"" + outStg.string() +
+                                        "\" --propose-fixes \"" + symDir.string() + "\" --overwrite >/dev/null 2>&1");
+            check("T11j_symfile: symlinked proposal target refuses overwrite and writes ZERO .mid/.stg",
+                  rcMid != 0 && rcStgBad != 0 && !fs::exists(outMid) && !fs::exists(outStg) &&
+                  readFileText(dummyTarget) == "untouched");
+        }
+    }
 }
 
 } // namespace

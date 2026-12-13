@@ -781,14 +781,15 @@ inline bool applyBassRegisterFloorProposal(const CorrectionProposal& prop, Style
         if (notes.empty()) continue;
         bool changed = false;
         for (size_t i = 0; i < notes.size(); ++i) {
-            if (notes[i].pitch >= floor_midi) continue;
-            int folded = static_cast<int>(notes[i].pitch);
-            while (folded < static_cast<int>(floor_midi) && folded + 12 <= 127) folded += 12;
-            const uint8_t target = static_cast<uint8_t>(folded);
-            if (target == notes[i].pitch) continue;
+            if (notes[i].pitch <= kChordEventNoteMax || notes[i].pitch >= floor_midi) continue;
+            uint8_t folded = notes[i].pitch;
+            while (folded < floor_midi && folded <= 115u) {
+                folded = static_cast<uint8_t>(folded + 12u);
+            }
+            if (folded < floor_midi || folded == notes[i].pitch) continue;
             // Preserve exact note count: never fold onto an identical (on_tick, pitch).
-            if (hasSimultaneousPitchIn(notes, i, notes[i].on_tick, 0u, target)) continue;
-            notes[i].pitch = target;
+            if (hasSimultaneousPitchIn(notes, i, notes[i].on_tick, 0u, folded)) continue;
+            notes[i].pitch = folded;
             changed = true;
         }
         if (changed) {
@@ -875,6 +876,8 @@ inline bool applyBassKeysLowOverlapProposal(const CorrectionProposal& prop,
                                             const Report* map_report) {
     using namespace quality::style_enhancer_detail;
     constexpr uint8_t ceil_midi = 48u;
+    constexpr uint8_t kMaxLiftablePitch = 115u;
+    static_assert(ceil_midi <= kMaxLiftablePitch, "+12st lift must stay within 7-bit MIDI pitch <= 127");
     bool mutated = false;
     for (auto& el : candidate.elements) {
         if (prop.section_marker != "STYLE" && el.marker != prop.section_marker) continue;
@@ -892,7 +895,10 @@ inline bool applyBassKeysLowOverlapProposal(const CorrectionProposal& prop,
             if (notes.empty()) continue;
             bool ch_changed = false;
             for (size_t i = 0; i < notes.size(); ++i) {
-                if (notes[i].pitch >= ceil_midi || notes[i].pitch >= bass_max) continue;
+                if (notes[i].pitch <= kChordEventNoteMax || notes[i].pitch >= ceil_midi ||
+                    notes[i].pitch >= bass_max) {
+                    continue;
+                }
                 bool overlaps_bass = false;
                 for (const auto& bn : bass_notes) {
                     if (notes[i].on_tick < bn.off_tick && bn.on_tick < notes[i].off_tick) {
@@ -901,9 +907,7 @@ inline bool applyBassKeysLowOverlapProposal(const CorrectionProposal& prop,
                     }
                 }
                 if (!overlaps_bass) continue;
-                const int lifted_i = static_cast<int>(notes[i].pitch) + 12;
-                if (lifted_i <= static_cast<int>(kChordEventNoteMax) || lifted_i > 127) continue;
-                const uint8_t lifted = static_cast<uint8_t>(lifted_i);
+                const uint8_t lifted = static_cast<uint8_t>(notes[i].pitch + 12u);
                 // Strictly preserve note count (no merge onto an existing note at same on_tick).
                 if (hasSimultaneousPitchIn(notes, i, notes[i].on_tick, 0u, lifted)) continue;
                 notes[i].pitch = lifted;
@@ -1725,6 +1729,7 @@ inline CorrectionEvalResult evaluateAndApplyProposals(
     auto targetMetricImproved = [&](const CorrectionProposal& p,
                                     double before_m,
                                     double after_m) -> bool {
+        if (!std::isfinite(before_m) || !std::isfinite(after_m)) return false;
         switch (p.action_enum) {
             case ProposalActionType::FIX_LOOP_CC11_DECLICK:
             case ProposalActionType::FIX_ENDING_CC11_SNAPBACK:
@@ -1801,6 +1806,15 @@ inline CorrectionEvalResult evaluateAndApplyProposals(
                              ? "Tier-0 diagnostic advisory only (never mutates style)"
                              : "Skipped: proposal is not auto-applicable (e.g., locked channel)";
             ++res.report.advisory_count;
+            res.report.verifications.push_back(std::move(rec));
+            continue;
+        }
+
+        // Fail closed when the independent 13-Dim acceptance gate cannot run (source or map_report missing).
+        if (ctx.source == nullptr || ctx.map_report == nullptr || !current_state.gate_evaluated) {
+            rec.status = ProposalOutcomeStatus::RejectedValidationFailed;
+            rec.reason = "13-Dim acceptance gate unavailable: source and map_report are required for verified apply";
+            ++res.report.rejected_count;
             res.report.verifications.push_back(std::move(rec));
             continue;
         }
@@ -1887,8 +1901,15 @@ inline CorrectionEvalResult evaluateAndApplyProposals(
             continue;
         }
 
-        // 4. Clause B: 13-Dim Independent Acceptance Gate Non-Regression.
-        if (current_state.gate_evaluated && cand_state.gate_evaluated) {
+        // 4. Clause B: 13-Dim Independent Acceptance Gate Non-Regression (fail-closed if unavailable).
+        if (!current_state.gate_evaluated || !cand_state.gate_evaluated) {
+            rec.status = ProposalOutcomeStatus::RejectedValidationFailed;
+            rec.reason = "13-Dim acceptance gate unavailable: source and map_report are required for verified apply";
+            ++res.report.rejected_count;
+            res.report.verifications.push_back(std::move(rec));
+            continue;
+        }
+        {
             std::string gate_reg;
             if (gateVerdictRank(cand_state.gate.verdict) < gateVerdictRank(current_state.gate.verdict)) {
                 gate_reg = "13-Dim verdict regressed " + current_state.gate.verdict + " -> " + cand_state.gate.verdict;
@@ -1906,8 +1927,10 @@ inline CorrectionEvalResult evaluateAndApplyProposals(
                 }
             }
             if (gate_reg.empty() &&
-                cand_state.gate.source_identity < current_state.gate.source_identity - 0.005) {
-                gate_reg = "source_identity dropped " + fmtFixed(current_state.gate.source_identity, 4) +
+                (!std::isfinite(current_state.gate.source_identity) ||
+                 !std::isfinite(cand_state.gate.source_identity) ||
+                 !(cand_state.gate.source_identity >= current_state.gate.source_identity - 0.005))) {
+                gate_reg = "source_identity invalid or dropped " + fmtFixed(current_state.gate.source_identity, 4) +
                            " -> " + fmtFixed(cand_state.gate.source_identity, 4);
             }
             if (gate_reg.empty() &&
@@ -1949,8 +1972,17 @@ inline CorrectionEvalResult evaluateAndApplyProposals(
             }
         }
 
-        // 6. Clause D: Musical Quality Anti-Regression.
+        // 6. Clause D: Musical Quality Anti-Regression (NaN/Inf fail closed).
         const auto mq_delta = quality::compareMusicalQuality(current_state.mq, cand_state.mq);
+        if (!std::isfinite(current_state.mq.overall_musical_score) ||
+            !std::isfinite(cand_state.mq.overall_musical_score) ||
+            !std::isfinite(mq_delta.overall_delta)) {
+            rec.status = ProposalOutcomeStatus::RejectedRegression;
+            rec.reason = "Non-finite musical quality score detected; fail-closed rollback";
+            ++res.report.rejected_count;
+            res.report.verifications.push_back(std::move(rec));
+            continue;
+        }
         if (mq_delta.any_critical_regression || !mq_delta.newly_introduced_warnings.empty()) {
             rec.status = ProposalOutcomeStatus::RejectedRegression;
             rec.reason = mq_delta.any_critical_regression
