@@ -593,7 +593,7 @@ bool writeAtomicNoFollowInDir(
     for (int attempt = 0; attempt < 64; ++attempt) {
         const uint64_t n = seq.fetch_add(1u, std::memory_order_relaxed);
         tmpName = "." + fileName + ".tmp." + std::to_string(pid) + "." + std::to_string(n);
-        fd = ::openat(dirFd, tmpName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, static_cast<mode_t>(0600));
+        fd = ::openat(dirFd, tmpName.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, static_cast<mode_t>(0666));
         if (fd >= 0) break;
         lastErr = errno;
         if (lastErr != EEXIST && lastErr != ELOOP) break;
@@ -674,10 +674,12 @@ bool writeCorrectionProposalOutputs(
     }
     auto writeAtomicWin = [&](const fs::path& dest, const std::string& text) -> bool {
         fs::path stage;
-        const std::vector<uint8_t> bytes(
-            reinterpret_cast<const uint8_t*>(text.data()),
-            reinterpret_cast<const uint8_t*>(text.data()) + text.size());
-        if (!ui::studio::conv_detail::writeStagingFileExclusive(dest, bytes, stage, outError)) {
+        if (!ui::studio::conv_detail::writeExclusiveStagingFile(
+                dest,
+                reinterpret_cast<const uint8_t*>(text.data()),
+                text.size(),
+                stage,
+                outError)) {
             return false;
         }
         std::error_code rec;
@@ -2362,13 +2364,6 @@ int main(int argc, char** argv) {
         std::cerr << "invalid flags: --raw / --quality-mode raw cannot be combined with --propose-fixes / --apply-verified-fixes\n";
         return 1;
     }
-    if (corrConfig.output_dir.has_value()) {
-        std::string corrErr;
-        if (!validateAndPrepareProposeFixesDir(*corrConfig.output_dir, corrErr)) {
-            std::cerr << corrErr << "\n";
-            return 1;
-        }
-    }
     if (rawModeRequested && p5Config.enabled && p5Config.mode != intelligence::ArrangementMode::ModeA_Faithful) {
         std::cerr << "invalid flags: --raw / --quality-mode raw cannot be combined with --p5-mode adapt|enhance\n";
         return 1;
@@ -2474,6 +2469,14 @@ int main(int argc, char** argv) {
     optRecord.bake_rubato = opt.enable_bake_rubato;
     optRecord.target_kst_used = !targetKstPath.empty();
     optRecord.manual_soundmap_used = !soundMap.empty();
+
+    if (corrConfig.output_dir.has_value()) {
+        std::string corrErr;
+        if (!validateAndPrepareProposeFixesDir(*corrConfig.output_dir, corrErr)) {
+            std::cerr << corrErr << "\n";
+            return 1;
+        }
+    }
 
     if (!isBatchMode) {
         if (!validationBundleDir.empty()) {
