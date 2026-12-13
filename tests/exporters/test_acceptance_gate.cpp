@@ -962,8 +962,157 @@ int main() {
                      gate.dim7_collapsed_common_reference == 0u &&
                      gate.dim7_pitch_only_collapsed == 0u &&
                      gate.dim7_rhythmic_or_density_collapsed == 0u &&
-                     gate.dim7_mixed_collapsed == 0u);
+                     gate.dim7_mixed_collapsed == 0u &&
+                     gate.dim7_empty_output_collapsed == 0u);
             }
+        }
+
+        // 15. P2-1 Regression: Empty-output pair sentinel (note_count == 0 on both outputs)
+        //     Preserves REVIEW verdict, classifies EMPTY_OUTPUT_COLLAPSE (never MIXED), sets
+        //     decompositionApplicable=false / bothOutputsEmpty=true, and preserves exact
+        //     sums-to-total_delta invariant whenever decompositionApplicable==true.
+        {
+            // 15a. Direct unit checks on sentinel detection & invariant
+            SectionFingerprint emptyA{}; emptyA.base = "v1"; emptyA.note_count = 0;
+            SectionFingerprint emptyB{}; emptyB.base = "v2"; emptyB.note_count = 0;
+            const auto bothEmptyComp = fingerprintComponents(emptyA, emptyB);
+            TEST("P2-1: both-empty sentinel detected cleanly by isBothEmptySentinel()",
+                 bothEmptyComp.total == 1.0 && isBothEmptySentinel(bothEmptyComp));
+
+            FingerprintComponents nonEmptySrc{};
+            nonEmptySrc.onset = 0.15;
+            nonEmptySrc.low_onset = 0.0;
+            nonEmptySrc.pitch_class = 0.05;
+            nonEmptySrc.density = 0.0875;
+            nonEmptySrc.channel_count = 0.05;
+            nonEmptySrc.total = 0.3375;
+
+            const auto dEmptyOut = fingerprintComponentDeltas(nonEmptySrc, bothEmptyComp);
+            TEST("P2-1: outBothEmpty yields decompositionApplicable=false, bothOutputsEmpty=true, zeroed component deltas, EMPTY_OUTPUT_COLLAPSE",
+                 !dEmptyOut.decomposition_applicable &&
+                 dEmptyOut.both_outputs_empty &&
+                 !dEmptyOut.both_sources_empty &&
+                 std::fabs(dEmptyOut.total_delta - 0.6625) < 1e-12 &&
+                 dEmptyOut.onset_delta == 0.0 &&
+                 dEmptyOut.low_onset_delta == 0.0 &&
+                 dEmptyOut.pitch_class_delta == 0.0 &&
+                 dEmptyOut.density_delta == 0.0 &&
+                 dEmptyOut.channel_count_delta == 0.0 &&
+                 classifyCollapseDriver(dEmptyOut, true) == CollapseDriverClass::EmptyOutputCollapse);
+
+            const auto dEmptySrc = fingerprintComponentDeltas(bothEmptyComp, nonEmptySrc);
+            TEST("P2-1: srcBothEmpty yields decompositionApplicable=false, bothSourcesEmpty=true, zeroed component deltas",
+                 !dEmptySrc.decomposition_applicable &&
+                 dEmptySrc.both_sources_empty &&
+                 !dEmptySrc.both_outputs_empty &&
+                 dEmptySrc.onset_delta == 0.0 &&
+                 dEmptySrc.pitch_class_delta == 0.0 &&
+                 classifyCollapseDriver(dEmptySrc, false) == CollapseDriverClass::None);
+
+            // 15b. Full evaluateIndependentAcceptance() with distinct non-empty source sections and both outputs wiped empty
+            const std::vector<NoteTuple> distinctA = {
+                {0, 440, 60, 90}, {480, 920, 64, 90}
+            };
+            const std::vector<NoteTuple> distinctB = {
+                {240, 360, 66, 90}, {360, 480, 69, 90}, {720, 840, 73, 90},
+                {840, 960, 66, 90}, {1200, 1320, 69, 90}, {1320, 1440, 73, 90},
+                {1560, 1680, 66, 90}, {1680, 1800, 73, 90}
+            };
+            StyleDefinition wipeSt{};
+            wipeSt.name = "SYNTH_DIM7_EMPTY_OUTPUT";
+            wipeSt.tempo_bpm = 120;
+            wipeSt.resolution = 480;
+            wipeSt.sections = {
+                makeSection(SectionType::Main1, "Main A", 1, 4, 4, {
+                    makeTrack(11, "Piano", TrackRole::Chord, 0, 0x00, kMaskAllChords, true, distinctA)
+                }),
+                makeSection(SectionType::Main2, "Main B", 1, 4, 4, {
+                    makeTrack(12, "Guitar", TrackRole::Chord, 6, 0x08, kMaskAllChords, true, distinctB)
+                })
+            };
+
+            const auto baseMap = mapToKorg(wipeSt, MapOptions::referenceTranslatorV1());
+            Style wipedStyle = baseMap.style;
+            Report wipedRep = baseMap.report;
+            // Strip all NoteOn/NoteOff events from v1cv1 and v2cv1 so both output sections have note_count == 0
+            for (auto& el : wipedStyle.elements) {
+                el.events.erase(
+                    std::remove_if(el.events.begin(), el.events.end(), [](const Event& e) {
+                        const uint8_t hi = e.status & 0xF0u;
+                        return hi == 0x90u || hi == 0x80u;
+                    }),
+                    el.events.end());
+            }
+            const uint64_t wipedDropped = wipedRep.fidelity_ledger.output_note_count;
+            if (wipedDropped > 0) {
+                uint64_t rem = wipedDropped;
+                const uint64_t fromPres = std::min(rem, wipedRep.fidelity_ledger.notes_preserved);
+                wipedRep.fidelity_ledger.notes_preserved -= fromPres;
+                wipedRep.fidelity_ledger.preserved_unchanged -= fromPres;
+                rem -= fromPres;
+                const uint64_t fromAdap = std::min(rem, wipedRep.fidelity_ledger.notes_adapted);
+                wipedRep.fidelity_ledger.notes_adapted -= fromAdap;
+                wipedRep.fidelity_ledger.mandatory_target_adapted -= fromAdap;
+                wipedRep.fidelity_ledger.notes_suppressed += wipedDropped;
+                wipedRep.fidelity_ledger.suppressed_or_dropped += wipedDropped;
+                wipedRep.fidelity_ledger.suppression_reasons["cv_shadowed_track"] += wipedDropped;
+                wipedRep.fidelity_ledger.output_note_count = 0u;
+                wipedRep.fidelity_ledger.setActualOutputNotes(0u);
+            }
+
+            const auto w = write(wipedStyle);
+            const auto smfVal = validator::validateBytes(w.bytes);
+            GateInputs gi;
+            gi.source = &wipeSt;
+            gi.final_style = &wipedStyle;
+            gi.report = &wipedRep;
+            gi.smf = &smfVal;
+            gi.requested_mode = "faithful";
+            gi.effective_mode = "faithful";
+            const auto gate = evaluateIndependentAcceptance(gi);
+
+            TEST("P2-1: wiped-empty output pair preserves REVIEW verdict & Dim #7 FAIL",
+                 w.ok && gate.verdict == "REVIEW" && gate.dimensions[6].verdict == "FAIL");
+            TEST("P2-1: wiped-empty output pair classified EMPTY_OUTPUT_COLLAPSE with decompositionApplicable=false and zeroed deltas",
+                 gate.section_pairs.size() == 1 &&
+                 gate.section_pairs[0].collapsed_matched &&
+                 gate.section_pairs[0].output_a_b.total == 1.0 &&
+                 gate.section_pairs[0].matched_a_b.total < 0.85 &&
+                 gate.section_pairs[0].collapse_driver == CollapseDriverClass::EmptyOutputCollapse &&
+                 !gate.section_pairs[0].matched_to_output_deltas.decomposition_applicable &&
+                 gate.section_pairs[0].matched_to_output_deltas.both_outputs_empty &&
+                 gate.section_pairs[0].matched_to_output_deltas.onset_delta == 0.0 &&
+                 gate.section_pairs[0].matched_to_output_deltas.pitch_class_delta == 0.0 &&
+                 gate.section_pairs[0].matched_to_output_deltas.total_delta > 0.15 &&
+                 gate.section_pairs[0].collapsed_common_reference &&
+                 !gate.section_pairs[0].common_ref_to_output_deltas.decomposition_applicable &&
+                 gate.section_pairs[0].common_ref_to_output_deltas.both_outputs_empty &&
+                 gate.dim7_empty_output_collapsed == 1u &&
+                 gate.dim7_mixed_collapsed == 0u &&
+                 gate.dim7_pitch_only_collapsed == 0u &&
+                 gate.dim7_rhythmic_or_density_collapsed == 0u);
+
+            const std::string gj = formatGateJson(gate);
+            const std::string& d7 = gate.dimensions[6].detail;
+            TEST("P2-1: Dim #7 detail & JSON emit EMPTY_OUTPUT_COLLAPSE, decompositionApplicable=false, bothOutputsEmpty=true, emptyOutputCollapsed=1",
+                 d7.find("EMPTY_OUTPUT_COLLAPSE") != std::string::npos &&
+                 d7.find("decompositionApplicable=false") != std::string::npos &&
+                 d7.find("bothOutputsEmpty=true") != std::string::npos &&
+                 d7.find("empty_output=1") != std::string::npos &&
+                 gj.find("\"collapseDriver\": \"EMPTY_OUTPUT_COLLAPSE\"") != std::string::npos &&
+                 gj.find("\"decompositionApplicable\": false") != std::string::npos &&
+                 gj.find("\"bothOutputsEmpty\": true") != std::string::npos &&
+                 gj.find("\"emptyOutputCollapsed\": 1") != std::string::npos);
+
+            // Verify sums-to-total_delta holds EXACTLY for non-empty decomposable pairs
+            const auto fpNonEmpty = fingerprintSourceConditioned(wipeSt, 1);
+            const auto colSelf = compareSectionDistinction(fpNonEmpty, fpNonEmpty);
+            const auto& dd = colSelf.pairs[0].component_deltas;
+            const double compSum = dd.onset_delta + dd.low_onset_delta + dd.pitch_class_delta + dd.density_delta + dd.channel_count_delta;
+            TEST("P2-1: non-empty pair preserves decompositionApplicable=true and exact sum(deltas) == total_delta",
+                 colSelf.pairs.size() == 1 &&
+                 dd.decomposition_applicable && !dd.both_outputs_empty && !dd.both_sources_empty &&
+                 std::fabs(compSum - dd.total_delta) < 1e-12);
         }
     }
 

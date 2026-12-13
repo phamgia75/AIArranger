@@ -84,6 +84,7 @@ struct GateReport {
     uint32_t dim7_pitch_only_collapsed = 0;
     uint32_t dim7_rhythmic_or_density_collapsed = 0;
     uint32_t dim7_mixed_collapsed = 0;
+    uint32_t dim7_empty_output_collapsed = 0;
 };
 
 namespace gate_detail {
@@ -231,6 +232,7 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
         R.dim7_pitch_only_collapsed = col.pitch_only_collapsed_pairs;
         R.dim7_rhythmic_or_density_collapsed = col.rhythmic_or_density_collapsed_pairs;
         R.dim7_mixed_collapsed = col.mixed_collapsed_pairs;
+        R.dim7_empty_output_collapsed = col.empty_output_collapsed_pairs;
         {
             std::map<std::string, const SectionFingerprint*> S, Sr, Sc, O;
             for (const auto& f : srcFp) if (!S.count(f.base)) S[f.base] = &f;
@@ -243,14 +245,20 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
                 d.matched_a_b = fingerprintComponents(*S[p.a], *S[p.b]);
                 d.raw_a_b = fingerprintComponents(*Sr[p.a], *Sr[p.b]);
                 d.output_a_b = fingerprintComponents(*O[p.a], *O[p.b]);
-                d.common_ref_a_b = (Sc.count(p.a) && Sc.count(p.b))
+                const bool haveCommonRef = Sc.count(p.a) && Sc.count(p.b);
+                d.common_ref_a_b = haveCommonRef
                                        ? fingerprintComponents(*Sc[p.a], *Sc[p.b])
                                        : d.matched_a_b;
+                const bool commonRefBothEmpty = haveCommonRef
+                                                    ? (Sc[p.a]->note_count == 0 && Sc[p.b]->note_count == 0)
+                                                    : (S[p.a]->note_count == 0 && S[p.b]->note_count == 0);
+                const bool outBothEmpty = (O[p.a]->note_count == 0 && O[p.b]->note_count == 0);
                 d.collapsed_matched = p.collapsed;
                 for (const auto& q : colRaw.pairs) if (q.a == p.a && q.b == p.b) d.collapsed_unconditioned = q.collapsed;
                 for (const auto& q : colCommonRef.pairs) if (q.a == p.a && q.b == p.b) d.collapsed_common_reference = q.collapsed;
                 d.matched_to_output_deltas = p.component_deltas;
-                d.common_ref_to_output_deltas = fingerprintComponentDeltas(d.common_ref_a_b, d.output_a_b);
+                d.common_ref_to_output_deltas = fingerprintComponentDeltas(
+                    d.common_ref_a_b, d.output_a_b, commonRefBothEmpty, outBothEmpty);
                 d.collapse_driver = p.driver;
                 R.section_pairs.push_back(d);
             }
@@ -271,12 +279,18 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
         for (const auto& p : col.pairs) {
             if (p.collapsed) {
                 m7 << "; " << p.a << "/" << p.b << " " << p.source_similarity << "->" << p.output_similarity
-                   << " (" << collapseDriverClassName(p.driver)
-                   << ": pitchClassDelta=" << p.component_deltas.pitch_class_delta
-                   << ", onsetDelta=" << p.component_deltas.onset_delta
-                   << ", lowOnsetDelta=" << p.component_deltas.low_onset_delta
-                   << ", densityDelta=" << p.component_deltas.density_delta
-                   << ", channelCountDelta=" << p.component_deltas.channel_count_delta << ")";
+                   << " (" << collapseDriverClassName(p.driver);
+                if (p.component_deltas.decomposition_applicable) {
+                    m7 << ": pitchClassDelta=" << p.component_deltas.pitch_class_delta
+                       << ", onsetDelta=" << p.component_deltas.onset_delta
+                       << ", lowOnsetDelta=" << p.component_deltas.low_onset_delta
+                       << ", densityDelta=" << p.component_deltas.density_delta
+                       << ", channelCountDelta=" << p.component_deltas.channel_count_delta << ")";
+                } else {
+                    m7 << ": decompositionApplicable=false, bothOutputsEmpty="
+                       << (p.component_deltas.both_outputs_empty ? "true" : "false")
+                       << ", totalDelta=" << p.component_deltas.total_delta << ")";
+                }
             }
         }
         m7 << " [source baseline = CV1-matched; unconditioned diagnostic: collapsed=" << colRaw.collapsed_pairs
@@ -285,7 +299,8 @@ inline GateReport evaluateIndependentAcceptance(const GateInputs& in) {
            << ", max similarity increase=" << colCommonRef.max_delta
            << ", drivers: pitch_only=" << col.pitch_only_collapsed_pairs
            << ", rhythmic_or_density=" << col.rhythmic_or_density_collapsed_pairs
-           << ", mixed=" << col.mixed_collapsed_pairs << "]";
+           << ", mixed=" << col.mixed_collapsed_pairs
+           << ", empty_output=" << col.empty_output_collapsed_pairs << "]";
         setv(D[6], col.collapsed_pairs ? "FAIL" : "PASS", m7.str());
     }
     // 8 chord_variation_fidelity (CCR-02/04: also catches minor-3rd-in-CV1 collapse on Major v1cv1..v4cv1)
@@ -529,7 +544,8 @@ inline std::string formatGateJson(const GateReport& r) {
       << ", \"maxDeltaCommonReference\": " << fin(r.dim7_max_delta_common_reference)
       << ", \"pitchOnlyCollapsed\": " << r.dim7_pitch_only_collapsed
       << ", \"rhythmicOrDensityCollapsed\": " << r.dim7_rhythmic_or_density_collapsed
-      << ", \"mixedCollapsed\": " << r.dim7_mixed_collapsed << "},\n"
+      << ", \"mixedCollapsed\": " << r.dim7_mixed_collapsed
+      << ", \"emptyOutputCollapsed\": " << r.dim7_empty_output_collapsed << "},\n"
       << "  \"rejectReasons\": [";
     for (size_t i = 0; i < r.reject_reasons.size(); ++i) o << (i ? ", " : "") << "\"" << esc(r.reject_reasons[i]) << "\"";
     o << "],\n  \"sectionPairs\": [";
@@ -545,7 +561,9 @@ inline std::string formatGateJson(const GateReport& r) {
         x.imbue(std::locale::classic());
         x << "{\"onsetDelta\": " << fin(d.onset_delta) << ", \"lowOnsetDelta\": " << fin(d.low_onset_delta)
           << ", \"pitchClassDelta\": " << fin(d.pitch_class_delta) << ", \"densityDelta\": " << fin(d.density_delta)
-          << ", \"channelCountDelta\": " << fin(d.channel_count_delta) << ", \"totalDelta\": " << fin(d.total_delta) << "}";
+          << ", \"channelCountDelta\": " << fin(d.channel_count_delta) << ", \"totalDelta\": " << fin(d.total_delta)
+          << ", \"decompositionApplicable\": " << (d.decomposition_applicable ? "true" : "false")
+          << ", \"bothOutputsEmpty\": " << (d.both_outputs_empty ? "true" : "false") << "}";
         return x.str();
     };
     for (size_t i = 0; i < r.section_pairs.size(); ++i) {

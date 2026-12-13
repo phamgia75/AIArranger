@@ -381,12 +381,20 @@ inline double fingerprintSimilarity(const SectionFingerprint& a, const SectionFi
     return fingerprintComponents(a, b).total;
 }
 
+// Detects the degenerate both-empty sentinel returned by fingerprintComponents() when both sections
+// have note_count == 0 (total == 1.0 with all five weighted component scores equal to 0.0).
+inline bool isBothEmptySentinel(const FingerprintComponents& c) noexcept {
+    const double sum = c.onset + c.low_onset + c.pitch_class + c.density + c.channel_count;
+    return c.total > 0.5 && std::fabs(c.total - sum) > 1e-6;
+}
+
 // Additive explanatory driver classification for Dim #7 collapsed pairs.
 enum class CollapseDriverClass : uint8_t {
     None = 0,
     PitchOnlyConvergence,
     RhythmicOrDensityLoss,
-    Mixed
+    Mixed,
+    EmptyOutputCollapse
 };
 
 inline const char* collapseDriverClassName(CollapseDriverClass c) noexcept {
@@ -395,11 +403,17 @@ inline const char* collapseDriverClassName(CollapseDriverClass c) noexcept {
         case CollapseDriverClass::PitchOnlyConvergence: return "PITCH_ONLY_CONVERGENCE";
         case CollapseDriverClass::RhythmicOrDensityLoss: return "RHYTHMIC_OR_DENSITY_LOSS";
         case CollapseDriverClass::Mixed: return "MIXED";
+        case CollapseDriverClass::EmptyOutputCollapse: return "EMPTY_OUTPUT_COLLAPSE";
     }
     return "NONE";
 }
 
-// Additive weighted component deltas (output minus source); they sum to total_delta.
+// Additive weighted component deltas (output minus source).
+// When decomposition_applicable == true, the 5 component deltas sum to total_delta exactly.
+// When either the source or output pair hits the both-empty sentinel (note_count == 0 on both
+// sections, where fingerprintComponents assigns total = 1.0 with 0.0 components),
+// decomposition_applicable is false and the 5 component deltas are zeroed rather than falsely
+// claiming to sum to total_delta.
 struct FingerprintComponentDeltas {
     double onset_delta = 0.0;
     double low_onset_delta = 0.0;
@@ -407,21 +421,35 @@ struct FingerprintComponentDeltas {
     double density_delta = 0.0;
     double channel_count_delta = 0.0;
     double total_delta = 0.0;
+    bool decomposition_applicable = true;
+    bool both_outputs_empty = false;
+    bool both_sources_empty = false;
 };
 
 inline FingerprintComponentDeltas fingerprintComponentDeltas(const FingerprintComponents& src,
-                                                             const FingerprintComponents& out) noexcept {
+                                                             const FingerprintComponents& out,
+                                                             bool src_both_empty = false,
+                                                             bool out_both_empty = false) noexcept {
     FingerprintComponentDeltas d;
+    d.total_delta = out.total - src.total;
+    d.both_sources_empty = src_both_empty || isBothEmptySentinel(src);
+    d.both_outputs_empty = out_both_empty || isBothEmptySentinel(out);
+    if (d.both_sources_empty || d.both_outputs_empty) {
+        d.decomposition_applicable = false;
+        return d;
+    }
+    d.decomposition_applicable = true;
     d.onset_delta = out.onset - src.onset;
     d.low_onset_delta = out.low_onset - src.low_onset;
     d.pitch_class_delta = out.pitch_class - src.pitch_class;
     d.density_delta = out.density - src.density;
     d.channel_count_delta = out.channel_count - src.channel_count;
-    d.total_delta = out.total - src.total;
     return d;
 }
 
 // Classifies what drove a collapsed pair's similarity increase without altering collapse detection.
+// - EMPTY_OUTPUT_COLLAPSE: both output sections were wiped empty (note_count == 0) while source had notes,
+//   causing the both-empty sentinel (total = 1.0) without component-level convergence.
 // - PITCH_ONLY_CONVERGENCE: pitch-class convergence accounts for >= 80% of positive convergence while
 //   onset+density remain stable (<= 0.01) and total rhythm/density + channel shifts remain negligible.
 // - RHYTHMIC_OR_DENSITY_LOSS: onset + low_onset + density convergence drives the collapse (>= 70% share,
@@ -430,6 +458,8 @@ inline FingerprintComponentDeltas fingerprintComponentDeltas(const FingerprintCo
 inline CollapseDriverClass classifyCollapseDriver(const FingerprintComponentDeltas& d,
                                                   bool collapsed) noexcept {
     if (!collapsed) return CollapseDriverClass::None;
+    if (d.both_outputs_empty && !d.both_sources_empty) return CollapseDriverClass::EmptyOutputCollapse;
+    if (!d.decomposition_applicable) return CollapseDriverClass::Mixed;
     constexpr double kEps = 1e-6;
     const double posOnset = std::max(0.0, d.onset_delta);
     const double posLowOnset = std::max(0.0, d.low_onset_delta);
@@ -477,6 +507,7 @@ struct SectionCollapseReport {
     uint32_t pitch_only_collapsed_pairs = 0;
     uint32_t rhythmic_or_density_collapsed_pairs = 0;
     uint32_t mixed_collapsed_pairs = 0;
+    uint32_t empty_output_collapsed_pairs = 0;
 };
 
 struct CollapseOptions {
@@ -507,10 +538,12 @@ inline SectionCollapseReport compareSectionDistinction(const std::vector<Section
             c.a = ia->first; c.b = ib->first;
             const auto srcComp = fingerprintComponents(*ia->second, *ib->second);
             const auto outComp = fingerprintComponents(*oa->second, *ob->second);
+            const bool srcBothEmpty = (ia->second->note_count == 0 && ib->second->note_count == 0);
+            const bool outBothEmpty = (oa->second->note_count == 0 && ob->second->note_count == 0);
             c.source_similarity = srcComp.total;
             c.output_similarity = outComp.total;
             c.collapsed = c.output_similarity >= opt.min_output_similarity && (c.output_similarity - c.source_similarity) >= opt.min_delta;
-            c.component_deltas = fingerprintComponentDeltas(srcComp, outComp);
+            c.component_deltas = fingerprintComponentDeltas(srcComp, outComp, srcBothEmpty, outBothEmpty);
             c.driver = classifyCollapseDriver(c.component_deltas, c.collapsed);
             r.max_delta = std::max(r.max_delta, c.output_similarity - c.source_similarity);
             ++r.compared_pairs;
@@ -518,6 +551,7 @@ inline SectionCollapseReport compareSectionDistinction(const std::vector<Section
                 ++r.collapsed_pairs;
                 if (c.driver == CollapseDriverClass::PitchOnlyConvergence) ++r.pitch_only_collapsed_pairs;
                 else if (c.driver == CollapseDriverClass::RhythmicOrDensityLoss) ++r.rhythmic_or_density_collapsed_pairs;
+                else if (c.driver == CollapseDriverClass::EmptyOutputCollapse) ++r.empty_output_collapsed_pairs;
                 else if (c.driver == CollapseDriverClass::Mixed) ++r.mixed_collapsed_pairs;
             }
             r.pairs.push_back(std::move(c));
