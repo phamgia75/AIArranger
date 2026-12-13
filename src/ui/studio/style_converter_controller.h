@@ -983,7 +983,9 @@ struct ProbeEntry {
 
 // Removes only probe entries whose current (dev, ino, regular-file) identity still matches what this invocation
 // created, then rmdirs the scratch dir. Anything unexpected is preserved and reported in cleanupErr.
-inline void cleanupNameProbeEntries(int dfd, const std::string& probePath, const struct stat& probeId,
+// Returns true on an identity mismatch (moved/replaced scratch dir or swapped entry): the pathnames may then name
+// something unrelated, so callers must not recommend removing them.
+inline bool cleanupNameProbeEntries(int dfd, const std::string& probePath, const struct stat& probeId,
                                     const std::vector<ProbeEntry>& created, std::string& cleanupErr) {
     struct stat nowId {};
     const bool sameDir = ::lstat(probePath.c_str(), &nowId) == 0 && S_ISDIR(nowId.st_mode) &&
@@ -991,9 +993,9 @@ inline void cleanupNameProbeEntries(int dfd, const std::string& probePath, const
     if (!sameDir) {
         cleanupErr += "; name-probe folder moved or replaced, nothing removed; uncertain residue:";
         for (const auto& c : created) cleanupErr += " " + probePath + "/" + c.name;
-        return;
+        return true;
     }
-    bool allRemoved = true;
+    bool allRemoved = true, mismatch = false;
     for (const auto& c : created) {
         struct stat st {};
         if (::fstatat(dfd, c.name.c_str(), &st, AT_SYMLINK_NOFOLLOW) != 0) {
@@ -1004,6 +1006,7 @@ inline void cleanupNameProbeEntries(int dfd, const std::string& probePath, const
         }
         if (!c.haveId || !S_ISREG(st.st_mode) || st.st_dev != c.dev || st.st_ino != c.ino) {
             allRemoved = false;
+            mismatch = true;
             cleanupErr += "; unexpected entry " + probePath + "/" + c.name + " (identity changed), preserved";
             continue;
         }
@@ -1015,15 +1018,18 @@ inline void cleanupNameProbeEntries(int dfd, const std::string& probePath, const
     if (allRemoved && ::rmdir(probePath.c_str()) != 0) {
         cleanupErr += "; rmdir failed (" + std::string(std::strerror(errno)) + ")";
     }
+    return mismatch;
 }
 #endif
 
 inline bool probeDestinationNameAliases(const std::filesystem::path& destDir, const std::vector<std::string>& leaves,
-                                        std::string& err) {
+                                        std::string& err,
+                                        const std::function<void(const std::string& probePath)>& beforeCleanupForTesting = {}) {
     namespace fs = std::filesystem;
     // Private scratch dir; only entries this call created are ever removed, each identity-verified (POSIX) or
     // deleted through its own creating handle (Windows). No pathname remove_all.
     bool ok = true;
+    bool identityMismatch = false;   // never recommend removing a pathname that may now name something else
     std::string cleanupErr;
 #ifdef _WIN32
     fs::path probe;
@@ -1037,6 +1043,18 @@ inline bool probeDestinationNameAliases(const std::filesystem::path& destDir, co
         return false;
     }
     const std::string probePath = probe.string();
+    // Pin the scratch dir by handle (no FILE_SHARE_DELETE: nobody else can rename or replace it while held) and
+    // verify it is a real directory, not a junction/reparse point. It is later deleted through this handle only.
+    HANDLE dirH = ::CreateFileW(probe.c_str(), DELETE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    BY_HANDLE_FILE_INFORMATION dirInfo {};
+    if (dirH == INVALID_HANDLE_VALUE || !::GetFileInformationByHandle(dirH, &dirInfo) ||
+        !(dirInfo.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || (dirInfo.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        if (dirH != INVALID_HANDLE_VALUE) ::CloseHandle(dirH);
+        err = "Refused: cannot pin and verify the name-probe folder [former path " + probePath +
+              " unverified (identity mismatch); not removed]";
+        return false;
+    }
     // Each entry is created CREATE_NEW + DELETE_ON_CLOSE: closing our own handle deletes exactly the file object we
     // created, never whatever a pathname resolves to later.
     std::vector<std::pair<std::string, HANDLE>> created;
@@ -1072,15 +1090,23 @@ inline bool probeDestinationNameAliases(const std::filesystem::path& destDir, co
             err = "Refused: cannot probe output name '" + leaves[i] + "' (Win32 error " + std::to_string(e) + ")";
         }
     }
+    if (beforeCleanupForTesting) beforeCleanupForTesting(probePath);
     for (const auto& c : created) {
         if (!::CloseHandle(c.second)) {
             cleanupErr += "; delete-on-close of " + probePath + "\\" + c.first + " failed (Win32 error " +
                           std::to_string(::GetLastError()) + ")";
         }
     }
-    if (cleanupErr.empty() && !::RemoveDirectoryW(probe.c_str())) {   // removes only an empty directory
-        cleanupErr += "; rmdir failed (Win32 error " + std::to_string(::GetLastError()) + ")";
+    if (cleanupErr.empty()) {
+        // Delete the pinned directory object itself (never a pathname lookup); it must be empty by now.
+        FILE_DISPOSITION_INFO di {};
+        di.DeleteFile = TRUE;
+        if (!::SetFileInformationByHandle(dirH, FileDispositionInfo, &di, sizeof(di))) {
+            cleanupErr += "; delete of pinned name-probe folder failed (Win32 error " +
+                          std::to_string(::GetLastError()) + ")";
+        }
     }
+    ::CloseHandle(dirH);
 #else
     std::string tmpl = (destDir / ".aiarr_name_probe_XXXXXX").string();
     std::vector<char> buf(tmpl.begin(), tmpl.end());
@@ -1135,12 +1161,15 @@ inline bool probeDestinationNameAliases(const std::filesystem::path& destDir, co
             err = "Refused: cannot probe output name '" + leaves[i] + "': " + std::strerror(e);
         }
     }
-    cleanupNameProbeEntries(dfd, probePath, probeId, created, cleanupErr);
+    if (beforeCleanupForTesting) beforeCleanupForTesting(probePath);
+    identityMismatch = cleanupNameProbeEntries(dfd, probePath, probeId, created, cleanupErr);
     ::close(dfd);
 #endif
     if (!cleanupErr.empty()) {
         if (ok) err = "Refused: cannot remove name-probe folder";
-        err += " [name-probe cleanup failed" + cleanupErr + "; retained for manual removal: " + probePath + "]";
+        err += " [name-probe cleanup failed" + cleanupErr +
+               (identityMismatch ? "; former path " + probePath + " unverified (identity mismatch) - do not remove it by name"
+                                 : "; retained for manual removal: " + probePath) + "]";
         ok = false;
     }
     return ok;

@@ -2185,6 +2185,35 @@ void testSlice3Round3ReviewRegressions() {
               made && slurpString(probe / "a.stg") == "victim" && fs::exists(work / "probe_dir_moved" / "a.stg") &&
                   has(cleanupErr, "moved or replaced") && has(cleanupErr, (probe / "a.stg").string().c_str()));
     }
+    // R4 P2-2: the wrapper never recommends removing a pathname whose identity no longer matches.
+    {
+        const fs::path dest = work / "probe_wrap_dir";
+        fs::create_directories(dest);
+        fs::path replaced;
+        std::string err;
+        const bool ok = conv_detail::probeDestinationNameAliases(dest, {"a.stg"}, err, [&](const std::string& probePath) {
+            replaced = probePath;
+            fs::rename(probePath, work / "probe_wrap_dir_moved");   // our scratch dir moves away...
+            fs::create_directories(probePath);                     // ...and an unrelated folder takes its name
+            writeStringFile(fs::path(probePath) / "a.stg", "unrelated");
+        });
+        CHECK("R4 P2-2: swapped scratch dir -> wrapper reports unverified former path, no manual-removal advice",
+              !ok && has(err, "identity mismatch") && has(err, "unverified") && has(err, replaced.string().c_str()) &&
+                  !has(err, "retained for manual removal") && slurpString(replaced / "a.stg") == "unrelated");
+
+        const fs::path dest2 = work / "probe_wrap_entry";
+        fs::create_directories(dest2);
+        fs::path probe2;
+        std::string err2;
+        const bool ok2 = conv_detail::probeDestinationNameAliases(dest2, {"a.stg"}, err2, [&](const std::string& probePath) {
+            probe2 = probePath;
+            writeStringFile(fs::path(probePath) / "swap.tmp", "unrelated");
+            fs::rename(fs::path(probePath) / "swap.tmp", fs::path(probePath) / "a.stg");
+        });
+        CHECK("R4 P2-2: swapped probe entry -> wrapper reports identity mismatch, no manual-removal advice, entry kept",
+              !ok2 && has(err2, "identity mismatch") && !has(err2, "retained for manual removal") &&
+                  slurpString(probe2 / "a.stg") == "unrelated");
+    }
     // P2-1: the normal path still removes everything it created.
     {
         const fs::path dest = work / "probe_ok";
