@@ -24,5 +24,6 @@
 3. Legal reading of ACE §4.2/§4.3 for the intended commercial entity, if ACE is to stay a candidate beyond research.
 
 ## Next action
-Without waiting: write `PHASE1_TEST_DESIGN.md` (validity levels, golden/round-trip/negative tests) and
-`PHASE2_TEST_DESIGN.md` (thresholds before runs), then P1 deterministic ABC→MIDI on synthetic ABC.
+Done: `PHASE1_TEST_DESIGN.md` and `PHASE2_TEST_DESIGN.md` (thresholds fixed before any run).
+Next: P1 deterministic ABC→MIDI prototype under `research/ace-music-style-intelligence/p1-abc-to-midi/`
+on synthetic ABC, with a license-clean converter; then Phase 1 synthetic golden/round-trip/negative tests.

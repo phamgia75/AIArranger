@@ -1,0 +1,58 @@
+# Phase 2 — Isolated prototypes: test design and acceptance thresholds
+
+Status: DRAFT (author: Claude), fixed 2026-12-14 BEFORE any Phase 2 benchmark ran. Changing a threshold after
+results are known requires a written reason in EVIDENCE.md and Owner sight.
+
+## Common rules
+- Data: synthetic only, or audio rendered from MIDI we generated (known ground truth). No private or commercial audio
+  in the cloud. Genres for the first slice: Vietnamese Bolero (~60-90 BPM, 4/4), Slow Rock (12/8 feel), Rumba (4/4).
+- Every candidate's license is checked before it is installed. Non-commercial (e.g. CC BY-NC) or unclear
+  → may be measured as a reference only, labelled COMMERCIAL HOLD, never chosen.
+- Baseline first: each prototype records a trivial or existing baseline (e.g. `src/aimt` zero-ML) before candidates.
+- Metrics computed with `mir_eval` conventions where they exist, so numbers are comparable.
+- Record memory, wall time and hardware for every run (cloud: 4 vCPU, 15 GB, no GPU).
+
+## P1 — ABC → MIDI
+Path under test: deterministic ABC parser/converter (no ACE). ACE score-only only if the Owner approves the
+ACE license step.
+- Corpus: 30 synthetic ABC tunes generated from known MIDI (melody + chord symbols, 3/4, 4/4, 6/8, 12/8,
+  triplets, ties, repeats, key changes), plus 10 malformed ABC files.
+- Metrics and thresholds:
+  - Note match vs source MIDI (pitch, onset tick, duration): **100%** (deterministic path; any miss is a bug).
+  - Chord symbols → chord events: **100%** for the supported vocabulary (maj, min, 7, maj7, m7, dim, aug, sus2/4,
+    slash); unsupported symbols must be reported, not dropped silently.
+  - Malformed ABC: **100%** produce a located error, 0 crashes.
+- Documented limits test (expected FAIL, recorded not fixed): multiple simultaneous voices beyond 2, dynamics,
+  articulation, instrument mapping — the matrix of what ABC can and cannot carry.
+- License gate: the converter shipped must be MIT/Apache/BSD or in-house; abc2midi (GPL) only as an external
+  reference oracle.
+
+## P2 — Audio → clean MIDI
+Ground truth: multitrack MIDI rendered to audio with a free, license-clean SoundFont/synth, per-stem and mixed.
+- Separation: SI-SDR improvement over the mixture per stem (drums, bass, other). Threshold: **≥ +6 dB** on drums and
+  bass. Basis: a stem that is not clearly better than the mix gives no usable input to transcription.
+- Drum transcription (kick, snare, hi-hat), onset tolerance 50 ms: **F1 ≥ 0.85** on synthetic.
+  Basis: at 90 BPM a 16th note is ~167 ms, so 50 ms keeps events on the right grid slot; synthetic audio is the easy
+  case, so a lower number means it will fail on real audio.
+- Bass / pitched note transcription, onset 50 ms, pitch exact: **F1 ≥ 0.80** (note), offset not required.
+- Beat F-measure (70 ms window): **≥ 0.90**; downbeat **≥ 0.80**.
+- Chord recognition, MIREX "majmin" weighted overlap: **≥ 0.75**.
+- Failure-mode set (must not crash, must report low confidence): missing instrument, added noise (20 dB SNR),
+  tempo drift ±5%, rubato bar, ambiguous chord (no third), polyphonic pad only.
+- Every candidate compared against the `src/aimt` zero-ML baseline on the same files.
+
+## P3 — Style pattern generator
+Input: clean MIDI (from P1/P2 ground truth, not from P2 output, so P3 is tested in isolation).
+- Loopability: pattern of 1/2/4 bars; last-to-first boundary has no hung note and no gap > 1/16 that is not in the
+  source. Threshold: **100%** of generated loops.
+- Normalization: patterns rewritten relative to a reference chord (CMaj7 convention, to be confirmed in Phase 1).
+  Transpose to all 12 roots × maj/min/7: every note must stay inside the track's declared range and follow the
+  declared rule. Threshold: **100%** rule compliance (deterministic).
+- Groove preservation: per-onset microtiming deviation vs source after quantize-free extraction: **≤ 5 ms mean,
+  ≤ 15 ms max**; velocity correlation **≥ 0.95**.
+- Element mapping: produces Var1-4 / Fill / Intro / Ending candidates; each passes Phase 1 L1 validation.
+- No claim above L1 is made by P3.
+
+## Gate 2 exit
+Each prototype: thresholds met (VERIFIED), partly met (PARTIAL with reasons), or rejected with evidence.
+Independent review of numbers and code at the exact commit before Phase 3 starts.
