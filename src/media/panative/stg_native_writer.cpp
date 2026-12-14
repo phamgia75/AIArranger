@@ -660,6 +660,11 @@ std::vector<std::string> strictStructuralFindings(const CanonicalStyle& s) {
     if (!s.elements[3].present) {
         findings.emplace_back("Var1 is missing");
     }
+    // Style-level chord follow (schema 2) has a known place in real files, but what its bits mean is unverified,
+    // so a set value is refused instead of written or dropped.
+    if (s.chordFollowMask.state == Knowledge::Known) {
+        findings.emplace_back("Style chordFollowMask is set but cannot be written yet");
+    }
     for (size_t i = 0; i < s.elements.size(); ++i) {
         const auto& el = s.elements[i];
         if (!el.present) {

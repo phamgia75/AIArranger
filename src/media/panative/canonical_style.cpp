@@ -26,7 +26,11 @@ std::vector<std::string> validateCanonicalStyle(const CanonicalStyle& s) {
     boundedString(s.identity); boundedString(s.provenance); boundedString(s.l3Status); boundedString(s.epistemicLabel);
     if(s.diagnostics.size()>1024) errors.emplace_back("too many diagnostics");
     for(const auto& d:s.diagnostics) boundedString(d);
-    if (s.schemaVersion != 1) errors.emplace_back("unsupported schema version");
+    if (s.schemaVersion < 1 || s.schemaVersion > kCanonicalSchemaVersionMax) errors.emplace_back("unsupported schema version");
+    if (int(s.chordFollowMask.state) < 0 || int(s.chordFollowMask.state) > 2) errors.emplace_back("invalid parameter state");
+    else if (s.chordFollowMask.state != Knowledge::Unknown && s.schemaVersion < 2) errors.emplace_back("style chord follow needs schema version 2");
+    else if (s.chordFollowMask.state == Knowledge::Known && (s.chordFollowMask.value < 0 || s.chordFollowMask.value > kChordFollowMaskMax))
+        errors.emplace_back("invalid style chord follow mask");
     if (s.identity.empty() || s.provenance.empty()) errors.emplace_back("identity and provenance are required");
     if (!std::isfinite(s.tempoBpm) || s.tempoBpm < 4 || s.tempoBpm > 1000 || !meterValid(s.defaultMeter) || s.ppqn != 384 ||
         int(s.source) < 0 || int(s.source) > 3)
@@ -180,6 +184,7 @@ struct Codec {
         scalar(s.tempoBpm); meter(s.defaultMeter); scalar(s.ppqn);
         for (auto& e : s.elements) element(e);
         vector(s.diagnostics, 1024, [&](auto& d) { string(d); }); scalar(s.hardwareVerified); string(s.l3Status); string(s.epistemicLabel);
+        if (s.schemaVersion >= 2) parameter(s.chordFollowMask);  // schema 2 appends; schema-1 bytes are unchanged
     }
 };
 }
@@ -191,10 +196,13 @@ std::string serializeCanonicalStyle(const CanonicalStyle& style) {
 }
 bool deserializeCanonicalStyle(const std::string& bytes, CanonicalStyle& style, std::string& error) {
     if (bytes.size() > 64 * 1024 * 1024) { error = "canonical input too large"; return false; }
-    if (bytes.size() < 11 || bytes.compare(0,11,"AICANON1 1 ") != 0) { error = "invalid canonical header or schema version"; return false; }
+    int version = 0;
+    if (bytes.size() >= 11 && bytes.compare(0,11,"AICANON1 1 ") == 0) version = 1;
+    else if (bytes.size() >= 11 && bytes.compare(0,11,"AICANON1 2 ") == 0) version = 2;
+    if (version == 0) { error = "invalid canonical header or schema version"; return false; }
     std::istringstream in(bytes); in.imbue(std::locale::classic());
     in.ignore(11);
-    CanonicalStyle result; Codec codec{nullptr, &in};
+    CanonicalStyle result; result.schemaVersion = version; Codec codec{nullptr, &in};
     codec.style(result,false);
     in >> std::ws;
     if (!in || !in.eof()) { error = "malformed canonical input"; return false; }
