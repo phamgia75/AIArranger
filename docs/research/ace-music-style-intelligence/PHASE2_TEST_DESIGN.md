@@ -51,6 +51,13 @@ Input: clean MIDI (from P1/P2 ground truth, not from P2 output, so P3 is tested 
 - Groove preservation: per-onset microtiming deviation vs source after quantize-free extraction: **≤ 5 ms mean,
   ≤ 15 ms max**; velocity correlation **≥ 0.95**.
 - Element mapping: produces Var1-4 / Fill / Intro / Ending candidates; each passes Phase 1 L1 validation.
+  Detail fixed 2026-12-14 before the run (Phase 1 harness now exists): input = P3 extraction from the humanized
+  performance (8 reps, seed 20261214), not the template. Mapping per genre: Var1 = bars 1-4 loop, Var2 = bars 1-2 loop,
+  Intro1 = bars 1-2 one-shot, Fill1 = bar 4 one-shot, End1 = bar 1 one-shot; PPQ 480 → 384, microtiming folded into ticks.
+  Pass, measured after `.stg` write → validate → decode, against the template ground truth:
+  (a) **100%** of elements pass canonical validation, the repo writer, `validateNativeStg` and the research preflight;
+  (b) note set (track, pitch, grid slot) equal to ground truth **100%**;
+  (c) onset error **≤ 5 ms mean, ≤ 15 ms max**; velocity correlation **≥ 0.95** (same as groove preservation above).
 - No claim above L1 is made by P3.
 
 ## Gate 2 exit
