@@ -2,6 +2,17 @@
 
 Status legend: VERIFIED / PARTIAL / BLOCKED / OWNER_DECISION_REQUIRED / NOT STARTED.
 
+## Priority order (Owner, 2026-12-14 07:28) — work is scheduled in this order inside the phases below
+1. **Native Pa5X Style structure** (Phase 1): spec from the codebase, synthetic golden / round-trip / negative /
+   mutation tests at L1 on the repo's own reader, writer and validator, in a research-only harness.
+2. **Audio-to-Style** (P2 → P3 → Style Elements): separation, transcription, MIDI cleanup, pattern extraction,
+   element mapping, L1-valid `.stg`.
+3. **AI Style Generator** (P3 generator).
+4. **ABC-to-MIDI / ACE score-only** (P1 done for the deterministic path; ACE local run is optional input).
+
+Independent review: PENDING for every result so far. Gemini 4 Carbon is not reachable from this cloud session (no
+tool or credential); review needs either reviewer access granted by the Owner or another non-author reviewer.
+
 ## Phase 0 — Baseline & Knowledge Audit — PARTIAL (gate report sent 2026-12-14)
 - 0.1 Repo survey, research branch, context files — VERIFIED.
 - 0.2 Cloud environment check (build + full CTest at base) — VERIFIED, see EVIDENCE E-2.

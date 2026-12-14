@@ -30,6 +30,15 @@ See `AGENTS.md` → Rules. In short: research branch only, no product core chang
 no hardware actions, no private data uploads, no paid resources, no self-approval.
 
 ## Owner decisions on record
+- 2026-12-14 07:28 — **Execution model update.** Claude Duet is Mission Lead, Research Engineer, Software Architect,
+  Coding Agent and Test Engineer, and does the work directly in Claude Code Cloud (Duet credit). No dependency on
+  Claude Ultra/Max quota; the Mac ACE run is optional input, not a wait. Priority order:
+  (1) deep native Korg Pa5X Style structure; (2) Audio-to-Style (separation, transcription, MIDI cleanup, Style
+  Elements); (3) AI Style Generator; (4) ABC-to-MIDI and ACE score-only. "Korg Pa5X Style Intelligence is the core
+  technology asset; ACE is a replaceable candidate." Deliver working prototypes, tests and benchmarks, not only
+  reports. Independent review: Gemini 4 Carbon if reachable; the author never gives the final review. All earlier
+  boundaries, licence holds, gates and stop rules stay. Owner is asked only for real blockers, scope change, cost,
+  hardware acceptance or product-core integration.
 - 2026-12-14: mission opened; Claude Duet runs it; research and isolated prototypes may proceed without asking
   at each step; architecture changes, hardware acceptance, production integration and spend need Owner approval.
 - 2026-12-14: official repo is `phamgia75/AIArranger` (Owner: "đã đồng bộ 100% lên GitHub").
