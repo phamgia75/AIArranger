@@ -72,6 +72,28 @@ Ground truth: multitrack MIDI rendered to audio with a free, license-clean Sound
   major 17th) with weights s, s², s³, s⁴, s in {0, 0.4, 0.6, 0.8} (0 = v5 templates). Second grid: s × bass_w
   {0, 0.1, 0.2} × lock {off, half-bar}; same pool, same rule; tie order s ascending, then lock, then bass_w.
 
+- **Separation and transcription protocol (fixed 2026-12-14, before any separation or transcription run).**
+  Scope of what can run here: Spleeter needs Python ≤ 3.11 with an old TensorFlow (this machine has 3.13), and the
+  Open-Unmix `umxhq` weights are on a host this session's network does not allow, so both are recorded as NOT RUN
+  (environment), not as failed. Candidates that run: separation in-house (librosa HPSS for drums; bass = harmonic part
+  below a cutoff; other = the rest); drums: the repo's `src/aimt` zero-ML percussion decomposer (fixed, not tuned) and an
+  in-house librosa band-onset detector; pitched: Basic Pitch (ONNX, OK†) and, for bass, librosa pYIN (in-house).
+  - Separation: SI-SDR improvement of each separated stem over the mixture, mean over songs: **≥ +6 dB for drums and
+    for bass** (unchanged).
+  - Drum classes scored: kick {35, 36}, snare {37, 38, 39, 40}, hat/shaker {42, 44, 46, 54, 69, 70}. Other percussion
+    (congas, claves) is not scored; a detected hit within 50 ms of an unscored truth onset and of no scored one is
+    ignored rather than counted false. Onset window 50 ms, class must match. Floors on micro F1 over the three classes:
+    **mean ≥ 0.85, every genre's mean ≥ 0.85, every song ≥ 0.70**.
+  - Pitched notes (bass stem, and chord stem reported): onset 50 ms, pitch exact, offsets ignored. Floors for bass:
+    **mean ≥ 0.80, every genre ≥ 0.80, every song ≥ 0.65**; chord-stem note F1 is reported, not gated.
+  - The gate is judged on the real pipeline: transcription of the separated stems. Transcription of the true stems is
+    reported as a diagnostic (it shows whether separation or transcription is the weak part).
+  - One onset latency per method may be measured on dev (median signed offset of matches within 100 ms) and
+    subtracted elsewhere, as for beats.
+  - Parameters (HPSS margin, bass cutoff, onset thresholds, Basic Pitch thresholds) are chosen on dev only, by highest
+    worst dev song, then highest mean; frozen and committed with the definition of held-out #7 (new keys, progressions,
+    tempo scales), generated after that commit and judged once.
+
 ## P3 — Style pattern generator
 Input: clean MIDI (from P1/P2 ground truth, not from P2 output, so P3 is tested in isolation).
 - Loopability: pattern of 1/2/4 bars; last-to-first boundary has no hung note and no gap > 1/16 that is not in the
