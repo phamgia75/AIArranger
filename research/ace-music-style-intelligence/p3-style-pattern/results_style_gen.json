@@ -1,0 +1,1380 @@
+{
+ "styles": {
+  "bolero_s1": {
+   "qbpm": 77,
+   "meter": "4/4",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 14.0,
+    "Var2": 23.0,
+    "Var3": 28.0,
+    "Var4": 34.0
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.7807,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.7807,
+      "slow_rock": 0.6163,
+      "rumba": 0.0905
+     }
+    },
+    "Var2": {
+     "own": 0.9562,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.9562,
+      "slow_rock": 0.5032,
+      "rumba": 0.0739
+     }
+    },
+    "Var3": {
+     "own": 0.9037,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.9037,
+      "slow_rock": 0.4659,
+      "rumba": 0.0684
+     }
+    },
+    "Var4": {
+     "own": 0.8201,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.8201,
+      "slow_rock": 0.4228,
+      "rumba": 0.2174
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 3.5,
+    "Fill2": 3.5,
+    "Fill3": 3.5,
+    "Fill4": 3.0
+   },
+   "notes_per_element": {
+    "Intro1": 36,
+    "Var1": 28,
+    "Var2": 46,
+    "Var3": 56,
+    "Var4": 68,
+    "Fill1": 22,
+    "Fill2": 28,
+    "Fill3": 32,
+    "Fill4": 34,
+    "Break": 13,
+    "End1": 36
+   },
+   "renders_checked": 396
+  },
+  "bolero_s2": {
+   "qbpm": 68,
+   "meter": "4/4",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 15.0,
+    "Var2": 24.0,
+    "Var3": 29.0,
+    "Var4": 35.0
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.8281,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.8281,
+      "slow_rock": 0.5811,
+      "rumba": 0.0854
+     }
+    },
+    "Var2": {
+     "own": 0.9952,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.9952,
+      "slow_rock": 0.4835,
+      "rumba": 0.071
+     }
+    },
+    "Var3": {
+     "own": 0.9621,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.9621,
+      "slow_rock": 0.4501,
+      "rumba": 0.0661
+     }
+    },
+    "Var4": {
+     "own": 0.8783,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.8783,
+      "slow_rock": 0.4109,
+      "rumba": 0.1811
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 3.111,
+    "Fill2": 3.111,
+    "Fill3": 3.111,
+    "Fill4": 2.667
+   },
+   "notes_per_element": {
+    "Intro1": 37,
+    "Var1": 30,
+    "Var2": 48,
+    "Var3": 58,
+    "Var4": 70,
+    "Fill1": 23,
+    "Fill2": 29,
+    "Fill3": 32,
+    "Fill4": 32,
+    "Break": 13,
+    "End1": 37
+   },
+   "renders_checked": 396
+  },
+  "bolero_s3": {
+   "qbpm": 75,
+   "meter": "4/4",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 16.0,
+    "Var2": 25.0,
+    "Var3": 30.0,
+    "Var4": 36.0
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.7856,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.7856,
+      "slow_rock": 0.5512,
+      "rumba": 0.162
+     }
+    },
+    "Var2": {
+     "own": 0.959,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.959,
+      "slow_rock": 0.4659,
+      "rumba": 0.1369
+     }
+    },
+    "Var3": {
+     "own": 0.9143,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.9143,
+      "slow_rock": 0.4358,
+      "rumba": 0.128
+     }
+    },
+    "Var4": {
+     "own": 0.8391,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.8391,
+      "slow_rock": 0.3999,
+      "rumba": 0.2644
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 2.8,
+    "Fill2": 2.8,
+    "Fill3": 2.8,
+    "Fill4": 2.4
+   },
+   "notes_per_element": {
+    "Intro1": 38,
+    "Var1": 32,
+    "Var2": 50,
+    "Var3": 60,
+    "Var4": 72,
+    "Fill1": 24,
+    "Fill2": 30,
+    "Fill3": 34,
+    "Fill4": 35,
+    "Break": 13,
+    "End1": 38
+   },
+   "renders_checked": 396
+  },
+  "bolero_s4": {
+   "qbpm": 68,
+   "meter": "4/4",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 16.0,
+    "Var2": 25.0,
+    "Var3": 30.0,
+    "Var4": 36.0
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.7856,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.7856,
+      "slow_rock": 0.5512,
+      "rumba": 0.162
+     }
+    },
+    "Var2": {
+     "own": 0.959,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.959,
+      "slow_rock": 0.4659,
+      "rumba": 0.1369
+     }
+    },
+    "Var3": {
+     "own": 0.9143,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.9143,
+      "slow_rock": 0.4358,
+      "rumba": 0.128
+     }
+    },
+    "Var4": {
+     "own": 0.8391,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.8391,
+      "slow_rock": 0.3999,
+      "rumba": 0.2056
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 2.8,
+    "Fill2": 2.8,
+    "Fill3": 2.8,
+    "Fill4": 2.4
+   },
+   "notes_per_element": {
+    "Intro1": 38,
+    "Var1": 32,
+    "Var2": 50,
+    "Var3": 60,
+    "Var4": 72,
+    "Fill1": 24,
+    "Fill2": 30,
+    "Fill3": 34,
+    "Fill4": 35,
+    "Break": 13,
+    "End1": 38
+   },
+   "renders_checked": 396
+  },
+  "bolero_s5": {
+   "qbpm": 72,
+   "meter": "4/4",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 16.0,
+    "Var2": 25.5,
+    "Var3": 30.5,
+    "Var4": 36.5
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.7856,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.7856,
+      "slow_rock": 0.5512,
+      "rumba": 0.162
+     }
+    },
+    "Var2": {
+     "own": 0.959,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.959,
+      "slow_rock": 0.4659,
+      "rumba": 0.1369
+     }
+    },
+    "Var3": {
+     "own": 0.9143,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.9143,
+      "slow_rock": 0.4358,
+      "rumba": 0.128
+     }
+    },
+    "Var4": {
+     "own": 0.8391,
+     "nearest": "bolero",
+     "all": {
+      "bolero": 0.8391,
+      "slow_rock": 0.3999,
+      "rumba": 0.235
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 2.8,
+    "Fill2": 2.8,
+    "Fill3": 2.8,
+    "Fill4": 2.4
+   },
+   "notes_per_element": {
+    "Intro1": 38,
+    "Var1": 32,
+    "Var2": 51,
+    "Var3": 61,
+    "Var4": 73,
+    "Fill1": 24,
+    "Fill2": 30,
+    "Fill3": 34,
+    "Fill4": 36,
+    "Break": 13,
+    "End1": 38
+   },
+   "renders_checked": 396
+  },
+  "slow_rock_s1": {
+   "qbpm": 103,
+   "meter": "12/8",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 31.0,
+    "Var2": 56.0,
+    "Var3": 63.0,
+    "Var4": 72.0
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.9664,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.4686,
+      "slow_rock": 0.9664,
+      "rumba": 0.0
+     }
+    },
+    "Var2": {
+     "own": 0.9664,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.4686,
+      "slow_rock": 0.9664,
+      "rumba": 0.0
+     }
+    },
+    "Var3": {
+     "own": 0.9284,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.4433,
+      "slow_rock": 0.9284,
+      "rumba": 0.0
+     }
+    },
+    "Var4": {
+     "own": 0.826,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.3944,
+      "slow_rock": 0.826,
+      "rumba": 0.0
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 2.353,
+    "Fill2": 2.353,
+    "Fill3": 2.353,
+    "Fill4": 2.118
+   },
+   "notes_per_element": {
+    "Intro1": 57,
+    "Var1": 62,
+    "Var2": 112,
+    "Var3": 126,
+    "Var4": 144,
+    "Fill1": 39,
+    "Fill2": 57,
+    "Fill3": 62,
+    "Fill4": 59,
+    "Break": 16,
+    "End1": 65
+   },
+   "renders_checked": 396
+  },
+  "slow_rock_s2": {
+   "qbpm": 99,
+   "meter": "12/8",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 31.0,
+    "Var2": 56.0,
+    "Var3": 63.0,
+    "Var4": 72.0
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.9664,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.4686,
+      "slow_rock": 0.9664,
+      "rumba": 0.0
+     }
+    },
+    "Var2": {
+     "own": 0.9664,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.4686,
+      "slow_rock": 0.9664,
+      "rumba": 0.0
+     }
+    },
+    "Var3": {
+     "own": 0.9141,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.4433,
+      "slow_rock": 0.9141,
+      "rumba": 0.0
+     }
+    },
+    "Var4": {
+     "own": 0.8133,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.3944,
+      "slow_rock": 0.8133,
+      "rumba": 0.0
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 2.353,
+    "Fill2": 2.353,
+    "Fill3": 2.353,
+    "Fill4": 2.118
+   },
+   "notes_per_element": {
+    "Intro1": 57,
+    "Var1": 62,
+    "Var2": 112,
+    "Var3": 126,
+    "Var4": 144,
+    "Fill1": 39,
+    "Fill2": 57,
+    "Fill3": 63,
+    "Fill4": 59,
+    "Break": 16,
+    "End1": 65
+   },
+   "renders_checked": 396
+  },
+  "slow_rock_s3": {
+   "qbpm": 94,
+   "meter": "12/8",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 31.0,
+    "Var2": 56.0,
+    "Var3": 63.0,
+    "Var4": 72.0
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.9664,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.4686,
+      "slow_rock": 0.9664,
+      "rumba": 0.0
+     }
+    },
+    "Var2": {
+     "own": 0.9664,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.4686,
+      "slow_rock": 0.9664,
+      "rumba": 0.0
+     }
+    },
+    "Var3": {
+     "own": 0.9141,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.4433,
+      "slow_rock": 0.9141,
+      "rumba": 0.0
+     }
+    },
+    "Var4": {
+     "own": 0.8133,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.3944,
+      "slow_rock": 0.8133,
+      "rumba": 0.0
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 2.353,
+    "Fill2": 2.353,
+    "Fill3": 2.353,
+    "Fill4": 2.118
+   },
+   "notes_per_element": {
+    "Intro1": 57,
+    "Var1": 62,
+    "Var2": 112,
+    "Var3": 126,
+    "Var4": 144,
+    "Fill1": 39,
+    "Fill2": 57,
+    "Fill3": 63,
+    "Fill4": 58,
+    "Break": 16,
+    "End1": 65
+   },
+   "renders_checked": 396
+  },
+  "slow_rock_s4": {
+   "qbpm": 102,
+   "meter": "12/8",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 31.0,
+    "Var2": 56.5,
+    "Var3": 63.5,
+    "Var4": 72.0
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.9664,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.4686,
+      "slow_rock": 0.9664,
+      "rumba": 0.0
+     }
+    },
+    "Var2": {
+     "own": 0.9664,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.4686,
+      "slow_rock": 0.9664,
+      "rumba": 0.0
+     }
+    },
+    "Var3": {
+     "own": 0.9141,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.4433,
+      "slow_rock": 0.9141,
+      "rumba": 0.0
+     }
+    },
+    "Var4": {
+     "own": 0.8133,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.3944,
+      "slow_rock": 0.8133,
+      "rumba": 0.0
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 2.353,
+    "Fill2": 2.353,
+    "Fill3": 2.353,
+    "Fill4": 2.118
+   },
+   "notes_per_element": {
+    "Intro1": 57,
+    "Var1": 62,
+    "Var2": 113,
+    "Var3": 127,
+    "Var4": 144,
+    "Fill1": 39,
+    "Fill2": 57,
+    "Fill3": 63,
+    "Fill4": 60,
+    "Break": 16,
+    "End1": 65
+   },
+   "renders_checked": 396
+  },
+  "slow_rock_s5": {
+   "qbpm": 97,
+   "meter": "12/8",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 30.0,
+    "Var2": 55.5,
+    "Var3": 62.5,
+    "Var4": 71.0
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.9961,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.483,
+      "slow_rock": 0.9961,
+      "rumba": 0.0
+     }
+    },
+    "Var2": {
+     "own": 0.9961,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.483,
+      "slow_rock": 0.9961,
+      "rumba": 0.0
+     }
+    },
+    "Var3": {
+     "own": 0.9391,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.4554,
+      "slow_rock": 0.9391,
+      "rumba": 0.0
+     }
+    },
+    "Var4": {
+     "own": 0.8308,
+     "nearest": "slow_rock",
+     "all": {
+      "bolero": 0.4029,
+      "slow_rock": 0.8308,
+      "rumba": 0.0
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 2.5,
+    "Fill2": 2.5,
+    "Fill3": 2.5,
+    "Fill4": 2.25
+   },
+   "notes_per_element": {
+    "Intro1": 56,
+    "Var1": 60,
+    "Var2": 111,
+    "Var3": 125,
+    "Var4": 142,
+    "Fill1": 38,
+    "Fill2": 56,
+    "Fill3": 62,
+    "Fill4": 60,
+    "Break": 16,
+    "End1": 64
+   },
+   "renders_checked": 396
+  },
+  "rumba_s1": {
+   "qbpm": 107,
+   "meter": "4/4",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 16.5,
+    "Var2": 32.5,
+    "Var3": 45.5,
+    "Var4": 62.5
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.7788,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.0908,
+      "slow_rock": 0.0,
+      "rumba": 0.7788
+     }
+    },
+    "Var2": {
+     "own": 0.9687,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.0685,
+      "slow_rock": 0.0,
+      "rumba": 0.9687
+     }
+    },
+    "Var3": {
+     "own": 0.7622,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.4849,
+      "slow_rock": 0.1944,
+      "rumba": 0.7622
+     }
+    },
+    "Var4": {
+     "own": 0.7676,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.3504,
+      "slow_rock": 0.1405,
+      "rumba": 0.7676
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 3.294,
+    "Fill2": 3.294,
+    "Fill3": 3.294,
+    "Fill4": 2.824
+   },
+   "notes_per_element": {
+    "Intro1": 32,
+    "Var1": 33,
+    "Var2": 65,
+    "Var3": 91,
+    "Var4": 125,
+    "Fill1": 22,
+    "Fill2": 35,
+    "Fill3": 45,
+    "Fill4": 48,
+    "Break": 13,
+    "End1": 43
+   },
+   "renders_checked": 396
+  },
+  "rumba_s2": {
+   "qbpm": 99,
+   "meter": "4/4",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 15.5,
+    "Var2": 31.5,
+    "Var3": 44.5,
+    "Var4": 61.5
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.8247,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.0961,
+      "slow_rock": 0.0,
+      "rumba": 0.8247
+     }
+    },
+    "Var2": {
+     "own": 1.0,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.0707,
+      "slow_rock": 0.0,
+      "rumba": 1.0
+     }
+    },
+    "Var3": {
+     "own": 0.7771,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.4944,
+      "slow_rock": 0.1982,
+      "rumba": 0.7771
+     }
+    },
+    "Var4": {
+     "own": 0.7754,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.354,
+      "slow_rock": 0.1419,
+      "rumba": 0.7754
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 3.733,
+    "Fill2": 3.733,
+    "Fill3": 3.733,
+    "Fill4": 3.2
+   },
+   "notes_per_element": {
+    "Intro1": 32,
+    "Var1": 31,
+    "Var2": 63,
+    "Var3": 89,
+    "Var4": 123,
+    "Fill1": 22,
+    "Fill2": 35,
+    "Fill3": 46,
+    "Fill4": 48,
+    "Break": 13,
+    "End1": 43
+   },
+   "renders_checked": 396
+  },
+  "rumba_s3": {
+   "qbpm": 108,
+   "meter": "4/4",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 16.5,
+    "Var2": 32.5,
+    "Var3": 45.5,
+    "Var4": 62.5
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.7788,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.0908,
+      "slow_rock": 0.0,
+      "rumba": 0.7788
+     }
+    },
+    "Var2": {
+     "own": 0.9687,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.0685,
+      "slow_rock": 0.0,
+      "rumba": 0.9687
+     }
+    },
+    "Var3": {
+     "own": 0.7622,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.4849,
+      "slow_rock": 0.1944,
+      "rumba": 0.7622
+     }
+    },
+    "Var4": {
+     "own": 0.7676,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.3504,
+      "slow_rock": 0.1405,
+      "rumba": 0.7676
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 3.294,
+    "Fill2": 3.294,
+    "Fill3": 3.294,
+    "Fill4": 2.824
+   },
+   "notes_per_element": {
+    "Intro1": 32,
+    "Var1": 33,
+    "Var2": 65,
+    "Var3": 91,
+    "Var4": 125,
+    "Fill1": 22,
+    "Fill2": 35,
+    "Fill3": 46,
+    "Fill4": 48,
+    "Break": 13,
+    "End1": 43
+   },
+   "renders_checked": 396
+  },
+  "rumba_s4": {
+   "qbpm": 101,
+   "meter": "4/4",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 16.5,
+    "Var2": 32.5,
+    "Var3": 45.5,
+    "Var4": 62.5
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.7788,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.0908,
+      "slow_rock": 0.0,
+      "rumba": 0.7788
+     }
+    },
+    "Var2": {
+     "own": 0.9687,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.0685,
+      "slow_rock": 0.0,
+      "rumba": 0.9687
+     }
+    },
+    "Var3": {
+     "own": 0.7622,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.4849,
+      "slow_rock": 0.1944,
+      "rumba": 0.7622
+     }
+    },
+    "Var4": {
+     "own": 0.7676,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.3504,
+      "slow_rock": 0.1405,
+      "rumba": 0.7676
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 3.294,
+    "Fill2": 3.294,
+    "Fill3": 3.294,
+    "Fill4": 2.824
+   },
+   "notes_per_element": {
+    "Intro1": 32,
+    "Var1": 33,
+    "Var2": 65,
+    "Var3": 91,
+    "Var4": 125,
+    "Fill1": 22,
+    "Fill2": 35,
+    "Fill3": 45,
+    "Fill4": 48,
+    "Break": 13,
+    "End1": 43
+   },
+   "renders_checked": 396
+  },
+  "rumba_s5": {
+   "qbpm": 100,
+   "meter": "4/4",
+   "pass": true,
+   "failures": {},
+   "n_failures": {
+    "L1": 0,
+    "rules": 0,
+    "loop_wrap": 0,
+    "density": 0,
+    "signature": 0,
+    "fill": 0,
+    "ending": 0,
+    "determinism_same_seed": 0
+   },
+   "l1": {
+    "pipeline": {
+     "stage": "all",
+     "ok": true,
+     "message": ""
+    },
+    "decoded_equal": true,
+    "same_pitch_clips": 0,
+    "ok": true
+   },
+   "density_notes_per_bar": {
+    "Var1": 15.5,
+    "Var2": 31.5,
+    "Var3": 44.5,
+    "Var4": 61.5
+   },
+   "signature": {
+    "Var1": {
+     "own": 0.8247,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.0961,
+      "slow_rock": 0.0,
+      "rumba": 0.8247
+     }
+    },
+    "Var2": {
+     "own": 1.0,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.0707,
+      "slow_rock": 0.0,
+      "rumba": 1.0
+     }
+    },
+    "Var3": {
+     "own": 0.7771,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.4944,
+      "slow_rock": 0.1982,
+      "rumba": 0.7771
+     }
+    },
+    "Var4": {
+     "own": 0.7754,
+     "nearest": "rumba",
+     "all": {
+      "bolero": 0.354,
+      "slow_rock": 0.1419,
+      "rumba": 0.7754
+     }
+    }
+   },
+   "fill_ratio": {
+    "Fill1": 3.733,
+    "Fill2": 3.733,
+    "Fill3": 3.733,
+    "Fill4": 3.2
+   },
+   "notes_per_element": {
+    "Intro1": 32,
+    "Var1": 31,
+    "Var2": 63,
+    "Var3": 89,
+    "Var4": 123,
+    "Fill1": 22,
+    "Fill2": 35,
+    "Fill3": 45,
+    "Fill4": 48,
+    "Break": 13,
+    "End1": 43
+   },
+   "renders_checked": 396
+  }
+ },
+ "genres": {
+  "bolero": {
+   "novelty": [],
+   "seeds_give_distinct_stg": true
+  },
+  "slow_rock": {
+   "novelty": [],
+   "seeds_give_distinct_stg": true
+  },
+  "rumba": {
+   "novelty": [],
+   "seeds_give_distinct_stg": true
+  }
+ },
+ "mutants_caught": {
+  "transposed drum": true,
+  "non-chord tone in chord track": true,
+  "hung note": true,
+  "Var4 thinned below Var1": true,
+  "Fill last beat emptied": true,
+  "ending on a non-root bass": true,
+  "genre drums swapped": true,
+  "two seeds made equal": true
+ },
+ "all_pass": true,
+ "styles_run": 15
+}

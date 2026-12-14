@@ -11,3 +11,11 @@ Results: `docs/research/ace-music-style-intelligence/results/P3_GROUNDWORK.md`.
 - `mutation_check.py`: 90 injected faults, all of which must be caught. `python3 -I mutation_check.py`
 
 Standard library only. Element mapping to Pa5X Style elements and L1 validation are not part of this step.
+
+## AI Style Generator, provider #0 (Priority 3)
+- `style_gen.py`: seeded genre grammar that writes a whole Style (Intro1, Var1-4, Fill1-4, Break, End1) with chord roles,
+  and its writer fixture (PPQ 384).
+- `style_gen_check.py`: the protocol checks on 3 genres x seeds 1-5, through the repo writer.
+  `python3 -I style_gen_check.py ../phase1-native/out/stg_roundtrip <out dir>` → `results_style_gen.json`
+- `render_listen.py`: MIDI listening render through a chord progression (needs pretty_midi).
+Results: `docs/research/ace-music-style-intelligence/results/P3_STYLE_GEN.md`.
