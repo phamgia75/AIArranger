@@ -125,6 +125,33 @@ Input: clean MIDI (from P1/P2 ground truth, not from P2 output, so P3 is tested 
   (c) onset error **≤ 5 ms mean, ≤ 15 ms max**; velocity correlation **≥ 0.95** (same as groove preservation above).
 - No claim above L1 is made by P3.
 
+### P3 — AI Style Generator protocol (Priority 3, fixed 2026-12-14 before any generator code)
+Generator #0 is a seeded, rule-based genre grammar (not a trained model, no network, no paid service). For a genre and a
+seed it writes a whole Style: Intro1 (2 bars, one-shot), Var1-Var4 (2 bars, loop, density rising), Fill1-Fill4 (1 bar),
+Break (1 bar), End1 (2 bars). Pitched notes are stored as chord roles (P3 normalization) and written on the reference
+chord C major 7. Genre knowledge comes from the three P3 sketches in `genres.py`, which are also the signature
+references below. Run: 3 genres x seeds 1-5 = 15 Styles. Pass needs every check, on every Style:
+1. **L1**: canonical validation, research strict preflight, repo writer, `validateNativeStg` and decode all pass, and
+   the decoded note set per element and track equals what was written. **100%**.
+2. **Rules**: every element rendered to 12 roots x maj/min/7 passes `p3.check_rules` with 0 violations, and no note
+   ends at or past its element end. **100%**.
+3. **Loop wrap**: in every loop element, per track, the wrap inter-onset gap is at most the largest gap inside the
+   element plus one grid step. **100%**.
+4. **Density**: onsets per bar (all tracks) Var1 <= Var2 <= Var3 <= Var4 and Var4 >= 1.25 x Var1.
+5. **Genre signature**: drum histogram (6 classes: kick, snare/rim, hat/shaker, clave/conga/other perc, tom, cymbal;
+   48 bins per bar) of each Var has cosine >= 0.75 to its own genre sketch, and its nearest sketch is its own genre:
+   **100%** of Var elements.
+6. **Fill**: drum notes in the last beat of each Fill >= 1.5 x the mean drum notes per beat of the same Style's Var1.
+7. **Ending**: the last onset is on beat 1 of the last bar, its bass note is the root and its chord notes are only
+   R/3/5.
+8. **Novelty**: for each genre, every pair of the 5 seeds differs in the (track, pitch, slot) set of Var3 or Var4.
+9. **Determinism**: the same genre and seed gives byte-identical `.stg`; the 5 seeds of a genre give 5 different files.
+10. **Test the test**: each of 8 injected faults (transposed drum, non-chord tone in chord track, hung note,
+    Var4 thinned below Var1, Fill last beat emptied, ending on a non-root bass, genre drums swapped, two seeds made
+    equal) must make the matching check fail.
+Out of scope for this gate: how good the Styles sound. That is **UNVERIFIED** until the Owner listens (MIDI renders
+are provided for that); no claim above L1 is made, and nothing is loaded into a Pa5X.
+
 ## Gate 2 exit
 Each prototype: thresholds met (VERIFIED), partly met (PARTIAL with reasons), or rejected with evidence.
 Independent review of numbers and code at the exact commit before Phase 3 starts.
