@@ -51,6 +51,16 @@ SONGS_HELDOUT4 = {
     'rumba': [(10, 'min'), (5, '7'), (10, 'min'), (5, '7'), (3, 'min'), (10, 'min'), (5, '7'), (10, 'min')],
 }
 TEMPO_SCALES_HELDOUT4 = [0.8, 1.05]
+# Held-out #5: made after the downbeat choice was frozen (downbeat.py, results_downbeat_dev.json); keys,
+# progressions and tempo scales not used before. Judged once for downbeat (and re-reports beat and chord v5).
+SONGS_HELDOUT5 = {
+    'bolero': [(7, 'min'), (7, 'min'), (0, 'min'), (2, '7'), (7, 'min'), (7, 'min'), (0, 'min'), (2, '7')],
+    'slow_rock': [(0, 'maj'), (9, 'min'), (5, 'maj'), (7, '7'), (0, 'maj'), (4, 'min'), (5, 'maj'), (7, 'maj')],
+    'rumba': [(2, 'min'), (9, '7'), (2, 'min'), (9, '7'), (7, 'min'), (2, 'min'), (9, '7'), (2, 'min')],
+}
+TEMPO_SCALES_HELDOUT5 = [0.92, 1.18]
+if __import__('os').environ.get('SET') == 'heldout5':
+    SONGS, TEMPO_SCALES = SONGS_HELDOUT5, TEMPO_SCALES_HELDOUT5
 if __import__('os').environ.get('SET') == 'heldout4':
     SONGS, TEMPO_SCALES = SONGS_HELDOUT4, TEMPO_SCALES_HELDOUT4
 if __import__('os').environ.get('SET') == 'heldout3':

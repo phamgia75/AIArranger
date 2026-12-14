@@ -1,0 +1,264 @@
+{
+ "mode": "dev",
+ "grid": [
+  {
+   "cfg": {
+    "method": "global",
+    "w_low": 1.0,
+    "w_harm": 0.0,
+    "jump": null
+   },
+   "worst": 0.0,
+   "mean": 0.4666666666666666
+  },
+  {
+   "cfg": {
+    "method": "global",
+    "w_low": 0.0,
+    "w_harm": 1.0,
+    "jump": null
+   },
+   "worst": 0.9333333333333333,
+   "mean": 0.9333333333333335
+  },
+  {
+   "cfg": {
+    "method": "global",
+    "w_low": 1.0,
+    "w_harm": 0.5,
+    "jump": null
+   },
+   "worst": 0.0,
+   "mean": 0.6222222222222222
+  },
+  {
+   "cfg": {
+    "method": "global",
+    "w_low": 1.0,
+    "w_harm": 1.0,
+    "jump": null
+   },
+   "worst": 0.0,
+   "mean": 0.6222222222222222
+  },
+  {
+   "cfg": {
+    "method": "global",
+    "w_low": 0.5,
+    "w_harm": 1.0,
+    "jump": null
+   },
+   "worst": 0.9333333333333333,
+   "mean": 0.9333333333333335
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 1.0,
+    "w_harm": 0.0,
+    "jump": 2.0
+   },
+   "worst": 0.0,
+   "mean": 0.4666666666666666
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 1.0,
+    "w_harm": 0.0,
+    "jump": 4.0
+   },
+   "worst": 0.0,
+   "mean": 0.4666666666666666
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 1.0,
+    "w_harm": 0.0,
+    "jump": 8.0
+   },
+   "worst": 0.0,
+   "mean": 0.4666666666666666
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 0.0,
+    "w_harm": 1.0,
+    "jump": 2.0
+   },
+   "worst": 0.9333333333333333,
+   "mean": 0.9333333333333335
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 0.0,
+    "w_harm": 1.0,
+    "jump": 4.0
+   },
+   "worst": 0.9333333333333333,
+   "mean": 0.9333333333333335
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 0.0,
+    "w_harm": 1.0,
+    "jump": 8.0
+   },
+   "worst": 0.9333333333333333,
+   "mean": 0.9333333333333335
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 1.0,
+    "w_harm": 0.5,
+    "jump": 2.0
+   },
+   "worst": 0.0,
+   "mean": 0.5647058823529413
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 1.0,
+    "w_harm": 0.5,
+    "jump": 4.0
+   },
+   "worst": 0.0,
+   "mean": 0.6222222222222222
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 1.0,
+    "w_harm": 0.5,
+    "jump": 8.0
+   },
+   "worst": 0.0,
+   "mean": 0.6222222222222222
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 1.0,
+    "w_harm": 1.0,
+    "jump": 2.0
+   },
+   "worst": 0.0,
+   "mean": 0.5647058823529413
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 1.0,
+    "w_harm": 1.0,
+    "jump": 4.0
+   },
+   "worst": 0.0,
+   "mean": 0.6222222222222222
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 1.0,
+    "w_harm": 1.0,
+    "jump": 8.0
+   },
+   "worst": 0.0,
+   "mean": 0.6222222222222222
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 0.5,
+    "w_harm": 1.0,
+    "jump": 2.0
+   },
+   "worst": 0.9333333333333333,
+   "mean": 0.9333333333333335
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 0.5,
+    "w_harm": 1.0,
+    "jump": 4.0
+   },
+   "worst": 0.9333333333333333,
+   "mean": 0.9333333333333335
+  },
+  {
+   "cfg": {
+    "method": "viterbi",
+    "w_low": 0.5,
+    "w_harm": 1.0,
+    "jump": 8.0
+   },
+   "worst": 0.9333333333333333,
+   "mean": 0.9333333333333335
+  }
+ ],
+ "chosen": {
+  "method": "global",
+  "w_low": 0.0,
+  "w_harm": 1.0,
+  "jump": null
+ },
+ "songs": [
+  {
+   "name": "bolero_72",
+   "downbeat_f": 0.9333333333333333,
+   "confidence": 0.9039648886358105,
+   "beat_f": 0.9841269841269841
+  },
+  {
+   "name": "bolero_83",
+   "downbeat_f": 0.9333333333333333,
+   "confidence": 1.0173427281847869,
+   "beat_f": 0.9841269841269841
+  },
+  {
+   "name": "slow_rock_99",
+   "downbeat_f": 0.9333333333333333,
+   "confidence": 1.4167518013116016,
+   "beat_f": 0.9841269841269841
+  },
+  {
+   "name": "slow_rock_114",
+   "downbeat_f": 0.9333333333333333,
+   "confidence": 1.3960996743954774,
+   "beat_f": 0.9841269841269841
+  },
+  {
+   "name": "rumba_104",
+   "downbeat_f": 0.9333333333333333,
+   "confidence": 1.7499914868344162,
+   "beat_f": 0.9841269841269841
+  },
+  {
+   "name": "rumba_120",
+   "downbeat_f": 0.9333333333333333,
+   "confidence": 1.7500890309965205,
+   "beat_f": 0.9841269841269841
+  }
+ ],
+ "floors": {
+  "mean": 0.8,
+  "genre_mean": 0.8,
+  "song": 0.65
+ },
+ "downbeat": {
+  "mean": 0.9333333333333335,
+  "worst_song": 0.9333333333333333,
+  "genre_means": {
+   "bolero": 0.9333333333333333,
+   "slow_rock": 0.9333333333333333,
+   "rumba": 0.9333333333333333
+  },
+  "pass": true
+ }
+}
