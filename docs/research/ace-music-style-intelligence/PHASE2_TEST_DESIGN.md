@@ -152,6 +152,29 @@ references below. Run: 3 genres x seeds 1-5 = 15 Styles. Pass needs every check,
 Out of scope for this gate: how good the Styles sound. That is **UNVERIFIED** until the Owner listens (MIDI renders
 are provided for that); no claim above L1 is made, and nothing is loaded into a Pa5X.
 
+### P4 — ABC from ACE and lead sheet → Style backing protocol (Priority 4, fixed 2026-12-14 before any code)
+ACE itself is not run: its weights are on a host this session cannot reach, there is no GPU, and its licence is on
+COMMERCIAL HOLD. What can be tested is whether our licence-clean ABC path reads the score layout ACE documents, and
+whether a lead sheet can drive a generated Style.
+**Part A, ACE-layout ABC.** Corpus: the score fixture quoted in PHASE0_ACE_MUSIC_AUDIT.md §3.2, plus 20 synthetic tunes
+in that layout (`V:` header lines with clef/name/snm, body `V:` switches, `L:1/16`, `Q:1/4=N`, a Vocal voice carrying
+the chord names and an Ins voice, `Z`/`Zn` rests, ties across bar lines, `%` section comments verse/chorus), meters
+4/4, 3/4, 6/8, 12/8, keys with flats, sharps and minor; 6 tunes carry `w:` lyric lines. Pass:
+(a) notes (voice, pitch, onset, duration) **100%** vs ground truth; (b) chord symbols **100%**; (c) 0 bad bars;
+(d) with `lyrics='ignore'` each `w:` line gives a located warning and no lyric text is kept; the default stays a
+located error; (e) the P1 results do not change (803/803 notes, 216/216 chords, 10/10 malformed, 150/150 mutants).
+**Part B, lead sheet → Style backing (offline MIDI render for research, not the realtime engine).** Input: the 4/4
+and 12/8 tunes of Part A. Style: the P3 generator, seed 1; 4/4 → Bolero and Rumba, 12/8 → Slow Rock; 3/4 and 6/8 are
+refused with a message naming the meter. Form: Intro1, Var2 for verse bars and Var3 for chorus bars, Fill1 in the
+last bar before each section change, End1 after the last bar. Chord vocabulary: maj, min, 7, maj7, m7, dim, aug,
+sus2, sus4, 6, m6, dim7, m7b5 by declared tones; 9 → 7 and add9 → maj (extension dropped, declared); a slash chord's
+bass replaces the root in the bass part. Pass, **100%** each: (1) melody notes equal the Part A conversion shifted
+by exactly the intro length; (2) every bass and chord-part note follows the declared rule for the chord symbol
+sounding at its onset; (3) no bass or chord-part note sounds across a chord change; (4) every tune bar starts on a
+backing bar start, and the tempo equals `Q:`; (5) refused meters give the message. Test the test: 5 injected faults
+(wrong chord at one bar, a note across a change, melody shifted one tick, slash bass ignored, refused meter accepted)
+must each fail the matching check. How it sounds is **UNVERIFIED**; listening renders are provided.
+
 ## Gate 2 exit
 Each prototype: thresholds met (VERIFIED), partly met (PARTIAL with reasons), or rejected with evidence.
 Independent review of numbers and code at the exact commit before Phase 3 starts.
