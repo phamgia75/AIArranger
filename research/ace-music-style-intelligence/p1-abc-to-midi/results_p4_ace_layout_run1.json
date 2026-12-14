@@ -1,0 +1,527 @@
+{
+ "total": {
+  "tunes": 21,
+  "pass": 17,
+  "notes": [
+   996,
+   996,
+   0
+  ],
+  "chords": [
+   135,
+   135,
+   0
+  ],
+  "bad_bars": 4,
+  "lyric_lines": 13,
+  "lyric_warnings": 13,
+  "sections_match": 21
+ },
+ "all_pass": false,
+ "tunes": [
+  {
+   "file": "ace_00.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    10,
+    10,
+    0
+   ],
+   "chords": [
+    2,
+    2,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_01.abc",
+   "default_mode": "error line 12 col 1",
+   "default_mode_ok": true,
+   "notes": [
+    50,
+    50,
+    0
+   ],
+   "chords": [
+    6,
+    6,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    3,
+    3
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_02.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    78,
+    78,
+    0
+   ],
+   "chords": [
+    10,
+    10,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_03.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    48,
+    48,
+    0
+   ],
+   "chords": [
+    8,
+    8,
+    0
+   ],
+   "bad_bars": 1,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": false
+  },
+  {
+   "file": "ace_04.abc",
+   "default_mode": "error line 12 col 1",
+   "default_mode_ok": true,
+   "notes": [
+    55,
+    55,
+    0
+   ],
+   "chords": [
+    5,
+    5,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    2,
+    2
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_05.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    49,
+    49,
+    0
+   ],
+   "chords": [
+    6,
+    6,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_06.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    53,
+    53,
+    0
+   ],
+   "chords": [
+    8,
+    8,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_07.abc",
+   "default_mode": "error line 12 col 1",
+   "default_mode_ok": true,
+   "notes": [
+    30,
+    30,
+    0
+   ],
+   "chords": [
+    6,
+    6,
+    0
+   ],
+   "bad_bars": 1,
+   "lyric_warnings": [
+    2,
+    2
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": false
+  },
+  {
+   "file": "ace_08.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    52,
+    52,
+    0
+   ],
+   "chords": [
+    5,
+    5,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_09.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    58,
+    58,
+    0
+   ],
+   "chords": [
+    6,
+    6,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_10.abc",
+   "default_mode": "error line 12 col 1",
+   "default_mode_ok": true,
+   "notes": [
+    23,
+    23,
+    0
+   ],
+   "chords": [
+    4,
+    4,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    2,
+    2
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_11.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    56,
+    56,
+    0
+   ],
+   "chords": [
+    9,
+    9,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_12.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    40,
+    40,
+    0
+   ],
+   "chords": [
+    5,
+    5,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_13.abc",
+   "default_mode": "error line 12 col 1",
+   "default_mode_ok": true,
+   "notes": [
+    30,
+    30,
+    0
+   ],
+   "chords": [
+    5,
+    5,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    2,
+    2
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_14.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    78,
+    78,
+    0
+   ],
+   "chords": [
+    8,
+    8,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_15.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    50,
+    50,
+    0
+   ],
+   "chords": [
+    6,
+    6,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_16.abc",
+   "default_mode": "error line 12 col 1",
+   "default_mode_ok": true,
+   "notes": [
+    24,
+    24,
+    0
+   ],
+   "chords": [
+    5,
+    5,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    2,
+    2
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_17.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    62,
+    62,
+    0
+   ],
+   "chords": [
+    9,
+    9,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_18.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    29,
+    29,
+    0
+   ],
+   "chords": [
+    7,
+    7,
+    0
+   ],
+   "bad_bars": 0,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": true
+  },
+  {
+   "file": "ace_19.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    86,
+    86,
+    0
+   ],
+   "chords": [
+    9,
+    9,
+    0
+   ],
+   "bad_bars": 1,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": false
+  },
+  {
+   "file": "ace_20.abc",
+   "default_mode": "ok",
+   "default_mode_ok": true,
+   "notes": [
+    35,
+    35,
+    0
+   ],
+   "chords": [
+    6,
+    6,
+    0
+   ],
+   "bad_bars": 1,
+   "lyric_warnings": [
+    0,
+    0
+   ],
+   "lyric_warnings_located": true,
+   "lyric_text_kept": false,
+   "sections": true,
+   "pass": false
+  }
+ ]
+}

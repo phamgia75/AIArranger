@@ -60,10 +60,10 @@ class Voice:
         self.id = vid; self.notes = []; self.t = F(0); self.bar_start = F(0)
         self.bar_acc = {}; self.ties = {}; self.bars = []  # (start, length)
 
-def parse(text):
+def parse(text, lyrics='error'):
     hdr = {'M': F(4,4), 'L': None, 'Q': 120, 'K': 'C'}
     meter = F(4,4); unit = None; qpm = 120.0
-    voices = {}; order = []; chords = []; errors = []; warnings = []
+    voices = {}; order = []; chords = []; errors = []; warnings = []; sections = []
     keyacc, fifths, minor = {}, 0, 0
     cur = None; in_body = False
     lines = text.replace('\\\n', '').split('\n')
@@ -93,6 +93,9 @@ def parse(text):
     for ln, raw in enumerate(lines, 1):
         if raw.startswith('%%'):
             warnings.append(f"line {ln}: directive ignored: {raw.strip()[:60]}")
+        cm = re.match(r'^%(?!%)\s*([A-Za-z][\w -]*)\s*$', raw)
+        if cm and in_body:                  # section comment such as "% verse": kept as a marker, notes unaffected
+            sections.append((max([v.t for v in voices.values()] or [F(0)]), cm.group(1).strip().lower()))
         line = raw.split('%', 1)[0].rstrip()
         if not line.strip(): continue
         m = re.match(r'^([A-Za-z]):(.*)$', line)
@@ -104,7 +107,9 @@ def parse(text):
                     if e.line: raise
                     raise ABCError(str(e), ln, 1)
             elif f in 'XTCORSNHZBDGPIwW':
-                if f in 'wW': errors.append(ABCError("lyrics (w:) not supported", ln, 1))
+                if f in 'wW':
+                    if lyrics == 'ignore': warnings.append(f"line {ln}, col 1: lyrics (w:) ignored")
+                    else: errors.append(ABCError("lyrics (w:) not supported", ln, 1))
             else: errors.append(ABCError(f"unsupported field {f}:", ln))
             continue
         if not in_body: raise ABCError("music before K: header", ln, 1)
@@ -113,7 +118,8 @@ def parse(text):
         parse_music(line, ln, lambda: cur, voice, lambda: (meter, unit, keyacc), chords, errors, set_field)
     if unit is None: unit = F(1,8)
     return {'meter': meter, 'qpm': hdr['Q'], 'fifths': hdr.get('fifths',0), 'minor': hdr.get('minor',0),
-            'voices': [voices[v] for v in order], 'chords': chords, 'errors': errors, 'warnings': warnings}
+            'voices': [voices[v] for v in order], 'chords': chords, 'errors': errors, 'warnings': warnings,
+            'sections': sections}
 
 TOK = re.compile(r'''(?P<cs>"[^"]*")|(?P<inl>\[[A-Za-z]:[^\]]*\])|(?P<bar>:\|\]|:\|:|::|:\||\|:|\|\]|\|\||\[\||\|\[?[12]|\[[12]|\|)
  |(?P<tup>\((\d)(?::(\d)?)?(?::(\d))?)|(?P<chord>\[(?:[\^_=]*[A-Ga-g][',]*[\d/]*-?)+\][\d/]*)
@@ -159,7 +165,11 @@ def parse_music(line, ln, getcur, voice, ctx, chords, errors, set_field):
             except ABCError as e: raise ABCError(str(e), ln, mt.start()+1)
             chords.append((v.id, v.t, tok[1:-1])); v.chordsyms = getattr(v,'chordsyms',[]); v.chordsyms.append({'start': v.t, 'sym': tok[1:-1]}); continue
         if kind == 'bar':
-            v.bars.append((v.bar_start, v.t - v.bar_start, ln, tok))
+            nz = getattr(v, 'pending_z', 0); v.pending_z = 0
+            if nz > 1 and v.t - v.bar_start == meter * nz:      # Zn is n whole bars written as one
+                for k in range(nz): v.bars.append((v.bar_start + meter * k, meter, ln, tok))
+            else:
+                v.bars.append((v.bar_start, v.t - v.bar_start, ln, tok))
             v.bar_start = v.t; v.bar_acc = {}
             v.marks = getattr(v, 'marks', []); v.marks.append((tok, len(v.notes), v.t)); continue
         if kind == 'tie':
@@ -175,7 +185,7 @@ def parse_music(line, ln, getcur, voice, ctx, chords, errors, set_field):
         if kind in ('note','chord','rest'):
             if kind == 'rest':
                 if tok[0] == 'Z':
-                    n = int(tok[1:] or 1); dur = meter * n
+                    n = int(tok[1:] or 1); dur = meter * n; v.pending_z = n
                 else: dur = length_of(tok[1:], unit)
                 pitches = []
             elif kind == 'note':
@@ -322,10 +332,11 @@ def bar_check(song):
             if L != song['meter'] and i != 0 and i != len(bars)-1: bad.append((v.id, ln, s, L))
     return bad
 
-def convert(text, expand=True, propagate='octave'):
+def convert(text, expand=True, propagate='octave', lyrics='error'):
+    """lyrics='ignore' skips w:/W: lines with a located warning (lyric text is never kept); default is an error."""
     global PROPAGATE
     PROPAGATE = propagate
-    song = parse(text)
+    song = parse(text, lyrics)
     for (_, _, sym) in song['chords']: parse_chord_symbol(sym)
     if song['errors']: raise song['errors'][0]
     return song, to_smf(song, expand)

@@ -1,0 +1,82 @@
+{
+ "meter": [
+  4,
+  4
+ ],
+ "key": "Bb",
+ "qpm": 120,
+ "lyrics_lines": 0,
+ "length": "2",
+ "voices": {
+  "Vocal": [
+   {
+    "pitch": 70,
+    "start": "0",
+    "dur": "1/8"
+   },
+   {
+    "pitch": 72,
+    "start": "1/8",
+    "dur": "1/8"
+   },
+   {
+    "pitch": 72,
+    "start": "1/4",
+    "dur": "1/8"
+   },
+   {
+    "pitch": 72,
+    "start": "3/8",
+    "dur": "1/8"
+   },
+   {
+    "pitch": 72,
+    "start": "1/2",
+    "dur": "1/4"
+   },
+   {
+    "pitch": 63,
+    "start": "3/4",
+    "dur": "1/8"
+   },
+   {
+    "pitch": 65,
+    "start": "7/8",
+    "dur": "1/4"
+   },
+   {
+    "pitch": 74,
+    "start": "9/8",
+    "dur": "1/4"
+   },
+   {
+    "pitch": 74,
+    "start": "11/8",
+    "dur": "3/8"
+   }
+  ],
+  "Ins": [
+   {
+    "pitch": 74,
+    "start": "15/8",
+    "dur": "1/8"
+   }
+  ]
+ },
+ "chords": [
+  [
+   "0",
+   "Bb"
+  ],
+  [
+   "1",
+   "Eb"
+  ]
+ ],
+ "sections": [
+  [
+   "0",
+   "verse"
+  ]
+ ]
+}
