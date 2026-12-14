@@ -27,7 +27,10 @@ def score(path):
     want_default_error = truth['lyrics_lines'] > 0
     r['default_mode_ok'] = (r['default_mode'] != 'ok') == want_default_error and \
         (not want_default_error or (r['default_mode'].startswith('error line') and 'None' not in r['default_mode']))
-    song, _ = abc2smf.convert(text, lyrics='ignore')
+    song, smf = abc2smf.convert(text, lyrics='ignore')
+    import io, mido
+    ts = [(m.numerator, m.denominator) for m in mido.MidiFile(file=io.BytesIO(smf)).tracks[0] if m.type == 'time_signature']
+    r['time_signature_ok'] = ts == [tuple(truth['meter'])]     # added after the defect found in Part B (not a frozen floor)
     got = notes_of(song)
     want = {v: sorted((n['pitch'], F(n['start']), F(n['dur'])) for n in ns) for v, ns in truth['voices'].items()}
     gw = sum(len(v) for v in want.values())
@@ -58,7 +61,7 @@ def main(corpus, out):
            'chords': [sum(r['chords'][0] for r in rows), sum(r['chords'][1] for r in rows), sum(r['chords'][2] for r in rows)],
            'bad_bars': sum(r['bad_bars'] for r in rows),
            'lyric_lines': sum(r['lyric_warnings'][1] for r in rows), 'lyric_warnings': sum(r['lyric_warnings'][0] for r in rows),
-           'sections_match': sum(r['sections'] for r in rows)}
+           'sections_match': sum(r['sections'] for r in rows), 'time_signature_ok': sum(r['time_signature_ok'] for r in rows)}
     rep = {'total': tot, 'all_pass': tot['pass'] == tot['tunes'], 'tunes': rows}
     json.dump(rep, open(out, 'w'), indent=1)
     print(json.dumps({'total': tot, 'all_pass': rep['all_pass'], 'failing': [r for r in rows if not r['pass']]}, indent=1))

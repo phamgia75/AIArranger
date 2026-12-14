@@ -1,0 +1,15 @@
+X:2
+T:Demo lead sheet 12/8 (written for this test)
+M:12/8
+L:1/16
+Q:1/4=96
+V: Vocal clef=treble name="Vocal Melody" snm="Vocal"
+K:C
+% verse
+V: Vocal
+"C"G6E2F2G2c6B2A2G2|"Am"A6c6E12|"F"F2G2A2c6A6F6|"G7"G12z12|
+"C"e6d2c2B2c6G6|"Am"A6B2c2d2e12|"F"f6e2d2c2"G7"d6B6|"C"c12z12|
+% chorus
+V: Vocal
+"F"c6A6f6e2d2c2|"C"e6c6G12|"Dm"d6f6a6g2f2e2|"G7"d12z12|
+"F"c6A6f6e2d2c2|"C/E"e6c6G6c6|"Dm7"d6f6"G7"B6d6|"C"c12z12|

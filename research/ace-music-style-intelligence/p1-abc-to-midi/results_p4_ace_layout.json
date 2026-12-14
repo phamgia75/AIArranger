@@ -15,7 +15,8 @@
   "bad_bars": 0,
   "lyric_lines": 13,
   "lyric_warnings": 13,
-  "sections_match": 21
+  "sections_match": 21,
+  "time_signature_ok": 21
  },
  "all_pass": true,
  "tunes": [
@@ -23,6 +24,7 @@
    "file": "ace_00.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     10,
     10,
@@ -47,6 +49,7 @@
    "file": "ace_01.abc",
    "default_mode": "error line 12 col 1",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     50,
     50,
@@ -71,6 +74,7 @@
    "file": "ace_02.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     78,
     78,
@@ -95,6 +99,7 @@
    "file": "ace_03.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     48,
     48,
@@ -119,6 +124,7 @@
    "file": "ace_04.abc",
    "default_mode": "error line 12 col 1",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     55,
     55,
@@ -143,6 +149,7 @@
    "file": "ace_05.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     49,
     49,
@@ -167,6 +174,7 @@
    "file": "ace_06.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     53,
     53,
@@ -191,6 +199,7 @@
    "file": "ace_07.abc",
    "default_mode": "error line 12 col 1",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     30,
     30,
@@ -215,6 +224,7 @@
    "file": "ace_08.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     52,
     52,
@@ -239,6 +249,7 @@
    "file": "ace_09.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     58,
     58,
@@ -263,6 +274,7 @@
    "file": "ace_10.abc",
    "default_mode": "error line 12 col 1",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     23,
     23,
@@ -287,6 +299,7 @@
    "file": "ace_11.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     56,
     56,
@@ -311,6 +324,7 @@
    "file": "ace_12.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     40,
     40,
@@ -335,6 +349,7 @@
    "file": "ace_13.abc",
    "default_mode": "error line 12 col 1",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     30,
     30,
@@ -359,6 +374,7 @@
    "file": "ace_14.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     78,
     78,
@@ -383,6 +399,7 @@
    "file": "ace_15.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     50,
     50,
@@ -407,6 +424,7 @@
    "file": "ace_16.abc",
    "default_mode": "error line 12 col 1",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     24,
     24,
@@ -431,6 +449,7 @@
    "file": "ace_17.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     62,
     62,
@@ -455,6 +474,7 @@
    "file": "ace_18.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     29,
     29,
@@ -479,6 +499,7 @@
    "file": "ace_19.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     86,
     86,
@@ -503,6 +524,7 @@
    "file": "ace_20.abc",
    "default_mode": "ok",
    "default_mode_ok": true,
+   "time_signature_ok": true,
    "notes": [
     35,
     35,

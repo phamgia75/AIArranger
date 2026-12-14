@@ -1,0 +1,831 @@
+{
+ "renders": 24,
+ "renders_pass": 24,
+ "refusals": 6,
+ "refusals_pass": 6,
+ "mutants_caught": {
+  "wrong chord at one bar": true,
+  "note across a change": true,
+  "melody shifted one tick": true,
+  "slash tune itself passes": true,
+  "slash bass ignored": true,
+  "refused meter accepted": true
+ },
+ "mutant_tune": "ace_00.abc",
+ "all_pass": true,
+ "rows": [
+  {
+   "tune": "ace_00",
+   "meter": "4/4",
+   "genre": "bolero",
+   "pass": true,
+   "tune_bars": 2,
+   "chords": 2,
+   "notes": {
+    "drum": 62,
+    "bass": 16,
+    "chord": 40
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_00",
+   "meter": "4/4",
+   "genre": "rumba",
+   "pass": true,
+   "tune_bars": 2,
+   "chords": 2,
+   "notes": {
+    "drum": 62,
+    "bass": 15,
+    "chord": 63
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_01",
+   "meter": "4/4",
+   "genre": "bolero",
+   "pass": true,
+   "tune_bars": 6,
+   "chords": 6,
+   "notes": {
+    "drum": 112,
+    "bass": 31,
+    "chord": 70
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Fill1",
+    "Var2",
+    "Var2",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_01",
+   "meter": "4/4",
+   "genre": "rumba",
+   "pass": true,
+   "tune_bars": 6,
+   "chords": 6,
+   "notes": {
+    "drum": 124,
+    "bass": 28,
+    "chord": 111
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Fill1",
+    "Var2",
+    "Var2",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_02",
+   "meter": "4/4",
+   "genre": "bolero",
+   "pass": true,
+   "tune_bars": 9,
+   "chords": 10,
+   "notes": {
+    "drum": 150,
+    "bass": 41,
+    "chord": 96
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "Fill1",
+    "Var2",
+    "Var2",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_02",
+   "meter": "4/4",
+   "genre": "rumba",
+   "pass": true,
+   "tune_bars": 9,
+   "chords": 10,
+   "notes": {
+    "drum": 174,
+    "bass": 38,
+    "chord": 161
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "Fill1",
+    "Var2",
+    "Var2",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_03",
+   "meter": "3/4",
+   "refused": true,
+   "pass": true,
+   "failures": []
+  },
+  {
+   "tune": "ace_04",
+   "meter": "12/8",
+   "genre": "slow_rock",
+   "pass": true,
+   "tune_bars": 4,
+   "chords": 5,
+   "notes": {
+    "drum": 139,
+    "bass": 25,
+    "chord": 179
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_05",
+   "meter": "12/8",
+   "genre": "slow_rock",
+   "pass": true,
+   "tune_bars": 5,
+   "chords": 6,
+   "notes": {
+    "drum": 156,
+    "bass": 28,
+    "chord": 215
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_06",
+   "meter": "3/4",
+   "refused": true,
+   "pass": true,
+   "failures": []
+  },
+  {
+   "tune": "ace_07",
+   "meter": "4/4",
+   "genre": "bolero",
+   "pass": true,
+   "tune_bars": 6,
+   "chords": 6,
+   "notes": {
+    "drum": 116,
+    "bass": 32,
+    "chord": 76
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "Var3",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_07",
+   "meter": "4/4",
+   "genre": "rumba",
+   "pass": true,
+   "tune_bars": 6,
+   "chords": 6,
+   "notes": {
+    "drum": 145,
+    "bass": 30,
+    "chord": 124
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "Var3",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_08",
+   "meter": "12/8",
+   "genre": "slow_rock",
+   "pass": true,
+   "tune_bars": 5,
+   "chords": 5,
+   "notes": {
+    "drum": 156,
+    "bass": 28,
+    "chord": 215
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_09",
+   "meter": "12/8",
+   "genre": "slow_rock",
+   "pass": true,
+   "tune_bars": 6,
+   "chords": 6,
+   "notes": {
+    "drum": 173,
+    "bass": 31,
+    "chord": 251
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_10",
+   "meter": "6/8",
+   "refused": true,
+   "pass": true,
+   "failures": []
+  },
+  {
+   "tune": "ace_11",
+   "meter": "4/4",
+   "genre": "bolero",
+   "pass": true,
+   "tune_bars": 8,
+   "chords": 9,
+   "notes": {
+    "drum": 138,
+    "bass": 38,
+    "chord": 88
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "Fill1",
+    "Var2",
+    "Var2",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_11",
+   "meter": "4/4",
+   "genre": "rumba",
+   "pass": true,
+   "tune_bars": 8,
+   "chords": 9,
+   "notes": {
+    "drum": 160,
+    "bass": 35,
+    "chord": 145
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "Fill1",
+    "Var2",
+    "Var2",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_12",
+   "meter": "4/4",
+   "genre": "bolero",
+   "pass": true,
+   "tune_bars": 5,
+   "chords": 5,
+   "notes": {
+    "drum": 102,
+    "bass": 28,
+    "chord": 66
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_12",
+   "meter": "4/4",
+   "genre": "rumba",
+   "pass": true,
+   "tune_bars": 5,
+   "chords": 5,
+   "notes": {
+    "drum": 121,
+    "bass": 26,
+    "chord": 106
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_13",
+   "meter": "6/8",
+   "refused": true,
+   "pass": true,
+   "failures": []
+  },
+  {
+   "tune": "ace_14",
+   "meter": "12/8",
+   "genre": "slow_rock",
+   "pass": true,
+   "tune_bars": 7,
+   "chords": 8,
+   "notes": {
+    "drum": 196,
+    "bass": 35,
+    "chord": 263
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "Fill1",
+    "Var2",
+    "Var2",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_15",
+   "meter": "4/4",
+   "genre": "bolero",
+   "pass": true,
+   "tune_bars": 6,
+   "chords": 6,
+   "notes": {
+    "drum": 116,
+    "bass": 32,
+    "chord": 76
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "Var3",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_15",
+   "meter": "4/4",
+   "genre": "rumba",
+   "pass": true,
+   "tune_bars": 6,
+   "chords": 6,
+   "notes": {
+    "drum": 145,
+    "bass": 30,
+    "chord": 124
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "Var3",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_16",
+   "meter": "6/8",
+   "refused": true,
+   "pass": true,
+   "failures": []
+  },
+  {
+   "tune": "ace_17",
+   "meter": "4/4",
+   "genre": "bolero",
+   "pass": true,
+   "tune_bars": 9,
+   "chords": 9,
+   "notes": {
+    "drum": 150,
+    "bass": 41,
+    "chord": 96
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "Fill1",
+    "Var2",
+    "Var2",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_17",
+   "meter": "4/4",
+   "genre": "rumba",
+   "pass": true,
+   "tune_bars": 9,
+   "chords": 9,
+   "notes": {
+    "drum": 174,
+    "bass": 38,
+    "chord": 161
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "Fill1",
+    "Var2",
+    "Var2",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_18",
+   "meter": "4/4",
+   "genre": "bolero",
+   "pass": true,
+   "tune_bars": 5,
+   "chords": 7,
+   "notes": {
+    "drum": 102,
+    "bass": 28,
+    "chord": 66
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_18",
+   "meter": "4/4",
+   "genre": "rumba",
+   "pass": true,
+   "tune_bars": 5,
+   "chords": 7,
+   "notes": {
+    "drum": 121,
+    "bass": 26,
+    "chord": 106
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_19",
+   "meter": "12/8",
+   "genre": "slow_rock",
+   "pass": true,
+   "tune_bars": 8,
+   "chords": 9,
+   "notes": {
+    "drum": 213,
+    "bass": 38,
+    "chord": 299
+   },
+   "plan": [
+    "Intro1",
+    "Intro1",
+    "Var2",
+    "Var2",
+    "Fill1",
+    "Var3",
+    "Var3",
+    "Fill1",
+    "Var2",
+    "Var2",
+    "End1",
+    "End1"
+   ],
+   "n_failures": {
+    "melody": 0,
+    "rules": 0,
+    "changes": 0,
+    "grid_tempo": 0
+   },
+   "failures": {}
+  },
+  {
+   "tune": "ace_20",
+   "meter": "6/8",
+   "refused": true,
+   "pass": true,
+   "failures": []
+  }
+ ]
+}

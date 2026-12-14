@@ -78,6 +78,9 @@ def parse(text, lyrics='error'):
         if f == 'M':
             meter = parse_frac(val, F(4,4))
             hdr['M'] = meter
+            v2 = val.strip()                  # the written signature: 4/4 and 2/2 (or 6/8 and 3/4) are not the same meter
+            hdr['sig'] = (4, 4) if v2 == 'C' else (2, 2) if v2 == 'C|' else \
+                tuple(int(x) for x in v2.split('/')) if re.match(r'^\d+/\d+$', v2) else (meter.numerator, meter.denominator)
         elif f == 'L': unit = parse_frac(val, F(1,8))
         elif f == 'Q':
             m = re.match(r'(?:(\d+/\d+)=)?(\d+)', val)
@@ -117,7 +120,7 @@ def parse(text, lyrics='error'):
         if cur is None: voice('1')
         parse_music(line, ln, lambda: cur, voice, lambda: (meter, unit, keyacc), chords, errors, set_field)
     if unit is None: unit = F(1,8)
-    return {'meter': meter, 'qpm': hdr['Q'], 'fifths': hdr.get('fifths',0), 'minor': hdr.get('minor',0),
+    return {'meter': meter, 'sig': hdr.get('sig', (4, 4)), 'qpm': hdr['Q'], 'fifths': hdr.get('fifths',0), 'minor': hdr.get('minor',0),
             'voices': [voices[v] for v in order], 'chords': chords, 'errors': errors, 'warnings': warnings,
             'sections': sections}
 
@@ -291,7 +294,7 @@ def parse_chord_symbol(s):
     return root, CHORD_Q[m.group(3)], bass
 
 def to_smf(song, expand=True):
-    num, den = song['meter'].numerator, song['meter'].denominator
+    num, den = song['sig']
     meta = [(0, 0, b'\xff\x51\x03' + int(60_000_000 / song['qpm']).to_bytes(3, 'big')),
             (0, 0, b'\xff\x58\x04' + bytes([num, den.bit_length()-1, 24, 8])),
             (0, 0, b'\xff\x59\x02' + struct.pack('>bB', song['fifths'], song['minor']))]

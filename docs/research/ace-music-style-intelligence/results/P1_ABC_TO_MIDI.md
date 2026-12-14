@@ -47,4 +47,8 @@ Conclusion for capability C: a deterministic, license-clean ABC→MIDI path work
 lead sheet (melody, chord symbols, meter, key, tempo), not a multitrack arrangement: no drums, dynamics, articulation or
 instrument assignment. Turning a lead sheet into Style tracks is P3's job, not ABC's.
 
+Correction 2026-12-14 (found in P4): the MIDI time signature was written from the reduced meter (4/4 as 1/1, 12/8 as 3/2,
+6/8 as 3/4); 5/30 tunes were right. Fixed; 30/30 now. The floors above did not check it and are unchanged. See
+[P4 results](P4_ABC_ACE_LEADSHEET.md).
+
 Not claimed: anything about ACE output quality (that is the local Mac track), or anything about Pa5X.
