@@ -1,5 +1,6 @@
-// Strict structural checks in buildStructuralStg: each case the writer used to emit silently must now be
-// rejected with StrictStructureRejected, and a clean style must still build byte-for-byte as before.
+// Strict structural checks in buildStructuralStg: a missing Var1 or an unencodable Known track parameter is
+// rejected with StrictStructureRejected; a same-pitch overlap is written with a warning (real Pa5X Styles contain
+// them); a clean style builds with no finding and no warning.
 #include "media/panative/stg_native_writer.h"
 #include "media/panative/stg_validator.h"
 #ifdef NDEBUG
@@ -35,17 +36,25 @@ int main() {
     auto clean = cleanStyle();
     assert(strictStructuralFindings(clean).empty());
     const auto ok = buildStructuralStg(clean);
-    assert(ok.ok() && validateNativeStg(ok.bytes).ok());
+    assert(ok.ok() && validateNativeStg(ok.bytes).ok() && ok.warnings.empty());
 
     // Var1 absent.
     { auto s = cleanStyle(); drop(s, 3); assert(rejected(s, "Var1 is missing")); }
     // Other elements may be absent.
     { auto s = cleanStyle(); drop(s, 0); drop(s, 11); assert(buildStructuralStg(s).ok()); }
 
-    // Same pitch re-struck while still sounding.
-    { auto s = cleanStyle(); s.elements[4].cvs[0].tracks[0].events[1].tick = 300; assert(rejected(s, "Var2 role 2: pitch 60 re-struck at tick 300")); }
+    // Same pitch re-struck while still sounding: written, with one warning.
+    { auto s = cleanStyle(); s.elements[4].cvs[0].tracks[0].events[1].tick = 300;
+      assert(strictStructuralFindings(s).empty());
+      const auto r = buildStructuralStg(s);
+      assert(r.ok() && validateNativeStg(r.bytes).ok());
+      assert(r.warnings.size() == 1u && r.warnings[0] == "Var2 role 2: pitch 60 re-struck at tick 300 while still sounding"); }
     // A different pitch may overlap.
-    { auto s = cleanStyle(); auto& ev = s.elements[4].cvs[0].tracks[0].events; ev[1].tick = 300; ev[1].pitch = 64; assert(buildStructuralStg(s).ok()); }
+    { auto s = cleanStyle(); auto& ev = s.elements[4].cvs[0].tracks[0].events; ev[1].tick = 300; ev[1].pitch = 64;
+      const auto r = buildStructuralStg(s); assert(r.ok() && r.warnings.empty()); }
+    // A failed build carries no warnings.
+    { auto s = cleanStyle(); s.elements[4].cvs[0].tracks[0].events[1].tick = 300; drop(s, 3);
+      const auto r = buildStructuralStg(s); assert(!r.ok() && r.warnings.empty()); }
 
     // Every track parameter that is Known but not encodable.
     const char* names[] = {"chordFollow", "ntr", "ntt", "limitLow", "limitHigh", "wrap", "bassInv", "guitarMode", "retrigger"};

@@ -668,19 +668,6 @@ std::vector<std::string> strictStructuralFindings(const CanonicalStyle& s) {
         for (const auto& cv : el.cvs) {
             for (const auto& t : cv.tracks) {
                 const std::string where = std::string(kElementMappings[i].name) + " role " + std::to_string(t.role);
-                std::map<int, int64_t> soundingUntil;
-                for (const auto& e : t.events) {
-                    if (e.kind != EventKind::Note) {
-                        continue;
-                    }
-                    const auto it = soundingUntil.find(e.pitch);
-                    if (it != soundingUntil.end() && e.tick < it->second) {
-                        findings.emplace_back(where + ": pitch " + std::to_string(e.pitch) + " re-struck at tick " +
-                                              std::to_string(e.tick) + " while still sounding");
-                        break;
-                    }
-                    soundingUntil[e.pitch] = e.tick + e.duration;
-                }
                 const std::pair<const char*, const Parameter*> params[] = {
                     {"chordFollow", &t.chordFollow}, {"ntr", &t.ntr}, {"ntt", &t.ntt},
                     {"limitLow", &t.limitLow}, {"limitHigh", &t.limitHigh}, {"wrap", &t.wrap},
@@ -696,10 +683,43 @@ std::vector<std::string> strictStructuralFindings(const CanonicalStyle& s) {
     return findings;
 }
 
+std::vector<std::string> strictStructuralWarnings(const CanonicalStyle& s) {
+    std::vector<std::string> warnings;
+    for (size_t i = 0; i < s.elements.size(); ++i) {
+        const auto& el = s.elements[i];
+        if (!el.present) {
+            continue;
+        }
+        for (const auto& cv : el.cvs) {
+            for (const auto& t : cv.tracks) {
+                std::map<int, int64_t> soundingUntil;
+                for (const auto& e : t.events) {
+                    if (e.kind != EventKind::Note) {
+                        continue;
+                    }
+                    const auto it = soundingUntil.find(e.pitch);
+                    if (it != soundingUntil.end() && e.tick < it->second) {
+                        warnings.emplace_back(std::string(kElementMappings[i].name) + " role " + std::to_string(t.role) +
+                                              ": pitch " + std::to_string(e.pitch) + " re-struck at tick " +
+                                              std::to_string(e.tick) + " while still sounding");
+                        break;
+                    }
+                    soundingUntil[e.pitch] = std::max(soundingUntil[e.pitch], e.tick + e.duration);
+                }
+            }
+        }
+    }
+    return warnings;
+}
+
 StgBuildResult buildStructuralStg(const CanonicalStyle& s) {
     StgValidationResult ignoredValidation;
     bool ignoredValidated = false;
-    return panative::detail::buildStructuralStgValidated(s, ignoredValidation, ignoredValidated);
+    auto result = panative::detail::buildStructuralStgValidated(s, ignoredValidation, ignoredValidated);
+    if (result.ok()) {
+        result.warnings = strictStructuralWarnings(s);
+    }
+    return result;
 }
 
 StgBuildResult patchStgTemplate(const std::string& input, const CanonicalStyle& s, bool strict) {
