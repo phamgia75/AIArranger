@@ -10,7 +10,7 @@ Status legend: VERIFIED / PARTIAL / BLOCKED / OWNER_DECISION_REQUIRED / NOT STAR
   Open: license text must be re-read at the pinned HF revision; legal reading of §4.2/§4.3/§5.3.
 - Gate 0 exit: Owner reads the two docs; decision on ACE commercial posture (see STATE → decisions).
 
-## Phase 1 — Native Style Ground Truth — NOT STARTED
+## Phase 1 — Native Style Ground Truth — DESIGN DRAFTED: [PHASE1_TEST_DESIGN.md](PHASE1_TEST_DESIGN.md)
 Depends on: Phase 0. Reuse existing panative code and docs; no inference from other Korg lines.
 - 1.1 Close the top unknowns from the matrix §6 using only synthetic / rights-cleared data:
   chord table + Chord Variations 2-6 encoding, NTT/NTR/key-range/guitar values, Korg SysEx blocks,
@@ -19,7 +19,7 @@ Depends on: Phase 0. Reuse existing panative code and docs; no inference from ot
 - 1.3 Design golden fixtures, semantic round-trip tests, negative tests (doc first: `PHASE1_TEST_DESIGN.md`).
 - Gate 1: test design reviewed; no hardware step without Owner approval.
 
-## Phase 2 — Isolated prototypes — NOT STARTED
+## Phase 2 — Isolated prototypes — DESIGN DRAFTED, thresholds fixed: [PHASE2_TEST_DESIGN.md](PHASE2_TEST_DESIGN.md)
 Acceptance thresholds written in `PHASE2_TEST_DESIGN.md` before any run.
 - P1 ABC-to-MIDI: deterministic ABC→MIDI path (ACE not required), plus ACE score-only only if license posture
   allows and compute exists. Measure structure preservation on synthetic ABC with known MIDI.
