@@ -40,6 +40,14 @@ Ground truth: multitrack MIDI rendered to audio with a free, license-clean Sound
 - Failure-mode set (must not crash, must report low confidence): missing instrument, added noise (20 dB SNR),
   tempo drift ±5%, rubato bar, ambiguous chord (no third), polyphonic pad only.
 - Every candidate compared against the `src/aimt` zero-ML baseline on the same files.
+- **Per-genre floors (fixed 2026-12-14, before the next P2 run).** A mean can hide one genre failing (Rumba 0.61 on
+  held-out #1). From now on a P2 result passes only if, on a set not used for tuning:
+  chord majmin **mean ≥ 0.75, every genre's mean ≥ 0.75, every song ≥ 0.65**; beat F (no oracle tempo; the genre
+  tempo prior of ADR-P2-1 is allowed) **mean ≥ 0.90, every song ≥ 0.80**.
+- **Latency calibration.** One constant onset offset (render + analysis latency) may be measured on the dev set only
+  and subtracted on every other set. It is reported, never re-fitted on a test set.
+- **Chord v4 protocol.** v4 is tuned on the dev set only, frozen and committed, then judged once on held-out #3, a
+  set generated after the freeze with progressions and tempi not used before. No re-tuning after held-out #3.
 
 ## P3 — Style pattern generator
 Input: clean MIDI (from P1/P2 ground truth, not from P2 output, so P3 is tested in isolation).
