@@ -9,7 +9,7 @@ Results: `docs/research/ace-music-style-intelligence/results/P2_BASELINES.md`. L
   soundfont (MIT, Debian package `fluid-soundfont-gm` 3.1-5.3). Audio is not committed; regenerate it:
   `python3 -I make_testset.py OUT_DIR /path/FluidR3_GM.sf2`
 - `baselines.py`: Provider #0 using only OK-licensed parts (librosa 0.11.0, ISC): beat tracking and in-house chroma
-  template chord recognition. `python3 -I baselines.py OUT_DIR results_p2_baselines.json`
+  template chord recognition. `python3 -I baselines.py OUT_DIR results_p2_dev.json` (held-out: `results_p2_heldout.json`)
 
 This set is the **development** set. Any algorithm change made while looking at it must be confirmed on a held-out
 set generated with different progressions and tempi before a result is called VERIFIED.

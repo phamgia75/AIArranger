@@ -33,7 +33,8 @@ P2 survey done ([survey](PHASE2_P2_CANDIDATE_SURVEY.md)): no commercial-safe dru
 drums/chords go deterministic in-house (Provider #0) with ML as challengers.
 P2 dev set + first baselines done ([results](results/P2_BASELINES.md)): chords below threshold (Bolero 0.50).
 Chord v2 frozen and run on held-out: mean 0.815 (meets), Rumba 0.61 (regression vs v1). Beat needs a genre tempo prior.
-Next in cloud: diagnose the Rumba chord regression; add a per-genre floor to the design BEFORE the next run;
+Rumba cause found: rootless D7 voicing (F#-A-C) with no 7th templates. Held-out #1 now seen; v3 needs held-out #2.
+Next in cloud: chord v3 (7th/dim templates, bass-line root) judged on a new held-out #2; add a per-genre floor to the design BEFORE the next run;
 ADR for genre tempo prior; calibrate render latency; then downbeat, separation (Spleeter, umxhq) and
 transcription (Basic Pitch, in-house drums) benchmarks. Do not tune against the held-out set.
 Owed: independent review of Phase 0 docs, test designs, P1 and P3 (author cannot self-approve).

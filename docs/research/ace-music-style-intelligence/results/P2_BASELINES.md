@@ -65,3 +65,13 @@ Reading:
   line from P2 transcription, not raw low-band chroma, is the better root signal; to test once transcription runs.
 Next: diagnose the Rumba regression, then a per-genre floor in the design (proposed: each genre ≥ 0.70) to be fixed
 **before** the next run; do not tune further against the held-out set.
+
+### Rumba regression: diagnosis (looked at once on held-out Rumba 130; no parameter changed)
+- The Rumba montuno voices D7 mostly as F#–A–C, without the root D. With only major/minor templates, v2 reads it as
+  F# minor and the smoothing then holds that wrong label for the whole bar; v1 jumped between A minor and D major
+  and was right about half the time by chance.
+- The beat tracker also started one beat late (first beat at 0.98 s instead of 0.0 s) on this song.
+- So the failure is a missing-vocabulary problem (rootless 7th voicings), not a smoothing problem. Planned v3, from
+  theory not from tuning: add dom7 / min7 / maj7 / dim templates (scored, then reduced to majmin) and take the root
+  from the transcribed bass line once P2 transcription exists. v3 must be judged on a **new** held-out set
+  (held-out #2), since held-out #1 has now been looked at.
