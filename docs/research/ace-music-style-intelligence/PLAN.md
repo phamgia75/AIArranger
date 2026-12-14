@@ -37,7 +37,7 @@ Acceptance thresholds written in `PHASE2_TEST_DESIGN.md` before any run.
 - P2 — candidate license survey done 2026-12-14 ([survey](PHASE2_P2_CANDIDATE_SURVEY.md)); dev set and first Provider #0 baselines PARTIAL ([results](results/P2_BASELINES.md)). Original plan: Audio-to-Clean-MIDI: compare candidates (separation, transcription, drum transcription, beat/downbeat, chord)
   on audio rendered from known MIDI. Check each candidate's license first (e.g. SheetSage2 is CC BY-NC).
   Existing `src/aimt` (zero-ML) is the baseline.
-- P3 — groundwork PARTIAL 2026-12-14 ([results](results/P3_GROUNDWORK.md)): extraction, loopability, re-voicing and groove VERIFIED on synthetic data; element mapping + L1 waits for Phase 1 harness. Original plan: Style Pattern Generator: MIDI → normalized, loopable, chord-adaptable patterns → Style Elements.
+- P3 — VERIFIED author-run 2026-12-14 ([results](results/P3_GROUNDWORK.md), [mapping](results/PHASE1_HARNESS.md)): extraction, loopability, re-voicing, groove and element mapping into L1-valid `.stg` on synthetic data; review pending. Original plan: Style Pattern Generator: MIDI → normalized, loopable, chord-adaptable patterns → Style Elements.
 - Gate 2: each prototype VERIFIED or rejected with evidence.
 
 ## Phase 3 — End-to-end reference pipeline — NOT STARTED (after Gate 2)

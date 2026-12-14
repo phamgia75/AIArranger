@@ -67,3 +67,30 @@ them and get a file without them and no warning.
 Nothing about how a Pa5X reads these files. The writer is the repo's; the decoder is new research code written by
 the same author as this report, so agreement between them is not independent evidence. Real Pa5X-saved files
 (STAGE v2 r0, PadClip r3) are not covered and stay an Owner-local step.
+
+## P3 element mapping → native `.stg` (added 2026-12-14, thresholds fixed in PHASE2_TEST_DESIGN.md first, commit cbe4e44)
+Input: P3 extraction from the humanized performance (8 reps). Per genre one Style: Intro1, Var1 (4 bars), Var2,
+Fill1, End1 → repo writer → `validateNativeStg` → research preflight → decode → scored against the template.
+All 15 elements pass the pipeline and every threshold; injected faults in the scoring caught 18/18
+(drop/add note, one onset +20 ms, pitch +1, flat velocities, all onsets +6 ms). Slow Rock needed 4 same-pitch note
+ends shortened (one MIDI channel, see F-4). Script: `phase1-native/p3_to_stg.py`; raw: `results_p3_mapping.json`.
+
+| Genre | Element | Notes matched | Mean ms | Max ms | Vel corr | Verdict |
+|---|---|---|---|---|---|---|
+| bolero | Intro1 | 48/48 | 1.191 | 4.0 | 0.982 | PASS |
+| bolero | Var1 | 98/98 | 1.279 | 4.34 | 0.9802 | PASS |
+| bolero | Var2 | 48/48 | 1.191 | 4.0 | 0.982 | PASS |
+| bolero | Fill1 | 26/26 | 1.45 | 4.0 | 0.9784 | PASS |
+| bolero | End1 | 24/24 | 1.06 | 4.0 | 0.9839 | PASS |
+| slow_rock | Intro1 | 110/110 | 1.308 | 4.891 | 0.9922 | PASS |
+| slow_rock | Var1 | 222/222 | 1.323 | 4.891 | 0.9916 | PASS |
+| slow_rock | Var2 | 110/110 | 1.308 | 4.891 | 0.9922 | PASS |
+| slow_rock | Fill1 | 57/57 | 1.211 | 4.578 | 0.9911 | PASS |
+| slow_rock | End1 | 55/55 | 1.337 | 4.891 | 0.9926 | PASS |
+| rumba | Intro1 | 62/62 | 1.164 | 4.507 | 0.9868 | PASS |
+| rumba | Var1 | 123/123 | 1.259 | 4.507 | 0.9876 | PASS |
+| rumba | Var2 | 62/62 | 1.164 | 4.507 | 0.9868 | PASS |
+| rumba | Fill1 | 30/30 | 1.153 | 4.507 | 0.9915 | PASS |
+| rumba | End1 | 32/32 | 1.081 | 4.507 | 0.9884 | PASS |
+
+Thresholds: note set 100 %, onset ≤ 5 ms mean / ≤ 15 ms max, velocity corr ≥ 0.95. L1 only; nothing about Pa5X playback.

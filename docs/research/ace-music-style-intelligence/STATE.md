@@ -1,9 +1,9 @@
 # STATE — updated 2026-12-14
 
 - Branch: `research/ace-music-style-intelligence`, base `main` @ `0eb6d098409aee1710dd18a892782a79be630d49`.
-- Phase: 0 PARTIAL; Phase 1 L1 harness PARTIAL (E-11); P1 done (deterministic); P3 groundwork PARTIAL; P2 PARTIAL. Execution model updated by Owner
+- Phase: 0 PARTIAL; Phase 1 L1 harness PARTIAL (E-11); P1 done (deterministic); P3 VERIFIED author-run (E-6, E-12); P2 PARTIAL. Execution model updated by Owner
   2026-12-14 07:28 (see MISSION): **current priority = native Pa5X Style structure (Phase 1 harness).**
-- Last done: Phase 1 L1 harness (`.stg` spec, decoder, round trip, negatives, loss audit) — E-11.
+- Last done: Phase 1 L1 harness (E-11); P3 element mapping into native `.stg` (E-12).
 
 ## Key findings (detail in the linked docs)
 - No AIArranger-written Style has ever been loaded or played on a Pa5X (0 VERIFIED-hardware topics).
@@ -34,10 +34,9 @@ trip, mutants 12/12, fuzz clean; repo writer rejects 7/10 design negatives (F-5:
 chord-follow request written silently) — research preflight closes them; adoption = product-team/Owner decision.
 
 ## Next action
-Priority 1 remaining: (1) P3 element mapping → L1-valid `.stg` through `phase1-native` (P3 loops → Var1-4/Fill/Intro/End,
-PPQ 480 → 384), so Audio-to-Style output can land in a native file; (2) Owner-local L2 step later: decode real Pa5X
-files on the Mac with `phase1-native` (files stay private) — needs Owner go-ahead, not blocking.
+Priority 1: P3 element mapping → `.stg` done (E-12). Open, needs Owner: adopt research preflight S1-S3 into the product
+writer (product core); Owner-local L2 decode of real Pa5X files on the Mac (files stay private). Neither blocks work.
 Then priority 2 (Audio-to-Style): per-genre floors in PHASE2_TEST_DESIGN before the next P2 run; ADR genre tempo
 prior; render-latency calibration; chord v4 (correlation scoring) on a new held-out #3; Spleeter / umxhq / Basic
-Pitch / in-house drum benchmarks; P3 element mapping into L1-valid `.stg` through the Phase 1 harness.
+Pitch / in-house drum benchmarks; then P2 output → P3 → `.stg` end to end (Phase 3 shape, synthetic).
 Owed: independent review of everything above (PENDING, reviewer access needed — see PLAN).

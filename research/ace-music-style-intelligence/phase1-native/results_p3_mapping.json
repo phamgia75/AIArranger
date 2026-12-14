@@ -1,0 +1,212 @@
+{
+ "bolero": {
+  "pipeline": {
+   "stage": "all",
+   "ok": true,
+   "message": ""
+  },
+  "same_pitch_clips": 0,
+  "elements": {
+   "Intro1": {
+    "notes_truth": 48,
+    "notes_decoded": 48,
+    "matched": 48,
+    "note_set_equal": true,
+    "mean_ms": 1.191,
+    "max_ms": 4.0,
+    "vel_corr": 0.982,
+    "pass": true
+   },
+   "Var1": {
+    "notes_truth": 98,
+    "notes_decoded": 98,
+    "matched": 98,
+    "note_set_equal": true,
+    "mean_ms": 1.279,
+    "max_ms": 4.34,
+    "vel_corr": 0.9802,
+    "pass": true
+   },
+   "Var2": {
+    "notes_truth": 48,
+    "notes_decoded": 48,
+    "matched": 48,
+    "note_set_equal": true,
+    "mean_ms": 1.191,
+    "max_ms": 4.0,
+    "vel_corr": 0.982,
+    "pass": true
+   },
+   "Fill1": {
+    "notes_truth": 26,
+    "notes_decoded": 26,
+    "matched": 26,
+    "note_set_equal": true,
+    "mean_ms": 1.45,
+    "max_ms": 4.0,
+    "vel_corr": 0.9784,
+    "pass": true
+   },
+   "End1": {
+    "notes_truth": 24,
+    "notes_decoded": 24,
+    "matched": 24,
+    "note_set_equal": true,
+    "mean_ms": 1.06,
+    "max_ms": 4.0,
+    "vel_corr": 0.9839,
+    "pass": true
+   }
+  },
+  "mutants_caught": {
+   "drop one note": true,
+   "extra note": true,
+   "one onset +20 ms": true,
+   "pitch +1": true,
+   "flat velocities": true,
+   "all onsets +6 ms": true
+  }
+ },
+ "slow_rock": {
+  "pipeline": {
+   "stage": "all",
+   "ok": true,
+   "message": ""
+  },
+  "same_pitch_clips": 4,
+  "elements": {
+   "Intro1": {
+    "notes_truth": 110,
+    "notes_decoded": 110,
+    "matched": 110,
+    "note_set_equal": true,
+    "mean_ms": 1.308,
+    "max_ms": 4.891,
+    "vel_corr": 0.9922,
+    "pass": true
+   },
+   "Var1": {
+    "notes_truth": 222,
+    "notes_decoded": 222,
+    "matched": 222,
+    "note_set_equal": true,
+    "mean_ms": 1.323,
+    "max_ms": 4.891,
+    "vel_corr": 0.9916,
+    "pass": true
+   },
+   "Var2": {
+    "notes_truth": 110,
+    "notes_decoded": 110,
+    "matched": 110,
+    "note_set_equal": true,
+    "mean_ms": 1.308,
+    "max_ms": 4.891,
+    "vel_corr": 0.9922,
+    "pass": true
+   },
+   "Fill1": {
+    "notes_truth": 57,
+    "notes_decoded": 57,
+    "matched": 57,
+    "note_set_equal": true,
+    "mean_ms": 1.211,
+    "max_ms": 4.578,
+    "vel_corr": 0.9911,
+    "pass": true
+   },
+   "End1": {
+    "notes_truth": 55,
+    "notes_decoded": 55,
+    "matched": 55,
+    "note_set_equal": true,
+    "mean_ms": 1.337,
+    "max_ms": 4.891,
+    "vel_corr": 0.9926,
+    "pass": true
+   }
+  },
+  "mutants_caught": {
+   "drop one note": true,
+   "extra note": true,
+   "one onset +20 ms": true,
+   "pitch +1": true,
+   "flat velocities": true,
+   "all onsets +6 ms": true
+  }
+ },
+ "rumba": {
+  "pipeline": {
+   "stage": "all",
+   "ok": true,
+   "message": ""
+  },
+  "same_pitch_clips": 0,
+  "elements": {
+   "Intro1": {
+    "notes_truth": 62,
+    "notes_decoded": 62,
+    "matched": 62,
+    "note_set_equal": true,
+    "mean_ms": 1.164,
+    "max_ms": 4.507,
+    "vel_corr": 0.9868,
+    "pass": true
+   },
+   "Var1": {
+    "notes_truth": 123,
+    "notes_decoded": 123,
+    "matched": 123,
+    "note_set_equal": true,
+    "mean_ms": 1.259,
+    "max_ms": 4.507,
+    "vel_corr": 0.9876,
+    "pass": true
+   },
+   "Var2": {
+    "notes_truth": 62,
+    "notes_decoded": 62,
+    "matched": 62,
+    "note_set_equal": true,
+    "mean_ms": 1.164,
+    "max_ms": 4.507,
+    "vel_corr": 0.9868,
+    "pass": true
+   },
+   "Fill1": {
+    "notes_truth": 30,
+    "notes_decoded": 30,
+    "matched": 30,
+    "note_set_equal": true,
+    "mean_ms": 1.153,
+    "max_ms": 4.507,
+    "vel_corr": 0.9915,
+    "pass": true
+   },
+   "End1": {
+    "notes_truth": 32,
+    "notes_decoded": 32,
+    "matched": 32,
+    "note_set_equal": true,
+    "mean_ms": 1.081,
+    "max_ms": 4.507,
+    "vel_corr": 0.9884,
+    "pass": true
+   }
+  },
+  "mutants_caught": {
+   "drop one note": true,
+   "extra note": true,
+   "one onset +20 ms": true,
+   "pitch +1": true,
+   "flat velocities": true,
+   "all onsets +6 ms": true
+  }
+ },
+ "thresholds": {
+  "mean_ms": 5.0,
+  "max_ms": 15.0,
+  "vel_corr": 0.95
+ },
+ "all_pass": true
+}

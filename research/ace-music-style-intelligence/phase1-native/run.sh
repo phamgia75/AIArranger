@@ -9,4 +9,7 @@ python3 "$HERE/make_fixtures.py" >&2
 FLAGS="-O2"; [ "${2:-}" = asan ] && FLAGS="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined"
 g++ -std=c++20 $FLAGS -I "$REPO/src" -I "$HERE" "$HERE/harness.cpp" "$HERE/stg_decode.cpp" "$HERE/strict_preflight.cpp" \
   -Wl,--start-group $(find "$BUILD" -name '*.a' | tr '\n' ' ') -Wl,--end-group -o "$HERE/out/harness"
+g++ -std=c++20 $FLAGS -I "$REPO/src" -I "$HERE" "$HERE/stg_roundtrip.cpp" "$HERE/stg_decode.cpp" "$HERE/strict_preflight.cpp" \
+  -Wl,--start-group $(find "$BUILD" -name '*.a' | tr '\n' ' ') -Wl,--end-group -o "$HERE/out/stg_roundtrip"
 cd "$HERE" && ./out/harness fixtures
+python3 "$HERE/p3_to_stg.py" "$HERE/out/stg_roundtrip" "$HERE/out/p3" > /dev/null && echo "p3 mapping: all pass" >&2

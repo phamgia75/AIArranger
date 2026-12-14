@@ -1,6 +1,6 @@
 # P3 groundwork — pattern extraction, normalization, re-voicing: results
 
-Status: **PARTIAL.** Three of the four P3 checks are VERIFIED against the pre-set thresholds on synthetic data
+Status: **VERIFIED (author-run; review pending), updated 2026-12-14 — see the update at the end.** Originally three of the four P3 checks were VERIFIED against the pre-set thresholds on synthetic data
 (author-run, independent review still owed). Element mapping + Phase 1 L1 validation is **NOT RUN**: it needs the
 Phase 1 golden harness first, and Pa5X element conventions are still UNKNOWN (U-items in PHASE1_TEST_DESIGN).
 Date 2026-12-14, Claude Code cloud, Python 3.13. Code: `research/ace-music-style-intelligence/p3-style-pattern/`.
@@ -47,3 +47,6 @@ around 10 ms or better, or the source needs more repetitions. Above about 20 ms 
   and must not be inferred from other Korg lines.
 
 Not claimed: anything about Pa5X import or playback (L2/L3), or anything about real recordings.
+
+## Update 2026-12-14: element mapping run
+Element mapping now VERIFIED (author-run) through the Phase 1 harness: 15/15 elements L1-valid, groove kept through `.stg` (worst 4.89 ms max, corr ≥ 0.978). Detail: [PHASE1_HARNESS.md](PHASE1_HARNESS.md#p3-element-mapping--native-stg-added-2026-12-14-thresholds-fixed-in-phase2_test_designmd-first-commit-cbe4e44).
