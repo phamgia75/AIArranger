@@ -59,12 +59,15 @@ def main():
             tempo, b = beat_prior.track(mix, sr, beat_prior.genre_of(name), latency)
             rows.append({'name': name, 'tempo_est': tempo, 'qbpm_true': truth['qbpm'], 'beat_f': f_measure(b, truth['beats']),
                          'chord_v2': chord_accuracy(chords_v2.recognize(mix, sr, b, 'v2'), truth['chords'], truth['duration']),
-                         'chord_v4': chord_accuracy(chords_v2.recognize(mix, sr, b, 'v4', cc), truth['chords'], truth['duration'])})
+                         'chord_v4': chord_accuracy(chords_v2.recognize(mix, sr, b, 'v4', cc), truth['chords'], truth['duration']),
+                         'chord_v5': chord_accuracy(chords_v2.recognize(mix, sr, b, 'v5', cc), truth['chords'], truth['duration'])})
         res = {'mode': 'test', 'set': d, 'frozen': {'latency_s': latency, 'v4_change_cost': cc}, 'songs': rows}
     res['floors'] = FLOORS
     res['beat'] = floors(rows, 'beat_f', FLOORS['beat_mean'], FLOORS['beat_song'])
     res['chord_v2'] = floors(rows, 'chord_v2', FLOORS['chord_mean'], FLOORS['chord_song'], FLOORS['chord_genre_mean'])
     res['chord_v4'] = floors(rows, 'chord_v4', FLOORS['chord_mean'], FLOORS['chord_song'], FLOORS['chord_genre_mean'])
+    if 'chord_v5' in rows[0]:
+        res['chord_v5'] = floors(rows, 'chord_v5', FLOORS['chord_mean'], FLOORS['chord_song'], FLOORS['chord_genre_mean'])
     json.dump(res, open(out, 'w'), indent=1)
     print(json.dumps({k: res[k] for k in res if k != 'songs'}, indent=1))
     for r in rows:

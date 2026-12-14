@@ -46,8 +46,24 @@ def _chroma_from_cqt(C, midi_lo):
     return ch
 
 
-def recognize(y, sr, beat_times, version=None, change_cost=None):
+# v5 front end (2026-12-14, after the held-out #3 Rumba failure): harmonic/percussive separation (librosa HPSS)
+# removes pitched-conga energy, and the treble chroma starts at TREBLE_LO_V5 to keep bass overtones out.
+# Templates and scoring are v4's. HPSS margin and TREBLE_LO_V5 are chosen on the dev set only, frozen before held-out #4.
+HPSS_MARGIN_V5 = 0      # frozen from dev grid (results_p2v5_dev.json): HPSS did not raise the worst dev song
+TREBLE_LO_V5 = 52       # E3: frozen from dev grid
+
+
+def recognize(y, sr, beat_times, version=None, change_cost=None, hpss_margin=None, treble_lo=None):
     version = version or VERSION
+    if version == 'v5':
+        margin = hpss_margin if hpss_margin is not None else HPSS_MARGIN_V5
+        if margin:
+            y = librosa.effects.harmonic(y, margin=margin)
+        return _recognize(y, sr, beat_times, 'v4', change_cost, treble_lo if treble_lo is not None else TREBLE_LO_V5)
+    return _recognize(y, sr, beat_times, version, change_cost, 48)
+
+
+def _recognize(y, sr, beat_times, version, change_cost, treble_lo):
     LABELS, TPL, ROOTS = _vocab(version)
     if version == 'v4':
         TPL = TPL - TPL.mean(axis=1, keepdims=True)
@@ -58,7 +74,7 @@ def recognize(y, sr, beat_times, version=None, change_cost=None):
     C = np.abs(librosa.cqt(y, sr=sr, hop_length=hop, fmin=librosa.midi_to_hz(lo), n_bins=72, bins_per_octave=12))
     C = np.log1p(10 * C)
     bass = _chroma_from_cqt(C[:20], lo)            # E1..B2
-    treb = _chroma_from_cqt(C[20:], lo + 20)       # C3 and up
+    treb = _chroma_from_cqt(C[treble_lo - lo:], treble_lo)   # C3 (48) and up unless the v5 front end moves it
     frames = librosa.time_to_frames(beat_times, sr=sr, hop_length=hop)
     bs = librosa.util.sync(bass, frames, aggregate=np.mean)
     ts = librosa.util.sync(treb, frames, aggregate=np.mean)

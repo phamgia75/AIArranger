@@ -43,6 +43,16 @@ SONGS_HELDOUT3 = {
     'rumba': [(4, 'min'), (11, '7'), (4, 'min'), (11, '7'), (9, 'min'), (4, 'min'), (11, '7'), (4, 'min')],
 }
 TEMPO_SCALES_HELDOUT3 = [0.85, 1.2]
+# Held-out #4: made after the v5 chord front end was frozen (TREBLE_LO_V5=52, no HPSS); keys, progressions and
+# tempi not used before. Judged once.
+SONGS_HELDOUT4 = {
+    'bolero': [(1, 'min'), (1, 'min'), (6, 'min'), (6, 'min'), (8, '7'), (8, '7'), (1, 'min'), (8, '7')],
+    'slow_rock': [(3, 'maj'), (0, 'min'), (8, 'maj'), (10, '7'), (3, 'maj'), (7, 'min'), (8, 'maj'), (10, 'maj')],
+    'rumba': [(10, 'min'), (5, '7'), (10, 'min'), (5, '7'), (3, 'min'), (10, 'min'), (5, '7'), (10, 'min')],
+}
+TEMPO_SCALES_HELDOUT4 = [0.8, 1.05]
+if __import__('os').environ.get('SET') == 'heldout4':
+    SONGS, TEMPO_SCALES = SONGS_HELDOUT4, TEMPO_SCALES_HELDOUT4
 if __import__('os').environ.get('SET') == 'heldout3':
     SONGS, TEMPO_SCALES = SONGS_HELDOUT3, TEMPO_SCALES_HELDOUT3
 if __import__('os').environ.get('SET') == 'heldout2':
