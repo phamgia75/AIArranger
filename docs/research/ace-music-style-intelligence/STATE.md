@@ -40,7 +40,7 @@ Done: (1) research decoder accepts same-pitch overlaps; (2) research prototype t
 params NTT, NTR, KeyRange, WrapAroundDegree, ReTrigger, ORIGINAL_CHORD (E-17, L1 verified, L3 not done). (3) Owner chose Style level for chord following (R-3, 14/12): canonical schema 2 adds a Style-level 18-bit mask,
 the writer refuses a set mask until the bits are verified; draft PR 114 stacked on PR 113, product test 237/241 (same
 4 pre-existing failures). Not merged; NF-12A, NATIVE_SOUND_WRITE_HOLD, Hardware Acceptance unchanged.
-Priority 2 (Audio-to-Style), next: (1) done 2026-12-14: chord v5 front end PASS on held-out #4 (E-14); (2) done 2026-12-14: downbeat PASS on held-out #5 (E-19), but chord v5 FAIL on the same set → chord v6 (bass-root cue) next;
+Priority 2 (Audio-to-Style), next: (1) done 2026-12-14: chord v5 front end PASS on held-out #4 (E-14); (2) done 2026-12-14: downbeat PASS on held-out #5 (E-19), chord v5 FAIL on the same set; chord v6 (harmonic-aware templates, half-bar lock) PASS on held-out #6 (E-20);
 (3) Spleeter / umxhq / Basic Pitch / in-house drum benchmarks; (4) P2 output → P3 → `.stg` end to end (synthetic).
 Beat tracking with the genre tempo prior already passes (E-13).
 Owed: independent review of everything above (PENDING, reviewer access needed — see PLAN).

@@ -174,3 +174,30 @@ tempo scales 0.92 and 1.18); the set was generated after that commit and judged 
   dominant has no root to vote for it. v5's status goes from adopted to **PARTIAL**: two fresh sets, one PASS, one FAIL.
 - Next for chords (not tuned on held-out #5): a bass-root cue from the low register combined with the treble chroma,
   chosen on dev plus the already-judged sets, judged once on a new held-out #6.
+
+
+## Chord v6 and held-out #6 (2026-12-14)
+
+Protocol fixed before any v6 run (PHASE2_TEST_DESIGN.md "Chord v6 protocol", commit 6333159), amended once before
+held-out #6 existed (commit d79e8d3). Choice pool: dev + held-outs #1-#5 (36 songs, all already judged).
+- First grid (bass-root cue × half-bar lock, `results_chord_v6_dev.json`): worst pool song stayed 0.626. Neither cue
+  fixes the failure.
+- Cause seen on the pool: the piano's 3rd harmonic of the chord's third (C# in A7) sounds G#, so C#-E-G# (C# minor)
+  outscores A7. Second grid adds harmonic-aware templates (each chord note also votes for harmonics 2-5 with weights
+  s, s², s³, s⁴), `results_chord_v6_dev2.json`, 24 configs.
+- Choice by the rule: **s = 0.6, half-bar lock on, no bass cue**. Pool mean 0.999, worst 0.995 (v5 on the same pool:
+  worst 0.626). Frozen in commit b93d5c5 with the definition of held-out #6 (new keys, progressions, tempo scales 0.87
+  and 1.22). The set was generated after that commit and judged once.
+
+| Held-out #6 | Mean | Worst song | Bolero | Slow Rock | Rumba | Floors |
+|---|---|---|---|---|---|---|
+| chord v6 | 0.895 | 0.812 | 0.997 | 0.875 | 0.812 | PASS |
+| chord v5 | 0.883 | 0.715 | 0.935 | 0.999 | 0.716 | FAIL |
+| downbeat | 0.933 | 0.933 | | | | PASS |
+| beat (prior) | 0.984 | 0.984 | | | | PASS |
+
+- **Chord v6: PASS on held-out #6** (`results_chord_v6_heldout6.json`). v6 replaces v5 as Provider #0 chords.
+- Where it still errs (seen, not tuned): Slow Rock in E reads the G# minor bar as E major (iii read as I; they share two
+  notes), costing 0.12 that v5 did not lose; Rumba in A minor reads the first half of each E7 bar as Ab major.
+- Caution: v5 passed held-out #4 and then failed #5. One fresh PASS is evidence, not proof; every later P2 run on a new
+  set re-reports chord v6 against the same floors.
