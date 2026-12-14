@@ -119,3 +119,28 @@ Frozen from dev: latency 38.9 ms (median beat offset), v4 change cost 0.2
 - Not adopted for P2 yet: v4 replaces v2 only after it passes the floors. Next attempt changes the front end
   (harmonic/percussive separation and a bass register limit, both available in librosa, ISC), tuned on dev and judged
   once on a new held-out #4. No more template iterations on the current front end.
+
+
+## Chord v5 front end and held-out #4 (2026-12-14)
+
+Change: the treble chroma starts at E3 (MIDI 52) instead of C3 (48), so bass overtones in C3-D#3 no longer vote for the
+chord; HPSS (harmonic/percussive separation) was the other candidate. Both were gridded on the dev set only
+(`p2_v5_dev.py`, `results_p2v5_dev.json`; rule fixed before the grid: highest worst dev song, then highest mean).
+Choice: no HPSS, treble from 52 (dev mean 0.983, worst 0.936; v4 at 48 was 0.957 / 0.876). Frozen in commit e706da8
+together with the definition of held-out #4 (new keys, progressions, tempo scales 0.8 and 1.05); the set was generated
+after the commit and judged once (`results_p2v5_heldout4.json`).
+
+| Held-out #4 | Mean | Worst song | Bolero | Slow Rock | Rumba | Floors |
+|---|---|---|---|---|---|---|
+| chord v2 | 0.905 | 0.685 | 0.749 | 0.968 | 0.997 | FAIL |
+| chord v4 | 0.863 | 0.622 | 0.623 | 0.968 | 0.997 | FAIL |
+| chord v5 | 0.906 | 0.813 | 0.814 | 0.968 | 0.935 | PASS |
+| beat (prior) | 0.979 | 0.968 | | | | PASS |
+
+Diagnostic on held-out #3, which was already seen and so is not a test (`results_p2v5_heldout3_diagnostic.json`):
+v5 mean 0.932, Rumba 0.156 → 1.000 and 0.127 → 0.815, Bolero 0.97-1.00 → 0.84-0.94.
+
+Limits: 6 synthetic songs per set, one soundfont, three genres; Rumba on held-out #4 was easy for every version, so the
+held-out evidence that v5 fixes the Rumba leak is the diagnostic, not the test. Slow Rock tempo is reported in dotted
+quarters (52.7 = 79.2 quarter ÷ 1.5), as the prior intends. Status: chord v5 adopted as the P2 Provider #0 chord stage,
+VERIFIED author-run on synthetic data; independent review PENDING.
