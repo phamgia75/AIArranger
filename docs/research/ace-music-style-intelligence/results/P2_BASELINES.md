@@ -144,3 +144,33 @@ Limits: 6 synthetic songs per set, one soundfont, three genres; Rumba on held-ou
 held-out evidence that v5 fixes the Rumba leak is the diagnostic, not the test. Slow Rock tempo is reported in dotted
 quarters (52.7 = 79.2 quarter ÷ 1.5), as the prior intends. Status: chord v5 adopted as the P2 Provider #0 chord stage,
 VERIFIED author-run on synthetic data; independent review PENDING.
+
+
+## Downbeat and held-out #5 (2026-12-14)
+
+Rule and floors fixed first (PHASE2_TEST_DESIGN.md "Downbeat protocol", commit ca70f6e): downbeat F 70 ms, mean ≥ 0.80,
+every genre ≥ 0.80, every song ≥ 0.65; meter from the genre; choice on dev only by worst dev song, then mean.
+Method (`downbeat.py`): on the latency-corrected beat grid, each beat gets a low-band onset cue (< 200 Hz) and a
+harmonic-change cue (treble chroma before vs after); one bar phase per song, or a Viterbi bar position with a jump cost.
+Dev grid (`results_downbeat_dev.json`, 20 configs): every config using the harmonic cue at weight ≥ the low cue scored
+0.933 on every dev song; the low-band cue alone failed (worst 0.0: bass and kick do not mark the bar in these
+patterns). Eight configs tied; the tie was broken by grid order, simplest first, a tie rule not written in advance:
+**global phase, harmonic cue only**. Frozen in commit c59d857 with the definition of held-out #5 (new keys, progressions,
+tempo scales 0.92 and 1.18); the set was generated after that commit and judged once.
+
+| Held-out #5 | Mean | Worst song | Bolero | Slow Rock | Rumba | Floors |
+|---|---|---|---|---|---|---|
+| downbeat (global, harmonic) | 0.933 | 0.933 | 0.933 | 0.933 | 0.933 | PASS |
+| beat (prior) | 0.981 | 0.968 | | | | PASS |
+| chord v2 | 0.792 | 0.626 | 0.750 | 0.999 | 0.626 | FAIL |
+| chord v4 | 0.833 | 0.626 | 0.873 | 0.999 | 0.626 | FAIL |
+| chord v5 | 0.792 | 0.626 | 0.750 | 0.999 | 0.626 | FAIL |
+
+- **Downbeat: PASS.** 0.933 everywhere is 7 of 8 downbeats with no false ones: the tracker never returns the beat at
+  0.0 s, so the first downbeat is always missed. Every downbeat it does place is in the right bar phase.
+- **Chord v5: FAIL on held-out #5** (`results_p2v5_heldout5.json`), after PASS on held-out #4. Seen without tuning:
+  on Rumba in D minor every A7 bar (rootless voicing C#-E-G in the template) is read as C# minor; on Bolero in G minor
+  the D7 bars drift to A major / F# minor. With the bass cut out of the treble chroma (the v5 change) a rootless
+  dominant has no root to vote for it. v5's status goes from adopted to **PARTIAL**: two fresh sets, one PASS, one FAIL.
+- Next for chords (not tuned on held-out #5): a bass-root cue from the low register combined with the treble chroma,
+  chosen on dev plus the already-judged sets, judged once on a new held-out #6.

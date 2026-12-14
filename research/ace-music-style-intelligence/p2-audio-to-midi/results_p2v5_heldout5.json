@@ -1,0 +1,111 @@
+{
+ "mode": "test",
+ "set": "/home/claude/p2set_heldout5",
+ "frozen": {
+  "latency_s": 0.038907570294784755,
+  "v4_change_cost": 0.2
+ },
+ "songs": [
+  {
+   "name": "bolero_66",
+   "tempo_est": 66.25600961538461,
+   "qbpm_true": 66.24000000000001,
+   "beat_f": 0.9841269841269841,
+   "chord_v2": 0.75,
+   "chord_v4": 0.8741379310344828,
+   "chord_v5": 0.75
+  },
+  {
+   "name": "bolero_85",
+   "tempo_est": 86.1328125,
+   "qbpm_true": 84.96,
+   "beat_f": 0.9841269841269841,
+   "chord_v2": 0.75,
+   "chord_v4": 0.8716814159292036,
+   "chord_v5": 0.75
+  },
+  {
+   "name": "slow_rock_91",
+   "tempo_est": 60.09265988372093,
+   "qbpm_true": 91.08,
+   "beat_f": 0.9841269841269841,
+   "chord_v2": 0.9984202211690363,
+   "chord_v4": 0.9984202211690363,
+   "chord_v5": 0.9984202211690363
+  },
+  {
+   "name": "slow_rock_117",
+   "tempo_est": 78.30255681818181,
+   "qbpm_true": 116.82,
+   "beat_f": 0.9841269841269841,
+   "chord_v2": 1.0,
+   "chord_v4": 1.0,
+   "chord_v5": 1.0
+  },
+  {
+   "name": "rumba_96",
+   "tempo_est": 95.703125,
+   "qbpm_true": 95.68,
+   "beat_f": 0.9841269841269841,
+   "chord_v2": 0.6268656716417911,
+   "chord_v4": 0.6268656716417911,
+   "chord_v5": 0.6268656716417911
+  },
+  {
+   "name": "rumba_123",
+   "tempo_est": 123.046875,
+   "qbpm_true": 122.72,
+   "beat_f": 0.967741935483871,
+   "chord_v2": 0.6261980830670927,
+   "chord_v4": 0.6261980830670927,
+   "chord_v5": 0.6261980830670927
+  }
+ ],
+ "floors": {
+  "chord_mean": 0.75,
+  "chord_genre_mean": 0.75,
+  "chord_song": 0.65,
+  "beat_mean": 0.9,
+  "beat_song": 0.8
+ },
+ "beat": {
+  "mean": 0.9813961426864651,
+  "worst_song": 0.967741935483871,
+  "genre_means": {
+   "bolero": 0.9841269841269841,
+   "slow_rock": 0.9841269841269841,
+   "rumba": 0.9759344598054276
+  },
+  "pass": true
+ },
+ "chord_v2": {
+  "mean": 0.7919139959796534,
+  "worst_song": 0.6261980830670927,
+  "genre_means": {
+   "bolero": 0.75,
+   "slow_rock": 0.9992101105845181,
+   "rumba": 0.6265318773544419
+  },
+  "pass": false
+ },
+ "chord_v4": {
+  "mean": 0.8328838871402676,
+  "worst_song": 0.6261980830670927,
+  "genre_means": {
+   "bolero": 0.8729096734818431,
+   "slow_rock": 0.9992101105845181,
+   "rumba": 0.6265318773544419
+  },
+  "pass": false
+ },
+ "chord_v5": {
+  "mean": 0.7919139959796534,
+  "worst_song": 0.6261980830670927,
+  "genre_means": {
+   "bolero": 0.75,
+   "slow_rock": 0.9992101105845181,
+   "rumba": 0.6265318773544419
+  },
+  "pass": false
+ }
+}
