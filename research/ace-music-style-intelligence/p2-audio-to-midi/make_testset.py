@@ -35,6 +35,16 @@ SONGS_HELDOUT2 = {
     'rumba': [(0, 'min'), (7, '7'), (0, 'min'), (7, '7'), (5, 'min'), (0, 'min'), (7, '7'), (0, 'min')],
 }
 TEMPO_SCALES_HELDOUT2 = [0.95, 1.1]
+# Held-out #3: made after chord v4 and the tempo prior were frozen (commit fd6c76f); keys, progressions and tempi
+# not used before. Rootless-7 voicings come from the genre templates as in the other sets.
+SONGS_HELDOUT3 = {
+    'bolero': [(11, 'min'), (11, 'min'), (4, 'min'), (4, 'min'), (6, '7'), (6, '7'), (11, 'min'), (6, '7')],
+    'slow_rock': [(5, 'maj'), (2, 'min'), (10, 'maj'), (0, '7'), (5, 'maj'), (9, 'min'), (10, 'maj'), (0, 'maj')],
+    'rumba': [(4, 'min'), (11, '7'), (4, 'min'), (11, '7'), (9, 'min'), (4, 'min'), (11, '7'), (4, 'min')],
+}
+TEMPO_SCALES_HELDOUT3 = [0.85, 1.2]
+if __import__('os').environ.get('SET') == 'heldout3':
+    SONGS, TEMPO_SCALES = SONGS_HELDOUT3, TEMPO_SCALES_HELDOUT3
 if __import__('os').environ.get('SET') == 'heldout2':
     SONGS, TEMPO_SCALES = SONGS_HELDOUT2, TEMPO_SCALES_HELDOUT2
 if __import__('os').environ.get('SET') == 'heldout':

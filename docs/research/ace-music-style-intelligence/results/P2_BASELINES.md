@@ -92,3 +92,30 @@ tempi ×0.95 and ×1.1). v2 was frozen before held-out #2 existed, so v2's held-
   and 4-note templates then out-score 3-note templates under cosine similarity whatever is played (Am read as Fmaj7).
   The fix is to score by correlation (mean-centred chroma and templates) so template size does not matter. That
   would be v4, and it must be judged on a **new** held-out #3. Per the stop rules, it is not run in this session.
+
+
+## Update 2026-12-14: tempo prior (ADR-P2-1), latency calibration, chord v4, held-out #3
+Rules fixed first (PHASE2_TEST_DESIGN.md, commit 7b4d5d4); v4 and the prior tuned on dev only and frozen (fd6c76f);
+held-out #3 generated after the freeze (new keys B min / F maj / E min, tempi ×0.85 and ×1.2).
+Frozen from dev: latency 38.9 ms (median beat offset), v4 change cost 0.2
+(dev grid {'0.01': 0.7452962913432635, '0.02': 0.8029467241998433, '0.05': 0.8654713775466569, '0.1': 0.8959594126709974, '0.2': 0.957342812731267, '0.4': 0.9360092997699452}).
+
+| Held-out #3 song | Tempo est (beat unit) | Beat F | Chord v2 | Chord v4 |
+|---|---|---|---|---|
+| bolero_61 | 61.5 | 0.984 | 0.876 | 0.970 |
+| bolero_86 | 86.1 | 0.984 | 0.937 | 1.000 |
+| slow_rock_84 | 56.2 | 0.984 | 1.000 | 1.000 |
+| slow_rock_119 | 78.3 | 0.984 | 0.998 | 0.998 |
+| rumba_88 | 89.1 | 0.984 | 0.156 | 0.156 |
+| rumba_125 | 123.0 | 0.984 | 0.127 | 0.127 |
+
+- **Beat with genre prior, no oracle tempo: PASS** (mean 0.984, every song 0.984; the floor is 0.80).
+  The tempo-octave failures of held-out #1 (worst 0.405 without a hint) are gone for these tempi.
+- **Chord: FAIL on the per-genre floor.** v4 mean 0.708 (v2 0.682); Bolero improved
+  0.906 → 0.985 and Slow Rock stays 0.999, but Rumba (E minor / B7) is 0.13-0.16 with both v2 and v4.
+- Diagnosis (no tuning on held-out #3): on rumba_88 the chord stem alone scores 0.717, bass + chord 0.280, the full mix
+  0.156. The bass part and the pitched congas leak into the treble chroma (drum-stem chroma peaks at C / C#) and pull
+  every beat to C minor. The fault is the front end, not the chord vocabulary, so a further template change would not fix it.
+- Not adopted for P2 yet: v4 replaces v2 only after it passes the floors. Next attempt changes the front end
+  (harmonic/percussive separation and a bass register limit, both available in librosa, ISC), tuned on dev and judged
+  once on a new held-out #4. No more template iterations on the current front end.
