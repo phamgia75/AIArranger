@@ -1,0 +1,72 @@
+{
+ "mode": "test",
+ "set": [
+  "/home/claude/p2set_heldout7"
+ ],
+ "frozen": {
+  "latency_s": 0.038907570294784755,
+  "change_cost": 0.2,
+  "v6": {
+   "harm_s": 0.6,
+   "half_lock": true,
+   "bass_w": 0.0
+  }
+ },
+ "songs": [
+  {
+   "name": "p2set_heldout7/bolero_67",
+   "chord_v6": 1.0,
+   "chord_v5": 0.7491289198606271
+  },
+  {
+   "name": "p2set_heldout7/bolero_81",
+   "chord_v6": 0.9872881355932204,
+   "chord_v5": 0.8050847457627118
+  },
+  {
+   "name": "p2set_heldout7/slow_rock_92",
+   "chord_v6": 1.0,
+   "chord_v5": 0.9680511182108626
+  },
+  {
+   "name": "p2set_heldout7/slow_rock_112",
+   "chord_v6": 1.0,
+   "chord_v5": 0.9689320388349515
+  },
+  {
+   "name": "p2set_heldout7/rumba_97",
+   "chord_v6": 0.6231155778894473,
+   "chord_v5": 0.12562814070351758
+  },
+  {
+   "name": "p2set_heldout7/rumba_118",
+   "chord_v6": 0.6238532110091743,
+   "chord_v5": 0.12538226299694188
+  }
+ ],
+ "floors": {
+  "mean": 0.75,
+  "genre_mean": 0.75,
+  "song": 0.65
+ },
+ "chord_v6": {
+  "mean": 0.8723761540819738,
+  "worst_song": 0.6231155778894473,
+  "genre_means": {
+   "bolero": 0.9936440677966102,
+   "slow_rock": 1.0,
+   "rumba": 0.6234843944493108
+  },
+  "pass": false
+ },
+ "chord_v5": {
+  "mean": 0.6237012043949354,
+  "worst_song": 0.12538226299694188,
+  "genre_means": {
+   "bolero": 0.7771068328116695,
+   "slow_rock": 0.9684915785229071,
+   "rumba": 0.12550520185022973
+  },
+  "pass": false
+ }
+}

@@ -1,0 +1,66 @@
+{
+ "mode": "test",
+ "set": "/home/claude/p2set_heldout7",
+ "frozen": {
+  "latency_s": 0.038907570294784755,
+  "downbeat": {
+   "method": "global",
+   "w_low": 0.0,
+   "w_harm": 1.0,
+   "jump": null
+  }
+ },
+ "songs": [
+  {
+   "name": "bolero_67",
+   "downbeat_f": 0.9333333333333333,
+   "confidence": 1.3286108013960776,
+   "beat_f": 0.9841269841269841
+  },
+  {
+   "name": "bolero_81",
+   "downbeat_f": 0.9333333333333333,
+   "confidence": 1.4798287369910492,
+   "beat_f": 0.9841269841269841
+  },
+  {
+   "name": "slow_rock_92",
+   "downbeat_f": 0.9333333333333333,
+   "confidence": 1.479070657493113,
+   "beat_f": 0.9841269841269841
+  },
+  {
+   "name": "slow_rock_112",
+   "downbeat_f": 0.9333333333333333,
+   "confidence": 1.465538992904499,
+   "beat_f": 0.9841269841269841
+  },
+  {
+   "name": "rumba_97",
+   "downbeat_f": 0.9333333333333333,
+   "confidence": 1.5797446246317908,
+   "beat_f": 0.9841269841269841
+  },
+  {
+   "name": "rumba_118",
+   "downbeat_f": 0.9333333333333333,
+   "confidence": 1.6156375782320753,
+   "beat_f": 0.9841269841269841
+  }
+ ],
+ "floors": {
+  "mean": 0.8,
+  "genre_mean": 0.8,
+  "song": 0.65
+ },
+ "downbeat": {
+  "mean": 0.9333333333333335,
+  "worst_song": 0.9333333333333333,
+  "genre_means": {
+   "bolero": 0.9333333333333333,
+   "slow_rock": 0.9333333333333333,
+   "rumba": 0.9333333333333333
+  },
+  "pass": true
+ }
+}

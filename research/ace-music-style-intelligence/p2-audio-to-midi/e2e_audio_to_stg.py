@@ -76,17 +76,19 @@ def analyse(mix, sr, name, frozen, probe):
     dbcfg = json.load(open(os.path.join(HERE, 'results_downbeat_dev.json')))['chosen']
     tempo, b = beat_prior.track(mix, sr, g, lat)
     db, _ = downbeat.detect(mix, sr, b, g, **{k: v for k, v in dbcfg.items() if v is not None})
+    # Chords run on the tracker's own grid, exactly as in the frozen chord evaluation (a beat at 0.0 s would shift
+    # librosa.util.sync's segments by one and misalign the half-bar lock).
+    phase0 = int(np.argmin(np.abs(b - db[0]))) % downbeat.BEATS_PER_BAR[g]
+    ch = chords_v2.recognize(mix, sr, b, 'v6', json.load(open(os.path.join(HERE, 'results_p2v4_dev.json')))['v4_change_cost'],
+                             downbeat_phase=phase0)
     # The tracker never returns the beat at the very start, so the first bar would be lost: extend the grid backwards
-    # by whole beats while it stays inside the audio (within a quarter beat of 0).
+    # by whole beats while it stays inside the audio (within a quarter beat of 0). Used for the bar list and ticks only.
     step = float(np.median(np.diff(b)))
     while b[0] - step >= -0.25 * step:
         b = np.concatenate([[max(0.0, b[0] - step)], b])
     m = downbeat.BEATS_PER_BAR[g]
     while db[0] - m * step >= -0.25 * step:
         db = np.concatenate([[max(0.0, db[0] - m * step)], db])
-    phase = int(np.argmin(np.abs(b - db[0]))) % m
-    ch = chords_v2.recognize(mix, sr, b, 'v6', json.load(open(os.path.join(HERE, 'results_p2v4_dev.json')))['v4_change_cost'],
-                             downbeat_phase=phase)
     sep = st.separate(mix, **frozen['sep'])
     dc, bc = frozen['drum_inhouse'], frozen['bp_bass']
     drums = [(t - dc['latency_s'], c) for t, c in st.drums_inhouse(sep['drum'], dc['delta'], dc.get('thr'))]

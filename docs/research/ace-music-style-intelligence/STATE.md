@@ -41,6 +41,6 @@ params NTT, NTR, KeyRange, WrapAroundDegree, ReTrigger, ORIGINAL_CHORD (E-17, L1
 the writer refuses a set mask until the bits are verified; draft PR 114 stacked on PR 113, product test 237/241 (same
 4 pre-existing failures). Not merged; NF-12A, NATIVE_SOUND_WRITE_HOLD, Hardware Acceptance unchanged.
 Priority 2 (Audio-to-Style), next: (1) done 2026-12-14: chord v5 front end PASS on held-out #4 (E-14); (2) done 2026-12-14: downbeat PASS on held-out #5 (E-19), chord v5 FAIL on the same set; chord v6 (harmonic-aware templates, half-bar lock) PASS on held-out #6 (E-20);
-(3) Spleeter / umxhq / Basic Pitch / in-house drum benchmarks; (4) P2 output → P3 → `.stg` end to end (synthetic).
+(3) done 2026-12-14: separation and transcription FAIL on held-out #7 (bass separation +0.7 dB is the bottleneck; Spleeter/umxhq not runnable here) (E-21); (4) done: end-to-end audio → `.stg` prototype, 6/6 L1-valid, drum and bass loops FAIL the floors (E-21); chord v6 FAIL on #7. Next for P2 needs an Owner decision on environment (Python 3.11 for Spleeter, or the umxhq weights host).
 Beat tracking with the genre tempo prior already passes (E-13).
 Owed: independent review of everything above (PENDING, reviewer access needed — see PLAN).
