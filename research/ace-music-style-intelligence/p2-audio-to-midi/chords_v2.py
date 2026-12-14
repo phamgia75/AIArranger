@@ -13,6 +13,11 @@ CHANGE_COST = 0.05  # frozen 2026-12-14 from a 3x4 grid on the dev set, before t
 QUALITIES = {'v2': (('maj', (0, 4, 7)), ('min', (0, 3, 7))),
              'v3': (('maj', (0, 4, 7)), ('min', (0, 3, 7)), ('7', (0, 4, 7, 10)), ('m7', (0, 3, 7, 10)),
                     ('maj7', (0, 4, 7, 11)), ('dim', (0, 3, 6)))}
+QUALITIES['v4'] = (('maj', (0, 4, 7)), ('min', (0, 3, 7)), ('7', (0, 4, 7, 10)))
+# v4 (2026-12-14): same vocabulary as v2 plus the dominant 7th (reduced to maj), scored by Pearson correlation
+# (mean-centred chroma vs mean-centred template) instead of cosine, so a 4-note template is not favoured just for
+# covering more energy (the v3 failure). Tuned on the dev set only; CHANGE_COST_V4 frozen before held-out #3.
+CHANGE_COST_V4 = 0.2    # frozen 2026-12-14 from a 6-point grid on the dev set (results_p2v4_dev.json), before held-out #3
 VERSION = 'v2'
 
 
@@ -41,8 +46,13 @@ def _chroma_from_cqt(C, midi_lo):
     return ch
 
 
-def recognize(y, sr, beat_times, version=None):
-    LABELS, TPL, ROOTS = _vocab(version or VERSION)
+def recognize(y, sr, beat_times, version=None, change_cost=None):
+    version = version or VERSION
+    LABELS, TPL, ROOTS = _vocab(version)
+    if version == 'v4':
+        TPL = TPL - TPL.mean(axis=1, keepdims=True)
+        TPL = TPL / np.linalg.norm(TPL, axis=1, keepdims=True)
+    cost = change_cost if change_cost is not None else (CHANGE_COST_V4 if version == 'v4' else CHANGE_COST)
     hop = 512
     lo = 28                                        # E1
     C = np.abs(librosa.cqt(y, sr=sr, hop_length=hop, fmin=librosa.midi_to_hz(lo), n_bins=72, bins_per_octave=12))
@@ -55,14 +65,15 @@ def recognize(y, sr, beat_times, version=None):
     n = ts.shape[1]
     score = np.zeros((n, len(LABELS)))
     for k in range(n):
-        t = ts[:, k] / (np.linalg.norm(ts[:, k]) + 1e-9)
+        t = ts[:, k] - (ts[:, k].mean() if version == 'v4' else 0.0)
+        t = t / (np.linalg.norm(t) + 1e-9)
         b = bs[:, k] / (bs[:, k].max() + 1e-9)
         score[k] = TPL @ t + BASS_W * b[ROOTS]
     acc = score[0].copy()
     back = np.zeros((n, len(LABELS)), dtype=int)
     for k in range(1, n):
         stay = acc
-        best = acc.max() - CHANGE_COST
+        best = acc.max() - cost
         back[k] = np.where(stay >= best, np.arange(len(LABELS)), acc.argmax())
         acc = np.maximum(stay, best) + score[k]
     path = [int(acc.argmax())]
