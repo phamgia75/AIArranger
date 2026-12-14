@@ -1,0 +1,174 @@
+{
+ "thresholds": {
+  "loop_pass_rate": 1.0,
+  "rule_pass_rate": 1.0,
+  "groove_mean_ms": 5.0,
+  "groove_max_ms": 15.0,
+  "vel_corr": 0.95,
+  "unmatched": 0
+ },
+ "cases": [
+  {
+   "genre": "bolero",
+   "bars": 1,
+   "notes": 24,
+   "loop_violations": [],
+   "groove": {
+    "mean_ms": 1.2616804680578577,
+    "max_ms": 3.8651377869570434,
+    "vel_corr": 0.9839436109453706,
+    "unmatched": 0,
+    "onsets": 24,
+    "ms_per_tick": 1.7361111111111112
+   },
+   "renders": 36,
+   "render_failures": 0,
+   "examples": []
+  },
+  {
+   "genre": "bolero",
+   "bars": 2,
+   "notes": 48,
+   "loop_violations": [],
+   "groove": {
+    "mean_ms": 1.3379864197035953,
+    "max_ms": 3.8651377869570434,
+    "vel_corr": 0.9820367228221355,
+    "unmatched": 0,
+    "onsets": 48,
+    "ms_per_tick": 1.7361111111111112
+   },
+   "renders": 36,
+   "render_failures": 0,
+   "examples": []
+  },
+  {
+   "genre": "bolero",
+   "bars": 4,
+   "notes": 98,
+   "loop_violations": [],
+   "groove": {
+    "mean_ms": 1.2987536941455269,
+    "max_ms": 4.4742855458330695,
+    "vel_corr": 0.9801650020416259,
+    "unmatched": 0,
+    "onsets": 98,
+    "ms_per_tick": 1.7361111111111112
+   },
+   "renders": 36,
+   "render_failures": 0,
+   "examples": []
+  },
+  {
+   "genre": "slow_rock",
+   "bars": 1,
+   "notes": 55,
+   "loop_violations": [],
+   "groove": {
+    "mean_ms": 1.4920418898112362,
+    "max_ms": 5.3327393155485066,
+    "vel_corr": 0.9926397113402637,
+    "unmatched": 0,
+    "onsets": 55,
+    "ms_per_tick": 1.2626262626262625
+   },
+   "renders": 36,
+   "render_failures": 0,
+   "examples": []
+  },
+  {
+   "genre": "slow_rock",
+   "bars": 2,
+   "notes": 110,
+   "loop_violations": [],
+   "groove": {
+    "mean_ms": 1.3729234639435404,
+    "max_ms": 5.3327393155485066,
+    "vel_corr": 0.9921869467346128,
+    "unmatched": 0,
+    "onsets": 110,
+    "ms_per_tick": 1.2626262626262625
+   },
+   "renders": 36,
+   "render_failures": 0,
+   "examples": []
+  },
+  {
+   "genre": "slow_rock",
+   "bars": 4,
+   "notes": 222,
+   "loop_violations": [],
+   "groove": {
+    "mean_ms": 1.3575209691602759,
+    "max_ms": 5.3327393155485066,
+    "vel_corr": 0.9916398887956066,
+    "unmatched": 0,
+    "onsets": 222,
+    "ms_per_tick": 1.2626262626262625
+   },
+   "renders": 36,
+   "render_failures": 0,
+   "examples": []
+  },
+  {
+   "genre": "rumba",
+   "bars": 1,
+   "notes": 32,
+   "loop_violations": [],
+   "groove": {
+    "mean_ms": 1.2344891944638865,
+    "max_ms": 4.59412967729926,
+    "vel_corr": 0.9883726812383261,
+    "unmatched": 0,
+    "onsets": 32,
+    "ms_per_tick": 1.2019230769230769
+   },
+   "renders": 36,
+   "render_failures": 0,
+   "examples": []
+  },
+  {
+   "genre": "rumba",
+   "bars": 2,
+   "notes": 62,
+   "loop_violations": [],
+   "groove": {
+    "mean_ms": 1.2279872931184874,
+    "max_ms": 4.59412967729926,
+    "vel_corr": 0.9867980112184027,
+    "unmatched": 0,
+    "onsets": 62,
+    "ms_per_tick": 1.2019230769230769
+   },
+   "renders": 36,
+   "render_failures": 0,
+   "examples": []
+  },
+  {
+   "genre": "rumba",
+   "bars": 4,
+   "notes": 123,
+   "loop_violations": [],
+   "groove": {
+    "mean_ms": 1.330812981672333,
+    "max_ms": 4.844177484909077,
+    "vel_corr": 0.9876284701187732,
+    "unmatched": 0,
+    "onsets": 123,
+    "ms_per_tick": 1.2019230769230769
+   },
+   "renders": 36,
+   "render_failures": 0,
+   "examples": []
+  }
+ ],
+ "summary": {
+  "loop_pass_rate": 1.0,
+  "rule_pass_rate": 1.0,
+  "groove_mean_ms": 1.4920418898112362,
+  "groove_max_ms": 5.3327393155485066,
+  "vel_corr": 0.9801650020416259,
+  "unmatched": 0
+ },
+ "pass": true
+}

@@ -24,9 +24,11 @@
 3. Legal reading of ACE §4.2/§4.3 for the intended commercial entity, if ACE is to stay a candidate beyond research.
 
 ## Next action
-Done 2026-12-14: Phase 1/2 test designs; LOCAL_ACE_BRIEF.md; P1 deterministic ABC→MIDI VERIFIED on synthetic data
-([results](results/P1_ABC_TO_MIDI.md)).
-Waiting on: local Mac run of LOCAL_ACE_BRIEF (Owner-started, Claude API) → results/local-ace/.
-Next in cloud: P3 groundwork — pattern normalization/loopability/chord adaptation tests on synthetic MIDI;
-then P2 candidate license survey (separation, transcription, beat, chord) before any install.
-Owed: independent review of Phase 0 docs, test designs and P1 (author cannot self-approve).
+Done 2026-12-14: Phase 1/2 test designs; LOCAL_ACE_BRIEF.md; P1 deterministic ABC→MIDI VERIFIED
+([results](results/P1_ABC_TO_MIDI.md)); P3 groundwork PARTIAL ([results](results/P3_GROUNDWORK.md)).
+New requirement from P3: P2 onset timing error ≲ 10 ms, or ≥ 8 repetitions of the pattern.
+Waiting on: Owner's local Claude Code run of LOCAL_ACE_BRIEF (API billing) → results/local-ace/ on this branch;
+fold its RESULTS.md into EVIDENCE/STATE when it lands.
+Next in cloud: P2 candidate survey (separation, transcription, beat, chord): licenses and pinned versions first,
+no installs of unclear-license or non-commercial components; then the P2 synthetic test set.
+Owed: independent review of Phase 0 docs, test designs, P1 and P3 (author cannot self-approve).
