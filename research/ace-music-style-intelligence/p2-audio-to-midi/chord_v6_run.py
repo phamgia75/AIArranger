@@ -13,7 +13,9 @@ import downbeat
 from baselines import chord_accuracy
 from p2_run import songs, floors
 
-GRID = [{'half_lock': hl, 'bass_w': bw} for hl in (False, True) for bw in (0.0, 0.1, 0.2, 0.4)]   # grid order = tie order
+# Second grid (protocol amended before held-out #6): tie order s ascending, then lock, then bass_w.
+GRID = [{'harm_s': hs, 'half_lock': hl, 'bass_w': bw}
+        for hs in (0.0, 0.4, 0.6, 0.8) for hl in (False, True) for bw in (0.0, 0.1, 0.2)]
 FLOORS = {'mean': 0.75, 'genre_mean': 0.75, 'song': 0.65}
 
 

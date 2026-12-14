@@ -59,6 +59,16 @@ SONGS_HELDOUT5 = {
     'rumba': [(2, 'min'), (9, '7'), (2, 'min'), (9, '7'), (7, 'min'), (2, 'min'), (9, '7'), (2, 'min')],
 }
 TEMPO_SCALES_HELDOUT5 = [0.92, 1.18]
+# Held-out #6: made after chord v6 was frozen (harm_s 0.6, half-bar lock, bass_w 0); keys, progressions and tempo
+# scales not used before. Judged once for chord v6 (and re-reports beat, downbeat and chord v5).
+SONGS_HELDOUT6 = {
+    'bolero': [(5, 'min'), (5, 'min'), (10, 'min'), (0, '7'), (5, 'min'), (10, 'min'), (0, '7'), (5, 'min')],
+    'slow_rock': [(4, 'maj'), (1, 'min'), (9, 'maj'), (11, '7'), (4, 'maj'), (8, 'min'), (9, 'maj'), (11, 'maj')],
+    'rumba': [(9, 'min'), (4, '7'), (9, 'min'), (4, '7'), (2, 'min'), (9, 'min'), (4, '7'), (9, 'min')],
+}
+TEMPO_SCALES_HELDOUT6 = [0.87, 1.22]
+if __import__('os').environ.get('SET') == 'heldout6':
+    SONGS, TEMPO_SCALES = SONGS_HELDOUT6, TEMPO_SCALES_HELDOUT6
 if __import__('os').environ.get('SET') == 'heldout5':
     SONGS, TEMPO_SCALES = SONGS_HELDOUT5, TEMPO_SCALES_HELDOUT5
 if __import__('os').environ.get('SET') == 'heldout4':

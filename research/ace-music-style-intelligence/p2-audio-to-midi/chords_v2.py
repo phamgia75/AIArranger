@@ -27,12 +27,18 @@ def _reduce(r, q):
     return NAMES[r] + (':min' if q in ('min', 'm7') else ':maj')
 
 
-def _vocab(version):
+HARMONIC_PC = (0, 7, 0, 4)   # pitch-class offsets of harmonics 2-5: octave, 12th, 2nd octave, major 17th
+
+
+def _vocab(version, harm_s=0.0):
     labels, tpl, roots = [], [], []
     for r in range(12):
         for q, ivs in QUALITIES[version]:
             v = np.zeros(12)
-            v[[(r + i) % 12 for i in ivs]] = 1
+            for i in ivs:
+                v[(r + i) % 12] += 1.0
+                for k, off in enumerate(HARMONIC_PC):
+                    v[(r + i + off) % 12] += harm_s ** (k + 1)
             labels.append(_reduce(r, q))
             tpl.append(v / np.linalg.norm(v))
             roots.append(r)
@@ -56,12 +62,15 @@ TREBLE_LO_V5 = 52       # E3: frozen from dev grid
 # v6 (2026-12-14, after v5 failed held-out #5 on rootless dominants): v5's front end plus bass-root evidence (bass
 # chroma E1..D#3 at the template root, weight bass_w) and an optional half-bar lock (changes only on beats 1 and 3 of
 # the bar, from the frozen downbeat phase). Chosen per PHASE2_TEST_DESIGN.md "Chord v6 protocol".
-BASS_W_V6 = None        # set when frozen
-HALF_LOCK_V6 = None     # set when frozen
+BASS_W_V6 = 0.0         # frozen 2026-12-14 from the second v6 grid on the 36-song pool (results_chord_v6_dev2.json)
+HALF_LOCK_V6 = True     # frozen, same grid
+
+
+HARM_S_V6 = 0.6         # frozen, same grid
 
 
 def recognize(y, sr, beat_times, version=None, change_cost=None, hpss_margin=None, treble_lo=None,
-              bass_w=None, half_lock=None, downbeat_phase=None):
+              bass_w=None, half_lock=None, downbeat_phase=None, harm_s=None):
     version = version or VERSION
     if version == 'v6':
         bw = bass_w if bass_w is not None else BASS_W_V6
@@ -71,8 +80,9 @@ def recognize(y, sr, beat_times, version=None, change_cost=None, hpss_margin=Non
             if downbeat_phase is None:
                 raise ValueError('half-bar lock needs the downbeat phase')
             allowed = [(i - downbeat_phase) % 2 == 0 for i in range(len(beat_times))]
+        hs = harm_s if harm_s is not None else HARM_S_V6
         return _recognize(y, sr, beat_times, 'v4', change_cost, TREBLE_LO_V5, bass_w=bw, change_allowed=allowed,
-                          bass_hi=TREBLE_LO_V5)
+                          bass_hi=TREBLE_LO_V5, harm_s=hs)
     if version == 'v5':
         margin = hpss_margin if hpss_margin is not None else HPSS_MARGIN_V5
         if margin:
@@ -81,16 +91,23 @@ def recognize(y, sr, beat_times, version=None, change_cost=None, hpss_margin=Non
     return _recognize(y, sr, beat_times, version, change_cost, 48)
 
 
-def _recognize(y, sr, beat_times, version, change_cost, treble_lo, bass_w=None, change_allowed=None, bass_hi=None):
-    LABELS, TPL, ROOTS = _vocab(version)
+_CQT_CACHE = {}
+
+
+def _recognize(y, sr, beat_times, version, change_cost, treble_lo, bass_w=None, change_allowed=None, bass_hi=None,
+               harm_s=0.0):
+    LABELS, TPL, ROOTS = _vocab(version, harm_s)
     if version == 'v4':
         TPL = TPL - TPL.mean(axis=1, keepdims=True)
         TPL = TPL / np.linalg.norm(TPL, axis=1, keepdims=True)
     cost = change_cost if change_cost is not None else (CHANGE_COST_V4 if version == 'v4' else CHANGE_COST)
     hop = 512
     lo = 28                                        # E1
-    C = np.abs(librosa.cqt(y, sr=sr, hop_length=hop, fmin=librosa.midi_to_hz(lo), n_bins=72, bins_per_octave=12))
-    C = np.log1p(10 * C)
+    key = (y.__array_interface__['data'][0], len(y), sr)
+    if key not in _CQT_CACHE:
+        C = np.abs(librosa.cqt(y, sr=sr, hop_length=hop, fmin=librosa.midi_to_hz(lo), n_bins=72, bins_per_octave=12))
+        _CQT_CACHE[key] = np.log1p(10 * C)
+    C = _CQT_CACHE[key]
     bass = _chroma_from_cqt(C[:(bass_hi or 48) - lo], lo)   # E1..B2 (v2-v5) or E1..D#3 (v6)
     treb = _chroma_from_cqt(C[treble_lo - lo:], treble_lo)   # C3 (48) and up unless the v5 front end moves it
     frames = librosa.time_to_frames(beat_times, sr=sr, hop_length=hop)
