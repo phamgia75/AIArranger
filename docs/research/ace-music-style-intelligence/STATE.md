@@ -31,6 +31,8 @@ Waiting on: Owner's local Claude Code run of LOCAL_ACE_BRIEF (API billing) → r
 fold its RESULTS.md into EVIDENCE/STATE when it lands.
 P2 survey done ([survey](PHASE2_P2_CANDIDATE_SURVEY.md)): no commercial-safe drum transcriber or chord model, so
 drums/chords go deterministic in-house (Provider #0) with ML as challengers.
-Next in cloud: P2 synthetic audio test set rendered from ground-truth MIDI (soundfont license to check first),
-then benchmark Provider #0 vs OK/OK† candidates (Spleeter, umxhq, Basic Pitch, beat_this, librosa).
+P2 dev set + first baselines done ([results](results/P2_BASELINES.md)): chords below threshold (Bolero 0.50).
+Next in cloud: chord Provider #0 v2 (bar/half-bar windows, Viterbi smoothing, bass-root weighting) on the dev set,
+then a held-out set (new progressions/tempi) for any VERIFIED claim; calibrate render latency; then downbeat,
+separation (Spleeter, umxhq) and transcription (Basic Pitch, in-house drums) benchmarks.
 Owed: independent review of Phase 0 docs, test designs, P1 and P3 (author cannot self-approve).

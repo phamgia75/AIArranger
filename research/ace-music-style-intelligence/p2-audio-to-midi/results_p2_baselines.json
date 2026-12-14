@@ -1,0 +1,64 @@
+{
+ "thresholds": {
+  "beat_f": 0.9,
+  "chord_majmin": 0.75
+ },
+ "songs": [
+  {
+   "name": "bolero_72",
+   "beat_f_tempo_hint": 0.9841269841269841,
+   "beat_f_no_hint": 0.6595744680851063,
+   "chord_majmin_mix_est_beats": 0.50187265917603,
+   "chord_majmin_mix_true_beats": 0.50187265917603,
+   "chord_majmin_harmonic_stems_true_beats": 0.50187265917603
+  },
+  {
+   "name": "bolero_83",
+   "beat_f_tempo_hint": 0.9841269841269841,
+   "beat_f_no_hint": 0.9841269841269841,
+   "chord_majmin_mix_est_beats": 0.5668103448275862,
+   "chord_majmin_mix_true_beats": 0.5969827586206896,
+   "chord_majmin_harmonic_stems_true_beats": 0.5323275862068966
+  },
+  {
+   "name": "slow_rock_99",
+   "beat_f_tempo_hint": 0.9841269841269841,
+   "beat_f_no_hint": 0.9841269841269841,
+   "chord_majmin_mix_est_beats": 0.9054982817869416,
+   "chord_majmin_mix_true_beats": 0.9072164948453608,
+   "chord_majmin_harmonic_stems_true_beats": 1.0
+  },
+  {
+   "name": "slow_rock_114",
+   "beat_f_tempo_hint": 0.9841269841269841,
+   "beat_f_no_hint": 0.9841269841269841,
+   "chord_majmin_mix_est_beats": 0.8972332015810277,
+   "chord_majmin_mix_true_beats": 0.9071146245059288,
+   "chord_majmin_harmonic_stems_true_beats": 0.9387351778656127
+  },
+  {
+   "name": "rumba_104",
+   "beat_f_tempo_hint": 0.967741935483871,
+   "beat_f_no_hint": 0.967741935483871,
+   "chord_majmin_mix_est_beats": 0.8405405405405405,
+   "chord_majmin_mix_true_beats": 0.7783783783783784,
+   "chord_majmin_harmonic_stems_true_beats": 0.9081081081081082
+  },
+  {
+   "name": "rumba_120",
+   "beat_f_tempo_hint": 0.9841269841269841,
+   "beat_f_no_hint": 0.9841269841269841,
+   "chord_majmin_mix_est_beats": 0.7360248447204969,
+   "chord_majmin_mix_true_beats": 0.8105590062111802,
+   "chord_majmin_harmonic_stems_true_beats": 0.906832298136646
+  }
+ ],
+ "summary": {
+  "beat_f_tempo_hint": 0.9813961426864651,
+  "beat_f_no_hint": 0.9273040566794858,
+  "chord_majmin_mix_est_beats": 0.7413299787721038,
+  "chord_majmin_mix_true_beats": 0.7503539869562613,
+  "chord_majmin_harmonic_stems_true_beats": 0.7979793049155489,
+  "worst_beat_f_no_hint": 0.6595744680851063
+ }
+}

@@ -1,0 +1,112 @@
+"""P2 synthetic test set: 8-bar songs built from the P3 ground-truth genre templates re-voiced over a chord
+progression, written as per-stem MIDI with exact microtiming, plus ground-truth JSON (notes, beats, downbeats,
+chords). Audio is rendered with FluidSynth (LGPL, separate program) and the FluidR3_GM soundfont (MIT).
+Audio is NOT committed; it is regenerated deterministically. Usage:
+  python3 -I make_testset.py OUT_DIR SOUNDFONT.sf2   (set NO_AUDIO=1 to write MIDI + truth only)"""
+import json
+import os
+import struct
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'p3-style-pattern'))
+import genres  # noqa: E402
+import p3  # noqa: E402
+
+SONGS = {
+    'bolero': [(9, 'min'), (9, 'min'), (2, 'min'), (2, 'min'), (4, '7'), (4, '7'), (9, 'min'), (9, 'min')],
+    'slow_rock': [(7, 'maj'), (4, 'min'), (0, 'maj'), (2, 'maj'), (7, 'maj'), (4, 'min'), (0, 'maj'), (2, '7')],
+    'rumba': [(5, 'maj'), (0, '7'), (5, 'maj'), (0, '7'), (10, 'maj'), (5, 'maj'), (0, '7'), (5, 'maj')],
+}
+PROGRAMS = {'bolero': {'bass': 33, 'chord': 24}, 'slow_rock': {'bass': 33, 'chord': 0}, 'rumba': {'bass': 32, 'chord': 0}}
+TEMPO_SCALES = [1.0, 1.15]
+OUT_PPQ = 960
+
+
+def song_notes(g, prog, tscale):
+    """Absolute-time notes in seconds for one song."""
+    qbpm = g['qbpm'] * tscale
+    spt = 60.0 / (qbpm * p3.PPQ)
+    loop = {'notes': [dict(n) for n in g['template']], 'loop_len': 4 * g['bar'], 'bar_ticks': g['bar']}
+    p3.normalize(loop, *g['src'])
+    notes = []
+    for b, (root, q) in enumerate(prog):
+        r = p3.render(loop, root, q)
+        for n in r['notes']:
+            if n['tick'] // g['bar'] != b % 4:
+                continue
+            tick = n['tick'] % g['bar'] + b * g['bar']
+            on = tick * spt + n['ms'] / 1000.0
+            notes.append({'track': n['track'], 'pitch': n['pitch'], 'on': round(on, 6),
+                          'off': round(on + n['dur'] * spt, 6), 'vel': n['vel']})
+    beat_ticks = (p3.PPQ * 3) // 2 if g['meter'] == '12/8' else p3.PPQ
+    beats_per_bar = g['bar'] // beat_ticks
+    beats = [round(i * beat_ticks * spt, 6) for i in range(len(prog) * beats_per_bar)]
+    downbeats = beats[::beats_per_bar]
+    end = len(prog) * g['bar'] * spt
+    chords = [{'start': round(b * g['bar'] * spt, 6), 'end': round((b + 1) * g['bar'] * spt, 6),
+               'label': p3.NAMES[root] + {'maj': ':maj', 'min': ':min', '7': ':7'}[q]} for b, (root, q) in enumerate(prog)]
+    return notes, {'qbpm': qbpm, 'meter': g['meter'], 'beats': beats, 'downbeats': downbeats, 'chords': chords,
+                   'duration': end}
+
+
+def write_midi(path, notes, channel, program, qbpm):
+    """Single-track SMF; seconds -> ticks at a constant tempo, PPQ 960 (sub-ms resolution at these tempi)."""
+    tps = qbpm * OUT_PPQ / 60.0
+    ev = []
+    for n in notes:
+        ev.append((round(n['on'] * tps), 1, 0x90 | channel, n['pitch'], n['vel']))
+        ev.append((round(n['off'] * tps), 0, 0x80 | channel, n['pitch'], 0))
+    ev.sort()
+    def vlq(x):
+        out = [x & 0x7F]
+        x >>= 7
+        while x:
+            out.insert(0, (x & 0x7F) | 0x80)
+            x >>= 7
+        return bytes(out)
+    mpq = round(60_000_000 / qbpm)
+    data = vlq(0) + b'\xff\x51\x03' + mpq.to_bytes(3, 'big')
+    if channel != 9:
+        data += vlq(0) + bytes([0xC0 | channel, program])
+    last = 0
+    for t, _, st, p, v in ev:
+        data += vlq(max(0, t - last)) + bytes([st, p, v])
+        last = max(last, t)
+    data += vlq(OUT_PPQ) + b'\xff\x2f\x00'
+    with open(path, 'wb') as f:
+        f.write(b'MThd' + struct.pack('>IHHH', 6, 0, 1, OUT_PPQ) + b'MTrk' + struct.pack('>I', len(data)) + data)
+
+
+def main(out, sf2):
+    os.makedirs(out, exist_ok=True)
+    index = []
+    for gf in genres.GENRES:
+        g = gf()
+        for ts in TEMPO_SCALES:
+            name = f"{g['name']}_{int(round(g['qbpm'] * ts))}"
+            notes, truth = song_notes(g, SONGS[g['name']], ts)
+            truth['notes'] = notes
+            truth['name'] = name
+            with open(os.path.join(out, name + '.json'), 'w') as f:
+                json.dump(truth, f, indent=0)
+            stems = {}
+            for track, ch in (('drum', 9), ('bass', 1), ('chord', 2)):
+                mid = os.path.join(out, f'{name}.{track}.mid')
+                write_midi(mid, [n for n in notes if n['track'] == track], ch,
+                           PROGRAMS[g['name']].get(track, 0), truth['qbpm'])
+                stems[track] = mid
+            if not os.environ.get('NO_AUDIO'):
+                for track, mid in stems.items():
+                    subprocess.run(['fluidsynth', '-ni', '-q', '-g', '0.6', '-r', '44100', '-F',
+                                    os.path.join(out, f'{name}.{track}.wav'), sf2, mid], check=True,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            index.append(name)
+    with open(os.path.join(out, 'index.json'), 'w') as f:
+        json.dump(index, f)
+    print('songs', len(index))
+
+
+if __name__ == '__main__':
+    main(sys.argv[1], sys.argv[2])
