@@ -46,6 +46,13 @@ Ground truth: multitrack MIDI rendered to audio with a free, license-clean Sound
   tempo prior of ADR-P2-1 is allowed) **mean ≥ 0.90, every song ≥ 0.80**.
 - **Latency calibration.** One constant onset offset (render + analysis latency) may be measured on the dev set only
   and subtracted on every other set. It is reported, never re-fitted on a test set.
+- **Downbeat protocol (fixed 2026-12-14, before any downbeat code ran).** Downbeat F (70 ms window) against the
+  truth downbeats, measured on the latency-corrected beat grid of the genre-prior tracker. Floors: **mean ≥ 0.80, every
+  genre's mean ≥ 0.80, every song ≥ 0.65** (same shape as the chord floors). Meter comes from the genre (4 beats per bar
+  for Bolero and Rumba in 4/4, and for Slow Rock in 12/8 counted in dotted quarters); it is not estimated. Candidate
+  methods and their weights are chosen on the dev set only, by one rule fixed here: highest worst dev song, then
+  highest mean. The choice is frozen and committed together with the definition of held-out #5 (keys, progressions
+  and tempo scales not used before); held-out #5 is generated after that commit and judged once. No re-tuning after it.
 - **Chord v4 protocol.** v4 is tuned on the dev set only, frozen and committed, then judged once on held-out #3, a
   set generated after the freeze with progressions and tempi not used before. No re-tuning after held-out #3.
 
