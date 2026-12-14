@@ -56,6 +56,16 @@ Ground truth: multitrack MIDI rendered to audio with a free, license-clean Sound
 - **Chord v4 protocol.** v4 is tuned on the dev set only, frozen and committed, then judged once on held-out #3, a
   set generated after the freeze with progressions and tempi not used before. No re-tuning after held-out #3.
 
+- **Chord v6 protocol (fixed 2026-12-14, after chord v5 failed held-out #5, before any v6 code ran).** v6 keeps
+  v5's front end and adds two candidate cues: bass-root evidence (bass chroma E1-D#3 at the template's root, weight
+  `bass_w` in {0, 0.1, 0.2, 0.4}) and a half-bar lock (chord changes only on beats 1 and 3 of the bar from the frozen
+  downbeat detector; options: off, half-bar). A full-bar lock is excluded on purpose: the synthetic truth only changes
+  on bar lines, so it would score well here and fail on real songs that change at half bar. Choice pool: the dev set
+  plus held-outs #1-#5 (36 songs; all already judged, so they are dev data now). Rule: highest worst song, then
+  highest mean, then grid order (lock off before on, smaller `bass_w` first). Frozen and committed with the definition
+  of held-out #6 (keys, progressions and tempo scales not used before), generated after that commit, judged once
+  with the chord floors above. No re-tuning after held-out #6.
+
 ## P3 — Style pattern generator
 Input: clean MIDI (from P1/P2 ground truth, not from P2 output, so P3 is tested in isolation).
 - Loopability: pattern of 1/2/4 bars; last-to-first boundary has no hung note and no gap > 1/16 that is not in the
