@@ -33,5 +33,8 @@ no hardware actions, no private data uploads, no paid resources, no self-approva
 - 2026-12-14: mission opened; Claude Duet runs it; research and isolated prototypes may proceed without asking
   at each step; architecture changes, hardware acceptance, production integration and spend need Owner approval.
 - 2026-12-14: official repo is `phamgia75/AIArranger` (Owner: "đã đồng bộ 100% lên GitHub").
+- 2026-12-14: ACE Music is not downloaded to the cloud. ACE score-only tests run locally on the Owner's Mac
+  through a local Claude Code session, following [LOCAL_ACE_BRIEF.md](LOCAL_ACE_BRIEF.md). Local Claude Code:
+  Max plan first, Claude API when its limit runs out; for 2026-12-14 the Owner chose the API.
 - From BRD v3.2 (2026-08-22, Owner-authored): deterministic renderer (Provider #0) is the default champion;
   neural providers are challengers only.

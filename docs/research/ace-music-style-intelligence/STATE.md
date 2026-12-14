@@ -19,7 +19,7 @@
 - Cloud: 4 vCPU, 15 GB RAM, no GPU. ACE needs ≥8 GB GPU per vendor; a CPU backend exists, speed unpublished.
 
 ## Blockers / Owner decisions pending
-1. ACE weights: downloading/running them means accepting the ACE community license. Needs Owner yes before P1-ACE.
+1. ACE weights: resolved 2026-12-14 — Owner runs ACE locally on the Mac via [LOCAL_ACE_BRIEF.md](LOCAL_ACE_BRIEF.md), not in the cloud.
 2. Phase 1 unknowns need observation of owner Pa5X files, which must stay private and local → Owner-run task on the Mac.
 3. Legal reading of ACE §4.2/§4.3 for the intended commercial entity, if ACE is to stay a candidate beyond research.
 
