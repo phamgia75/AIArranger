@@ -251,6 +251,7 @@ BridgeError mapStgBuildError(StgBuildError err) noexcept {
         case StgBuildError::InvalidTemplate: return BridgeError::StgBuildFailed;
         case StgBuildError::IncompatibleTemplate: return BridgeError::TemplateCompatibilityBlocked;
         case StgBuildError::ValidationFailed: return BridgeError::StgValidationFailed;
+        case StgBuildError::StrictStructureRejected: return BridgeError::CanonicalValidationFailed;
     }
     return BridgeError::StgBuildFailed;
 }
