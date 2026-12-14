@@ -1,0 +1,1209 @@
+{
+ "source": "repo writer (buildStructuralStg via stg_roundtrip) on fixtures bolero, slow_rock, rumba; regenerate with l2_inspect.py --skeleton",
+ "paths": [
+  "/Main.ssn Branch",
+  "/Main.ssn/KbdSet1.scn Branch",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc Branch",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/MFX.mid Leaf:smf",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn Branch",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn Branch",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Lower.plc Branch",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Lower.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Lower.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/SceneDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Upper1.plc Branch",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Upper1.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Upper1.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Upper2.plc Branch",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Upper2.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Upper2.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Upper3.plc Branch",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Upper3.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Upper3.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/SessionDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet1.scn/SceneDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet2.scn Branch",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc Branch",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/MFX.mid Leaf:smf",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn Branch",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn Branch",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Lower.plc Branch",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Lower.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Lower.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/SceneDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Upper1.plc Branch",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Upper1.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Upper1.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Upper2.plc Branch",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Upper2.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Upper2.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Upper3.plc Branch",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Upper3.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Upper3.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/SessionDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet2.scn/SceneDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet3.scn Branch",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc Branch",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/MFX.mid Leaf:smf",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn Branch",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn Branch",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Lower.plc Branch",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Lower.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Lower.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/SceneDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Upper1.plc Branch",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Upper1.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Upper1.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Upper2.plc Branch",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Upper2.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Upper2.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Upper3.plc Branch",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Upper3.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Upper3.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/SessionDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet3.scn/SceneDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet4.scn Branch",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc Branch",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/MFX.mid Leaf:smf",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn Branch",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn Branch",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Lower.plc Branch",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Lower.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Lower.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/SceneDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Upper1.plc Branch",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Upper1.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Upper1.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Upper2.plc Branch",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Upper2.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Upper2.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Upper3.plc Branch",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Upper3.plc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Upper3.plc/Main.mid Leaf:smf",
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/SessionDescription.xml Leaf:xml",
+  "/Main.ssn/KbdSet4.scn/SceneDescription.xml Leaf:xml",
+  "/Main.ssn/PadSet1.scn Branch",
+  "/Main.ssn/PadSet1.scn/<track>.pdc Branch",
+  "/Main.ssn/PadSet1.scn/<track>.pdc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/PadSet1.scn/<track>.pdc/Main.mid Leaf:smf",
+  "/Main.ssn/PadSet1.scn/SceneDescription.xml Leaf:xml",
+  "/Main.ssn/SessionDescription.xml Leaf:xml",
+  "/Main.ssn/SongStyle1.scn Branch",
+  "/Main.ssn/SongStyle1.scn/<style>.stc Branch",
+  "/Main.ssn/SongStyle1.scn/<style>.stc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/SongStyle1.scn/<style>.stc/MFX.mid Leaf:smf",
+  "/Main.ssn/SongStyle1.scn/<style>.stc/Main.ssn Branch",
+  "/Main.ssn/SongStyle1.scn/<style>.stc/Main.ssn/<element>.scn Branch",
+  "/Main.ssn/SongStyle1.scn/<style>.stc/Main.ssn/<element>.scn/<track>.pdc Branch",
+  "/Main.ssn/SongStyle1.scn/<style>.stc/Main.ssn/<element>.scn/<track>.pdc/ClipDescription.xml Leaf:xml",
+  "/Main.ssn/SongStyle1.scn/<style>.stc/Main.ssn/<element>.scn/<track>.pdc/Main.mid Leaf:smf",
+  "/Main.ssn/SongStyle1.scn/<style>.stc/Main.ssn/<element>.scn/SceneDescription.xml Leaf:xml",
+  "/Main.ssn/SongStyle1.scn/<style>.stc/Main.ssn/SessionDescription.xml Leaf:xml",
+  "/Main.ssn/SongStyle1.scn/SceneDescription.xml Leaf:xml",
+  "/StageDescription.xml Leaf:xml"
+ ],
+ "xml": {
+  "/Main.ssn/SongStyle1.scn/<style>.stc/Main.ssn/<element>.scn/<track>.pdc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/TimeStretching": [
+    "denominator",
+    "numerator"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide"
+   ],
+   "/CLIP/PARAMS/Loop": [
+    "length",
+    "number"
+   ],
+   "/CLIP/PARAMS/MidiEffect": [
+    "attenuation",
+    "deltatime",
+    "interval",
+    "repetitions",
+    "type",
+    "wetonly"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/OctaveTuning": [
+    "tracks"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE": [],
+   "/CLIP/PARAMS/CHORD_TABLE/Aug": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Aug7": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Augmaj7": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Dim": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Dim7": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Dimmaj7": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Dom7": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Dom7b5": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Dom7sus4": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Maj": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Maj6": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Maj7": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Maj7b5": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Maj7sus4": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/MajNo3": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/MajNo3No5": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Majb5": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Min": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Min6": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Min7": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Min7b5": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Minmaj7": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Sus2": [
+    "cv"
+   ],
+   "/CLIP/PARAMS/CHORD_TABLE/Sus4": [
+    "cv"
+   ]
+  },
+  "/Main.ssn/SongStyle1.scn/<style>.stc/Main.ssn/<element>.scn/SceneDescription.xml": {
+   "/SCENE": [],
+   "/SCENE/RESOURCE": [
+    "name",
+    "track",
+    "type"
+   ],
+   "/SCENE/PARAMS": [],
+   "/SCENE/PARAMS/TimeSignature": [
+    "beatsubdivisions",
+    "denominator",
+    "numerator"
+   ],
+   "/SCENE/PARAMS/OctaveTuning": [
+    "tracks"
+   ]
+  },
+  "/Main.ssn/SongStyle1.scn/<style>.stc/Main.ssn/SessionDescription.xml": {
+   "/SESSION": [
+    "maxscenes",
+    "maxtracks"
+   ],
+   "/SESSION/RESOURCE": [
+    "name",
+    "role",
+    "scenenum"
+   ],
+   "/SESSION/PARAMS": [],
+   "/SESSION/PARAMS/TrackRole": [
+    "role",
+    "track"
+   ]
+  },
+  "/Main.ssn/SongStyle1.scn/<style>.stc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "complement",
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Tempo": [
+    "bpm"
+   ]
+  },
+  "/Main.ssn/SongStyle1.scn/SceneDescription.xml": {
+   "/SCENE": [],
+   "/SCENE/RESOURCE": [
+    "name",
+    "numoftracks",
+    "t1",
+    "t10",
+    "t2",
+    "t3",
+    "t4",
+    "t5",
+    "t6",
+    "t7",
+    "t8",
+    "t9",
+    "type"
+   ],
+   "/SCENE/PARAMS": [],
+   "/SCENE/PARAMS/TimeSignature": [
+    "beatsubdivisions",
+    "denominator",
+    "numerator"
+   ],
+   "/SCENE/PARAMS/OctaveTuning": [
+    "tracks"
+   ]
+  },
+  "/Main.ssn/PadSet1.scn/<track>.pdc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/TimeStretching": [
+    "denominator",
+    "numerator"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide"
+   ],
+   "/CLIP/PARAMS/MidiEffect": [
+    "attenuation",
+    "deltatime",
+    "interval",
+    "repetitions",
+    "type",
+    "wetonly"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/OctaveTuning": [
+    "tracks"
+   ]
+  },
+  "/Main.ssn/PadSet1.scn/SceneDescription.xml": {
+   "/SCENE": [],
+   "/SCENE/RESOURCE": [
+    "name",
+    "track",
+    "type"
+   ],
+   "/SCENE/PARAMS": [],
+   "/SCENE/PARAMS/TimeSignature": [
+    "beatsubdivisions",
+    "denominator",
+    "numerator"
+   ],
+   "/SCENE/PARAMS/OctaveTuning": [
+    "tracks"
+   ]
+  },
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Lower.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Upper1.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Upper2.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/Upper3.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/RTTracks.scn/SceneDescription.xml": {
+   "/SCENE": [],
+   "/SCENE/RESOURCE": [
+    "name",
+    "track",
+    "type"
+   ],
+   "/SCENE/PARAMS": [],
+   "/SCENE/PARAMS/TimeSignature": [
+    "beatsubdivisions",
+    "denominator",
+    "numerator"
+   ]
+  },
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/Main.ssn/SessionDescription.xml": {
+   "/SESSION": [
+    "maxscenes",
+    "maxtracks"
+   ],
+   "/SESSION/RESOURCE": [
+    "name",
+    "scenenum"
+   ],
+   "/SESSION/PARAMS": []
+  },
+  "/Main.ssn/KbdSet1.scn/Keyboard1.ksc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "complement",
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec"
+   ]
+  },
+  "/Main.ssn/KbdSet1.scn/SceneDescription.xml": {
+   "/SCENE": [],
+   "/SCENE/RESOURCE": [
+    "name",
+    "track",
+    "type"
+   ],
+   "/SCENE/PARAMS": [],
+   "/SCENE/PARAMS/OctaveTuning": [
+    "tracks"
+   ]
+  },
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Lower.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Upper1.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Upper2.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/Upper3.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/RTTracks.scn/SceneDescription.xml": {
+   "/SCENE": [],
+   "/SCENE/RESOURCE": [
+    "name",
+    "track",
+    "type"
+   ],
+   "/SCENE/PARAMS": [],
+   "/SCENE/PARAMS/TimeSignature": [
+    "beatsubdivisions",
+    "denominator",
+    "numerator"
+   ]
+  },
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/Main.ssn/SessionDescription.xml": {
+   "/SESSION": [
+    "maxscenes",
+    "maxtracks"
+   ],
+   "/SESSION/RESOURCE": [
+    "name",
+    "scenenum"
+   ],
+   "/SESSION/PARAMS": []
+  },
+  "/Main.ssn/KbdSet2.scn/Keyboard2.ksc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "complement",
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec"
+   ]
+  },
+  "/Main.ssn/KbdSet2.scn/SceneDescription.xml": {
+   "/SCENE": [],
+   "/SCENE/RESOURCE": [
+    "name",
+    "track",
+    "type"
+   ],
+   "/SCENE/PARAMS": [],
+   "/SCENE/PARAMS/OctaveTuning": [
+    "tracks"
+   ]
+  },
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Lower.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Upper1.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Upper2.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/Upper3.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/RTTracks.scn/SceneDescription.xml": {
+   "/SCENE": [],
+   "/SCENE/RESOURCE": [
+    "name",
+    "track",
+    "type"
+   ],
+   "/SCENE/PARAMS": [],
+   "/SCENE/PARAMS/TimeSignature": [
+    "beatsubdivisions",
+    "denominator",
+    "numerator"
+   ]
+  },
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/Main.ssn/SessionDescription.xml": {
+   "/SESSION": [
+    "maxscenes",
+    "maxtracks"
+   ],
+   "/SESSION/RESOURCE": [
+    "name",
+    "scenenum"
+   ],
+   "/SESSION/PARAMS": []
+  },
+  "/Main.ssn/KbdSet3.scn/Keyboard3.ksc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "complement",
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec"
+   ]
+  },
+  "/Main.ssn/KbdSet3.scn/SceneDescription.xml": {
+   "/SCENE": [],
+   "/SCENE/RESOURCE": [
+    "name",
+    "track",
+    "type"
+   ],
+   "/SCENE/PARAMS": [],
+   "/SCENE/PARAMS/OctaveTuning": [
+    "tracks"
+   ]
+  },
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Lower.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Upper1.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Upper2.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/Upper3.plc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec",
+    "sync"
+   ],
+   "/CLIP/PARAMS/Start": [
+    "fineSlide",
+    "measure"
+   ],
+   "/CLIP/PARAMS/EQSetting": [
+    "bypass",
+    "dryOff",
+    "highGain",
+    "lowGain",
+    "midFreq",
+    "midGain",
+    "trim"
+   ],
+   "/CLIP/PARAMS/Pitch": [
+    "transposition"
+   ],
+   "/CLIP/PARAMS/ReTrigger": [
+    "mode"
+   ]
+  },
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/RTTracks.scn/SceneDescription.xml": {
+   "/SCENE": [],
+   "/SCENE/RESOURCE": [
+    "name",
+    "track",
+    "type"
+   ],
+   "/SCENE/PARAMS": [],
+   "/SCENE/PARAMS/TimeSignature": [
+    "beatsubdivisions",
+    "denominator",
+    "numerator"
+   ]
+  },
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/Main.ssn/SessionDescription.xml": {
+   "/SESSION": [
+    "maxscenes",
+    "maxtracks"
+   ],
+   "/SESSION/RESOURCE": [
+    "name",
+    "scenenum"
+   ],
+   "/SESSION/PARAMS": []
+  },
+  "/Main.ssn/KbdSet4.scn/Keyboard4.ksc/ClipDescription.xml": {
+   "/CLIP": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/CLIP/RESOURCE": [
+    "complement",
+    "name"
+   ],
+   "/CLIP/PARAMS": [],
+   "/CLIP/PARAMS/Sync": [
+    "start",
+    "startrec"
+   ]
+  },
+  "/Main.ssn/KbdSet4.scn/SceneDescription.xml": {
+   "/SCENE": [],
+   "/SCENE/RESOURCE": [
+    "name",
+    "track",
+    "type"
+   ],
+   "/SCENE/PARAMS": [],
+   "/SCENE/PARAMS/OctaveTuning": [
+    "tracks"
+   ]
+  },
+  "/Main.ssn/SessionDescription.xml": {
+   "/SESSION": [
+    "maxscenes",
+    "maxtracks"
+   ],
+   "/SESSION/RESOURCE": [
+    "name",
+    "scenenum"
+   ],
+   "/SESSION/PARAMS": [],
+   "/SESSION/PARAMS/NextClips": [],
+   "/SESSION/PARAMS/NextScenes": []
+  },
+  "/StageDescription.xml": {
+   "/STAGE": [
+    "release",
+    "type",
+    "version"
+   ],
+   "/STAGE/RESOURCE": [
+    "mainsessionname"
+   ],
+   "/STAGE/PARAMS": [],
+   "/STAGE/PARAMS/Setupscene": [
+    "scene"
+   ],
+   "/STAGE/PARAMS/Tempo": [
+    "value"
+   ],
+   "/STAGE/PARAMS/Signature": [
+    "value"
+   ],
+   "/STAGE/PARAMS/Track1Params": [
+    "fxGroup",
+    "mute"
+   ],
+   "/STAGE/PARAMS/Track2Params": [
+    "fxGroup",
+    "mute"
+   ],
+   "/STAGE/PARAMS/Track3Params": [
+    "fxGroup",
+    "mute"
+   ],
+   "/STAGE/PARAMS/Track4Params": [
+    "fxGroup",
+    "mute"
+   ],
+   "/STAGE/PARAMS/Track5Params": [
+    "fxGroup",
+    "mute"
+   ],
+   "/STAGE/PARAMS/Track6Params": [
+    "fxGroup",
+    "mute"
+   ],
+   "/STAGE/PARAMS/Track7Params": [
+    "fxGroup",
+    "mute"
+   ],
+   "/STAGE/PARAMS/Track8Params": [
+    "fxGroup",
+    "mute"
+   ],
+   "/STAGE/PARAMS/Pad1Params": [
+    "mute",
+    "trackroute"
+   ],
+   "/STAGE/PARAMS/Pad2Params": [
+    "mute",
+    "trackroute"
+   ],
+   "/STAGE/PARAMS/Pad3Params": [
+    "mute",
+    "trackroute"
+   ],
+   "/STAGE/PARAMS/Pad4Params": [
+    "mute",
+    "trackroute"
+   ]
+  }
+ }
+}

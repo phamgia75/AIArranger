@@ -3,7 +3,7 @@
 - Branch: `research/ace-music-style-intelligence`, base `main` @ `0eb6d098409aee1710dd18a892782a79be630d49`.
 - Phase: 0 PARTIAL; Phase 1 L1 harness PARTIAL (E-11); P1 done (deterministic); P3 VERIFIED author-run (E-6, E-12); P2 PARTIAL. Execution model updated by Owner
   2026-12-14 07:28 (see MISSION): **current priority = native Pa5X Style structure (Phase 1 harness).**
-- Last done: Phase 1 L1 harness (E-11); P3 → native `.stg` (E-12); P2 tempo prior PASS, chord v4 FAIL on Rumba (E-13); chord v5 front end PASS on held-out #4 (E-14).
+- Last done: Phase 1 L1 harness (E-11); P3 → native `.stg` (E-12); P2 tempo prior PASS, chord v4 FAIL on Rumba (E-13); chord v5 front end PASS on held-out #4 (E-14). Owner said yes (2026-12-14) to the 3 strict checks in the product writer: branch feat/stg-writer-strict-preflight (ebe3b00, 236/240 tests, the 4 failures exist on main), not merged; and to an Owner-run L2 read of real files: LOCAL_L2_BRIEF.md + l2_inspect.py, waiting for the Owner's run.
 
 ## Key findings (detail in the linked docs)
 - No AIArranger-written Style has ever been loaded or played on a Pa5X (0 VERIFIED-hardware topics).
