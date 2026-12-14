@@ -21,7 +21,7 @@ tool or credential); review needs either reviewer access granted by the Owner or
   Open: license text must be re-read at the pinned HF revision; legal reading of §4.2/§4.3/§5.3.
 - Gate 0 exit: Owner reads the two docs; decision on ACE commercial posture (see STATE → decisions).
 
-## Phase 1 — Native Style Ground Truth — DESIGN DRAFTED: [PHASE1_TEST_DESIGN.md](PHASE1_TEST_DESIGN.md)
+## Phase 1 — Native Style Ground Truth — L1 harness PARTIAL 2026-12-14 ([results](results/PHASE1_HARNESS.md), [spec](PHASE1_STG_STRUCTURE_SPEC.md)); design: [PHASE1_TEST_DESIGN.md](PHASE1_TEST_DESIGN.md)
 Depends on: Phase 0. Reuse existing panative code and docs; no inference from other Korg lines.
 - 1.1 Close the top unknowns from the matrix §6 using only synthetic / rights-cleared data:
   chord table + Chord Variations 2-6 encoding, NTT/NTR/key-range/guitar values, Korg SysEx blocks,

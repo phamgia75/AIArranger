@@ -1,0 +1,12 @@
+{
+  "golden": {"cases": 3, "built": 3, "valid": 3, "decoded": 3, "equal": 3, "fixed_point": 3},
+  "random": {"cases": 500, "built": 500, "valid": 500, "decoded": 500, "equal": 500, "fixed_point": 500},
+  "tempo_precision_probe": {"cases": 200, "stage_tempo_matches_smf_tempo": 7, "fixed_point": 7},
+  "research_preflight_on_valid_inputs": {"cases": 503, "flagged": 129, "S1": 129},
+  "overlap_probe": {"cases": 200, "built": 200, "decoded": 0, "equal": 0, "refusals": {"decode failed: ambiguous: same-pitch note-on while the pitch is sounding": 200}},
+  "byte_mutation": {"cases": 10000, "validator_rejected": 8557, "decoder_rejected": 7169, "both_accepted": 1365, "both_accepted_semantics_changed": 96},
+  "semantic_mutants": {"cases": 12, "detected": 12},
+  "design_negatives": {"user-bank sound": "rejected (writer): native sound write hold", "missing Var1": "WRITTEN SILENTLY; research preflight: S1 Var1 missing", "same-key overlapping notes": "WRITTEN SILENTLY; research preflight: S2 Var1 role 1: pitch 40 re-struck at tick 50 while sounding", "element length 0": "rejected (canonical): invalid element meter, length, or CVs", "tempo 2 BPM": "rejected (canonical): invalid tempo, meter, or timebase", "tempo 1200 BPM": "rejected (canonical): invalid tempo, meter, or timebase", "meter 4/3": "rejected (canonical): invalid element meter", "meter 0/4": "rejected (canonical): invalid element meter", "CV2 request": "rejected (writer): native CV mapping unresolved", "chord following requested": "WRITTEN SILENTLY; research preflight: S3 Var1 role 1: chordFollow is set but cannot be written (NF-12A pending)"},
+  "design_negatives_summary": {"cases": 10, "rejected_by_repo": 7, "rejected_with_research_preflight": 10},
+  "loss_audit": {"identity": "dropped silently", "provenance": "dropped silently", "loopStart>0": "dropped silently", "event channel": "dropped silently", "track chordFollow/NTR/limits": "dropped silently", "referenceRoot/Chord": "dropped silently", "Sustain kind": "dropped silently", "tempo 3 decimals": "dropped silently", "second CV": "writer refuses: native CV mapping unresolved", "user bank sound": "writer refuses: native sound write hold", "unknown sound selection": "writer refuses: sound bank and program are unresolved", "keyswitch": "writer refuses: unsupported track event", "CC0 in events": "writer refuses: unsupported track event"}
+}

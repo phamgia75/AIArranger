@@ -1,9 +1,9 @@
 # STATE — updated 2026-12-14
 
 - Branch: `research/ace-music-style-intelligence`, base `main` @ `0eb6d098409aee1710dd18a892782a79be630d49`.
-- Phase: 0 PARTIAL; P1 done (deterministic); P3 groundwork PARTIAL; P2 PARTIAL. Execution model updated by Owner
+- Phase: 0 PARTIAL; Phase 1 L1 harness PARTIAL (E-11); P1 done (deterministic); P3 groundwork PARTIAL; P2 PARTIAL. Execution model updated by Owner
   2026-12-14 07:28 (see MISSION): **current priority = native Pa5X Style structure (Phase 1 harness).**
-- Last done: context files; build + CTest at base in cloud; Knowledge Matrix; ACE Music audit.
+- Last done: Phase 1 L1 harness (`.stg` spec, decoder, round trip, negatives, loss audit) — E-11.
 
 ## Key findings (detail in the linked docs)
 - No AIArranger-written Style has ever been loaded or played on a Pa5X (0 VERIFIED-hardware topics).
@@ -29,13 +29,14 @@ Phase 0 docs; Phase 1/2 test designs; LOCAL_ACE_BRIEF.md; P1 deterministic ABC�
 PARTIAL (E-6: element mapping not run; P2 timing must be ≲ 10 ms or ≥ 8 reps); P2 licence survey (E-7: no
 commercial-safe drum transcriber or chord model → Provider #0 deterministic); P2 dev set + baselines (E-8);
 chord v2 frozen, held-out #1 0.815 / held-out #2 0.929, v3 failed (E-9, E-10); beat needs a genre tempo prior.
+Phase 1 L1 harness (E-11): `.stg` spec from the code, research decoder, golden 3/3 + random 500/500 byte-exact round
+trip, mutants 12/12, fuzz clean; repo writer rejects 7/10 design negatives (F-5: missing Var1, same-key overlap,
+chord-follow request written silently) — research preflight closes them; adoption = product-team/Owner decision.
 
 ## Next action
-Priority 1 (Owner 07:28): Phase 1 native Style harness under `research/ace-music-style-intelligence/phase1-native/`:
-(a) spec of the `.stg` structure as the repo implements it, with file:line references and verification level;
-(b) research-only harness linked against the built repo libraries (no change to src/, include/, apps/,
-CMakeLists.txt or existing tests): synthetic golden fixtures → native writer → reader → exact semantic equality;
-negative fixtures → validator rejects; mutation check. L1 only. NATIVE_SOUND_WRITE_HOLD unchanged; no Pa5X action.
+Priority 1 remaining: (1) P3 element mapping → L1-valid `.stg` through `phase1-native` (P3 loops → Var1-4/Fill/Intro/End,
+PPQ 480 → 384), so Audio-to-Style output can land in a native file; (2) Owner-local L2 step later: decode real Pa5X
+files on the Mac with `phase1-native` (files stay private) — needs Owner go-ahead, not blocking.
 Then priority 2 (Audio-to-Style): per-genre floors in PHASE2_TEST_DESIGN before the next P2 run; ADR genre tempo
 prior; render-latency calibration; chord v4 (correlation scoring) on a new held-out #3; Spleeter / umxhq / Basic
 Pitch / in-house drum benchmarks; P3 element mapping into L1-valid `.stg` through the Phase 1 harness.
