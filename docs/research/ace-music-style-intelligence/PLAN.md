@@ -23,7 +23,7 @@ Depends on: Phase 0. Reuse existing panative code and docs; no inference from ot
 Acceptance thresholds written in `PHASE2_TEST_DESIGN.md` before any run.
 - P1 ABC-to-MIDI — deterministic path VERIFIED 2026-12-14 ([results](results/P1_ABC_TO_MIDI.md)); ACE part runs locally per [LOCAL_ACE_BRIEF.md](LOCAL_ACE_BRIEF.md). Original plan: deterministic ABC→MIDI path (ACE not required), plus ACE score-only only if license posture
   allows and compute exists. Measure structure preservation on synthetic ABC with known MIDI.
-- P2 Audio-to-Clean-MIDI: compare candidates (separation, transcription, drum transcription, beat/downbeat, chord)
+- P2 — candidate license survey done 2026-12-14 ([survey](PHASE2_P2_CANDIDATE_SURVEY.md)); benchmarks NOT STARTED. Original plan: Audio-to-Clean-MIDI: compare candidates (separation, transcription, drum transcription, beat/downbeat, chord)
   on audio rendered from known MIDI. Check each candidate's license first (e.g. SheetSage2 is CC BY-NC).
   Existing `src/aimt` (zero-ML) is the baseline.
 - P3 — groundwork PARTIAL 2026-12-14 ([results](results/P3_GROUNDWORK.md)): extraction, loopability, re-voicing and groove VERIFIED on synthetic data; element mapping + L1 waits for Phase 1 harness. Original plan: Style Pattern Generator: MIDI → normalized, loopable, chord-adaptable patterns → Style Elements.

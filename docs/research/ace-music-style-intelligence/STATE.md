@@ -29,6 +29,8 @@ Done 2026-12-14: Phase 1/2 test designs; LOCAL_ACE_BRIEF.md; P1 deterministic AB
 New requirement from P3: P2 onset timing error ≲ 10 ms, or ≥ 8 repetitions of the pattern.
 Waiting on: Owner's local Claude Code run of LOCAL_ACE_BRIEF (API billing) → results/local-ace/ on this branch;
 fold its RESULTS.md into EVIDENCE/STATE when it lands.
-Next in cloud: P2 candidate survey (separation, transcription, beat, chord): licenses and pinned versions first,
-no installs of unclear-license or non-commercial components; then the P2 synthetic test set.
+P2 survey done ([survey](PHASE2_P2_CANDIDATE_SURVEY.md)): no commercial-safe drum transcriber or chord model, so
+drums/chords go deterministic in-house (Provider #0) with ML as challengers.
+Next in cloud: P2 synthetic audio test set rendered from ground-truth MIDI (soundfont license to check first),
+then benchmark Provider #0 vs OK/OK† candidates (Spleeter, umxhq, Basic Pitch, beat_this, librosa).
 Owed: independent review of Phase 0 docs, test designs, P1 and P3 (author cannot self-approve).
