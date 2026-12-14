@@ -67,6 +67,16 @@ SONGS_HELDOUT6 = {
     'rumba': [(9, 'min'), (4, '7'), (9, 'min'), (4, '7'), (2, 'min'), (9, 'min'), (4, '7'), (9, 'min')],
 }
 TEMPO_SCALES_HELDOUT6 = [0.87, 1.22]
+# Held-out #7: made after separation, transcription and the end-to-end pipeline were frozen (results_septrans_dev.json,
+# e2e_audio_to_stg.py); keys, progressions and tempo scales not used before. Judged once for all three.
+SONGS_HELDOUT7 = {
+    'bolero': [(0, 'min'), (0, 'min'), (5, 'min'), (7, '7'), (0, 'min'), (5, 'min'), (7, '7'), (0, 'min')],
+    'slow_rock': [(10, 'maj'), (7, 'min'), (3, 'maj'), (5, '7'), (10, 'maj'), (2, 'min'), (3, 'maj'), (5, 'maj')],
+    'rumba': [(3, 'maj'), (10, '7'), (3, 'maj'), (10, '7'), (8, 'maj'), (3, 'maj'), (10, '7'), (3, 'maj')],
+}
+TEMPO_SCALES_HELDOUT7 = [0.93, 1.13]
+if __import__('os').environ.get('SET') == 'heldout7':
+    SONGS, TEMPO_SCALES = SONGS_HELDOUT7, TEMPO_SCALES_HELDOUT7
 if __import__('os').environ.get('SET') == 'heldout6':
     SONGS, TEMPO_SCALES = SONGS_HELDOUT6, TEMPO_SCALES_HELDOUT6
 if __import__('os').environ.get('SET') == 'heldout5':

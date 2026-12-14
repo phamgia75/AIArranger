@@ -1,0 +1,209 @@
+{
+ "set": "/home/claude/p2set",
+ "frozen": {
+  "sep": {
+   "margin": 1.0,
+   "cutoff": 250.0
+  },
+  "drum_inhouse": {
+   "delta": 0.2,
+   "thr": 0.5,
+   "latency_s": -0.021368930839003042
+  },
+  "aimt_latency_s": 0.007092000000000098,
+  "bp_bass": {
+   "onset": 0.5,
+   "frame": 0.3,
+   "latency_s": -0.007064278911565025
+  },
+  "pyin_latency_s": 0.009980925170065547
+ },
+ "songs": [
+  {
+   "name": "bolero_72",
+   "l1": {
+    "stage": "all",
+    "ok": true,
+    "message": ""
+   },
+   "tempo_err_pct": 0.30924479166666663,
+   "tonic_est": "A:min",
+   "tonic_true": "A:min",
+   "bars_used": 4,
+   "drum_f1": 0.8125000000000001,
+   "bass_f1": 0.5,
+   "chord_f1": 0.7272727272727273,
+   "notes_est": {
+    "drum": 19,
+    "bass": 5,
+    "chord": 14
+   },
+   "notes_ref": {
+    "drum": 13,
+    "bass": 3,
+    "chord": 8
+   }
+  },
+  {
+   "name": "bolero_83",
+   "l1": {
+    "stage": "all",
+    "ok": true,
+    "message": ""
+   },
+   "tempo_err_pct": 0.6694863253857032,
+   "tonic_est": "A:min",
+   "tonic_true": "A:min",
+   "bars_used": 4,
+   "drum_f1": 0.8125000000000001,
+   "bass_f1": 0.6666666666666666,
+   "chord_f1": 0.761904761904762,
+   "notes_est": {
+    "drum": 19,
+    "bass": 6,
+    "chord": 13
+   },
+   "notes_ref": {
+    "drum": 13,
+    "bass": 3,
+    "chord": 8
+   }
+  },
+  {
+   "name": "slow_rock_99",
+   "l1": {
+    "stage": "all",
+    "ok": true,
+    "message": ""
+   },
+   "tempo_err_pct": 0.38789335664335334,
+   "tonic_est": "G:maj",
+   "tonic_true": "G:maj",
+   "bars_used": 2,
+   "drum_f1": 0.8,
+   "bass_f1": 0.6666666666666666,
+   "chord_f1": 0.4166666666666667,
+   "notes_est": {
+    "drum": 24,
+    "bass": 6,
+    "chord": 12
+   },
+   "notes_ref": {
+    "drum": 16,
+    "bass": 3,
+    "chord": 36
+   }
+  },
+  {
+   "name": "slow_rock_114",
+   "l1": {
+    "stage": "all",
+    "ok": true,
+    "message": ""
+   },
+   "tempo_err_pct": 0.1311468263194568,
+   "tonic_est": "G:maj",
+   "tonic_true": "G:maj",
+   "bars_used": 2,
+   "drum_f1": 0.7368421052631579,
+   "bass_f1": 0.7499999999999999,
+   "chord_f1": 0.38297872340425526,
+   "notes_est": {
+    "drum": 22,
+    "bass": 5,
+    "chord": 11
+   },
+   "notes_ref": {
+    "drum": 16,
+    "bass": 3,
+    "chord": 36
+   }
+  },
+  {
+   "name": "rumba_104",
+   "l1": {
+    "stage": "all",
+    "ok": true,
+    "message": ""
+   },
+   "tempo_err_pct": 0.6159855769230769,
+   "tonic_est": "F:maj",
+   "tonic_true": "F:maj",
+   "bars_used": 3,
+   "drum_f1": 0.18181818181818182,
+   "bass_f1": 0.8,
+   "chord_f1": 0.8666666666666666,
+   "notes_est": {
+    "drum": 20,
+    "bass": 3,
+    "chord": 14
+   },
+   "notes_ref": {
+    "drum": 2,
+    "bass": 2,
+    "chord": 16
+   }
+  },
+  {
+   "name": "rumba_120",
+   "l1": {
+    "stage": "all",
+    "ok": true,
+    "message": ""
+   },
+   "tempo_err_pct": 1.7944521511097495,
+   "tonic_est": "F:maj",
+   "tonic_true": "F:maj",
+   "bars_used": 4,
+   "drum_f1": 0.18181818181818182,
+   "bass_f1": 0.6666666666666666,
+   "chord_f1": 0.8387096774193549,
+   "notes_est": {
+    "drum": 20,
+    "bass": 4,
+    "chord": 15
+   },
+   "notes_ref": {
+    "drum": 2,
+    "bass": 2,
+    "chord": 16
+   }
+  }
+ ],
+ "floors": {
+  "drum": 0.8,
+  "bass": 0.7,
+  "tempo_pct": 2.0
+ },
+ "l1_all_ok": true,
+ "tempo_ok": true,
+ "drum": {
+  "mean": 0.5875797448165869,
+  "worst_song": 0.18181818181818182,
+  "genre_means": {
+   "bolero": 0.8125000000000001,
+   "slow_rock": 0.7684210526315789,
+   "rumba": 0.18181818181818182
+  },
+  "pass": false
+ },
+ "bass": {
+  "mean": 0.6749999999999999,
+  "worst_song": 0.5,
+  "genre_means": {
+   "bolero": 0.5833333333333333,
+   "slow_rock": 0.7083333333333333,
+   "rumba": 0.7333333333333334
+  },
+  "pass": false
+ },
+ "chord": {
+  "mean": 0.6656998705557389,
+  "worst_song": 0.38297872340425526,
+  "genre_means": {
+   "bolero": 0.7445887445887447,
+   "slow_rock": 0.399822695035461,
+   "rumba": 0.8526881720430107
+  }
+ }
+}
