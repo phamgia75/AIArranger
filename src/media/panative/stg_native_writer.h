@@ -14,7 +14,11 @@ enum class StgBuildError {
     IncompatibleTemplate,
     MissingTarget,
     UnsupportedEvent,
-    ValidationFailed
+    ValidationFailed,
+    // Structural-builder strict checks (buildStructuralStg only): missing Var1, a same-pitch note re-struck while
+    // still sounding, or a track parameter set as Known that this writer cannot encode. The writer used to emit
+    // these silently (research finding F-5, docs/research/ace-music-style-intelligence/PHASE1_STG_STRUCTURE_SPEC.md).
+    StrictStructureRejected
 };
 struct StgBuildResult {
     StgBuildError error = StgBuildError::None;
@@ -32,6 +36,9 @@ struct StgBuildResult {
     StgTemplateCompatibilityReport templateCompatibility;
     bool ok() const { return error == StgBuildError::None; }
 };
+// Strict structural checks applied by buildStructuralStg before emitting. Returns one finding per problem
+// (empty = pass). Not applied by patchStgTemplate, whose NF-12A rules are unchanged.
+std::vector<std::string> strictStructuralFindings(const CanonicalStyle& style);
 StgBuildResult buildStructuralStg(const CanonicalStyle& style);
 // NF-12A Section 4: Strict fail-closed template compatibility enforcement and
 // NATIVE_SOUND_WRITE_HOLD are always enforced regardless of the legacy `strict` parameter.
