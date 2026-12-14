@@ -12,4 +12,6 @@
 | E-8 | 2026-12-14 | P2 synthetic dev set (6 songs) + Provider #0 baselines: beat F 0.981 with tempo hint (worst no-hint 0.660); chord majmin 0.741 < 0.75 (Bolero 0.50); render latency +10 ms median | this branch, `research/ace-music-style-intelligence/p2-audio-to-midi/` | [results](results/P2_BASELINES.md) — PARTIAL, below threshold for chords, author-run |
 | E-9 | 2026-12-14 | Chord Provider #0 v2 frozen on dev (0.940), held-out 0.815 mean but Rumba 0.61; beat no-hint held-out worst 0.405 | same dir, `chords_v2.py`, `results_p2_heldout.json` | [results](results/P2_BASELINES.md#update-2026-12-14-chord-provider-0-v2-and-held-out-check) — PARTIAL, author-run |
 
+| E-10 | 2026-12-14 | Chord v2 on held-out #2 (made after v2 was frozen): 0.929 majmin; v3 with 7th/dim templates failed (0.41) and is not adopted | same dir, `results_p2_heldout2.json` | [results](results/P2_BASELINES.md#chord-v3-attempt-and-held-out-2-2026-12-14) — author-run |
+
 Reviewer verdicts: none yet. Resource use: cloud session time only; no paid resources, no GPU; credit consumption not measurable from inside the session.

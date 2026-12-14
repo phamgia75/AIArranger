@@ -1,0 +1,78 @@
+{
+ "thresholds": {
+  "beat_f": 0.9,
+  "chord_majmin": 0.75
+ },
+ "songs": [
+  {
+   "name": "bolero_68",
+   "chord_v2_majmin_mix_est_beats": 0.7811387900355872,
+   "chord_v3_majmin_mix_est_beats": 0.12455516014234876,
+   "beat_f_tempo_hint": 0.9841269841269841,
+   "beat_f_no_hint": 0.6595744680851063,
+   "chord_majmin_mix_est_beats": 0.5,
+   "chord_majmin_mix_true_beats": 0.5,
+   "chord_majmin_harmonic_stems_true_beats": 0.5
+  },
+  {
+   "name": "bolero_79",
+   "chord_v2_majmin_mix_est_beats": 0.9030927835051547,
+   "chord_v3_majmin_mix_est_beats": 0.12371134020618557,
+   "beat_f_tempo_hint": 0.9841269841269841,
+   "beat_f_no_hint": 0.9841269841269841,
+   "chord_majmin_mix_est_beats": 0.5010309278350515,
+   "chord_majmin_mix_true_beats": 0.43711340206185567,
+   "chord_majmin_harmonic_stems_true_beats": 0.49896907216494846
+  },
+  {
+   "name": "slow_rock_94",
+   "chord_v2_majmin_mix_est_beats": 0.964110929853181,
+   "chord_v3_majmin_mix_est_beats": 0.7438825448613376,
+   "beat_f_tempo_hint": 0.9841269841269841,
+   "beat_f_no_hint": 0.9841269841269841,
+   "chord_majmin_mix_est_beats": 0.9037520391517129,
+   "chord_majmin_mix_true_beats": 0.9070146818923328,
+   "chord_majmin_harmonic_stems_true_beats": 0.9070146818923328
+  },
+  {
+   "name": "slow_rock_109",
+   "chord_v2_majmin_mix_est_beats": 0.9603024574669187,
+   "chord_v3_majmin_mix_est_beats": 0.7429111531190926,
+   "beat_f_tempo_hint": 0.9841269841269841,
+   "beat_f_no_hint": 0.9841269841269841,
+   "chord_majmin_mix_est_beats": 0.9017013232514177,
+   "chord_majmin_mix_true_beats": 0.9073724007561437,
+   "chord_majmin_harmonic_stems_true_beats": 0.9073724007561437
+  },
+  {
+   "name": "rumba_99",
+   "chord_v2_majmin_mix_est_beats": 0.987146529562982,
+   "chord_v3_majmin_mix_est_beats": 0.37017994858611825,
+   "beat_f_tempo_hint": 0.9841269841269841,
+   "beat_f_no_hint": 0.9841269841269841,
+   "chord_majmin_mix_est_beats": 0.8946015424164524,
+   "chord_majmin_mix_true_beats": 0.8431876606683805,
+   "chord_majmin_harmonic_stems_true_beats": 0.8097686375321337
+  },
+  {
+   "name": "rumba_114",
+   "chord_v2_majmin_mix_est_beats": 0.9791666666666666,
+   "chord_v3_majmin_mix_est_beats": 0.36607142857142855,
+   "beat_f_tempo_hint": 0.9508196721311475,
+   "beat_f_no_hint": 0.9508196721311475,
+   "chord_majmin_mix_est_beats": 0.8928571428571429,
+   "chord_majmin_mix_true_beats": 0.8482142857142857,
+   "chord_majmin_harmonic_stems_true_beats": 0.7886904761904762
+  }
+ ],
+ "summary": {
+  "chord_v2_majmin_mix_est_beats": 0.929159692848415,
+  "chord_v3_majmin_mix_est_beats": 0.4118852625810852,
+  "beat_f_tempo_hint": 0.9785757654610112,
+  "beat_f_no_hint": 0.9244836794540316,
+  "chord_majmin_mix_est_beats": 0.7656571625852963,
+  "chord_majmin_mix_true_beats": 0.7404837385154998,
+  "chord_majmin_harmonic_stems_true_beats": 0.7353025447560059,
+  "worst_beat_f_no_hint": 0.6595744680851063
+ }
+}

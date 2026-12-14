@@ -75,3 +75,20 @@ Next: diagnose the Rumba regression, then a per-genre floor in the design (propo
   theory not from tuning: add dom7 / min7 / maj7 / dim templates (scored, then reduced to majmin) and take the root
   from the transcribed bass line once P2 transcription exists. v3 must be judged on a **new** held-out set
   (held-out #2), since held-out #1 has now been looked at.
+
+### Chord v3 attempt and held-out #2 (2026-12-14)
+Held-out #2 was generated after held-out #1 was looked at (Bolero in D minor, Slow Rock in A, Rumba in C minor,
+tempi ×0.95 and ×1.1). v2 was frozen before held-out #2 existed, so v2's held-out #2 score is a clean check.
+
+| Chord majmin, mix, estimated beats | Dev | Held-out #1 | Held-out #2 |
+|---|---|---|---|
+| v1 per-beat triads | 0.741 | 0.747 | 0.766 |
+| v2 smoothed triads (frozen) | 0.940 | 0.815 | **0.929** (worst 0.78, Bolero 68) |
+| v3 + 7th/dim templates | 0.331 | 0.441 | 0.412 |
+
+- **v2 meets the ≥ 0.75 threshold on both held-out sets** (0.815 and 0.929). The weak spot is a Rumba progression
+  with a rootless D7 voicing (held-out #1, 0.61–0.68).
+- **v3 failed** and is not adopted. Cause: the chroma is log-compressed, so every pitch class carries some energy,
+  and 4-note templates then out-score 3-note templates under cosine similarity whatever is played (Am read as Fmaj7).
+  The fix is to score by correlation (mean-centred chroma and templates) so template size does not matter. That
+  would be v4, and it must be judged on a **new** held-out #3. Per the stop rules, it is not run in this session.

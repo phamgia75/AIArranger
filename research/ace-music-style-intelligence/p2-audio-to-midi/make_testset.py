@@ -28,6 +28,15 @@ SONGS_HELDOUT = {
     'rumba': [(7, 'min'), (2, '7'), (7, 'min'), (2, '7'), (0, 'min'), (7, 'min'), (2, '7'), (7, 'min')],
 }
 TEMPO_SCALES_HELDOUT = [0.9, 1.25]
+# Held-out #2: made after held-out #1 was looked at; for chord v3 (2026-12-14).
+SONGS_HELDOUT2 = {
+    'bolero': [(2, 'min'), (2, 'min'), (7, 'min'), (7, 'min'), (9, '7'), (9, '7'), (2, 'min'), (2, 'min')],
+    'slow_rock': [(9, 'maj'), (6, 'min'), (2, 'maj'), (4, '7'), (9, 'maj'), (1, 'min'), (2, 'maj'), (4, 'maj')],
+    'rumba': [(0, 'min'), (7, '7'), (0, 'min'), (7, '7'), (5, 'min'), (0, 'min'), (7, '7'), (0, 'min')],
+}
+TEMPO_SCALES_HELDOUT2 = [0.95, 1.1]
+if __import__('os').environ.get('SET') == 'heldout2':
+    SONGS, TEMPO_SCALES = SONGS_HELDOUT2, TEMPO_SCALES_HELDOUT2
 if __import__('os').environ.get('SET') == 'heldout':
     SONGS, TEMPO_SCALES = SONGS_HELDOUT, TEMPO_SCALES_HELDOUT
 OUT_PPQ = 960

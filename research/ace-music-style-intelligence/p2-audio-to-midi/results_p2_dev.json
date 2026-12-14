@@ -7,6 +7,7 @@
   {
    "name": "bolero_72",
    "chord_v2_majmin_mix_est_beats": 0.8445692883895131,
+   "chord_v3_majmin_mix_est_beats": 0.1254681647940075,
    "beat_f_tempo_hint": 0.9841269841269841,
    "beat_f_no_hint": 0.6595744680851063,
    "chord_majmin_mix_est_beats": 0.50187265917603,
@@ -16,6 +17,7 @@
   {
    "name": "bolero_83",
    "chord_v2_majmin_mix_est_beats": 0.8448275862068966,
+   "chord_v3_majmin_mix_est_beats": 0.125,
    "beat_f_tempo_hint": 0.9841269841269841,
    "beat_f_no_hint": 0.9841269841269841,
    "chord_majmin_mix_est_beats": 0.5668103448275862,
@@ -25,6 +27,7 @@
   {
    "name": "slow_rock_99",
    "chord_v2_majmin_mix_est_beats": 0.993127147766323,
+   "chord_v3_majmin_mix_est_beats": 0.7474226804123711,
    "beat_f_tempo_hint": 0.9841269841269841,
    "beat_f_no_hint": 0.9841269841269841,
    "chord_majmin_mix_est_beats": 0.9054982817869416,
@@ -34,6 +37,7 @@
   {
    "name": "slow_rock_114",
    "chord_v2_majmin_mix_est_beats": 0.9841897233201581,
+   "chord_v3_majmin_mix_est_beats": 0.7430830039525692,
    "beat_f_tempo_hint": 0.9841269841269841,
    "beat_f_no_hint": 0.9841269841269841,
    "chord_majmin_mix_est_beats": 0.8972332015810277,
@@ -43,6 +47,7 @@
   {
    "name": "rumba_104",
    "chord_v2_majmin_mix_est_beats": 0.9891891891891892,
+   "chord_v3_majmin_mix_est_beats": 0.12162162162162163,
    "beat_f_tempo_hint": 0.967741935483871,
    "beat_f_no_hint": 0.967741935483871,
    "chord_majmin_mix_est_beats": 0.8405405405405405,
@@ -52,6 +57,7 @@
   {
    "name": "rumba_120",
    "chord_v2_majmin_mix_est_beats": 0.984472049689441,
+   "chord_v3_majmin_mix_est_beats": 0.12111801242236025,
    "beat_f_tempo_hint": 0.9841269841269841,
    "beat_f_no_hint": 0.9841269841269841,
    "chord_majmin_mix_est_beats": 0.7360248447204969,
@@ -61,6 +67,7 @@
  ],
  "summary": {
   "chord_v2_majmin_mix_est_beats": 0.9400624974269203,
+  "chord_v3_majmin_mix_est_beats": 0.330618913867155,
   "beat_f_tempo_hint": 0.9813961426864651,
   "beat_f_no_hint": 0.9273040566794858,
   "chord_majmin_mix_est_beats": 0.7413299787721038,

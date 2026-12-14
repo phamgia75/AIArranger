@@ -96,7 +96,8 @@ def main(d, out):
         c_oracle_beats = chord_accuracy(chords(mix, sr, np.array(truth['beats'][1:])), truth['chords'], truth['duration'])
         c_harm = chord_accuracy(chords(harm, sr, np.array(truth['beats'][1:])), truth['chords'], truth['duration'])
         c_v2 = chord_accuracy(chords_v2.recognize(mix, sr, bt), truth['chords'], truth['duration'])
-        res['songs'].append({'name': name, 'chord_v2_majmin_mix_est_beats': c_v2, 'beat_f_tempo_hint': f_measure(bt, truth['beats']),
+        c_v3 = chord_accuracy(chords_v2.recognize(mix, sr, bt, 'v3'), truth['chords'], truth['duration'])
+        res['songs'].append({'name': name, 'chord_v2_majmin_mix_est_beats': c_v2, 'chord_v3_majmin_mix_est_beats': c_v3, 'beat_f_tempo_hint': f_measure(bt, truth['beats']),
                              'beat_f_no_hint': f_measure(bt_free, truth['beats']),
                              'chord_majmin_mix_est_beats': c_mix, 'chord_majmin_mix_true_beats': c_oracle_beats,
                              'chord_majmin_harmonic_stems_true_beats': c_harm})

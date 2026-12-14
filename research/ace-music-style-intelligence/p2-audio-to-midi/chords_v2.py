@@ -7,15 +7,31 @@ import numpy as np
 NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B']
 BASS_W = 0.0        # bass-root evidence: hurt on the dev set (kick energy, bass on the 5th), disabled
 CHANGE_COST = 0.05  # frozen 2026-12-14 from a 3x4 grid on the dev set, before the held-out run
-LABELS, TPL, ROOTS = [], [], []
-for r in range(12):
-    for q, ivs in (('maj', (0, 4, 7)), ('min', (0, 3, 7))):
-        v = np.zeros(12)
-        v[[(r + i) % 12 for i in ivs]] = 1
-        LABELS.append(f'{NAMES[r]}:{q}')
-        TPL.append(v / np.linalg.norm(v))
-        ROOTS.append(r)
-TPL = np.array(TPL)
+# v2 vocabulary: major/minor triads. v3 adds 7ths and the diminished triad, each reduced to major/minor by theory:
+# 7 and maj7 -> maj, m7 -> min, dim on r -> major on r-4 (a diminished triad is a dominant 7th without its root,
+# e.g. F#-A-C = D7 without D). Chosen from theory on 2026-12-14, not tuned on any test set.
+QUALITIES = {'v2': (('maj', (0, 4, 7)), ('min', (0, 3, 7))),
+             'v3': (('maj', (0, 4, 7)), ('min', (0, 3, 7)), ('7', (0, 4, 7, 10)), ('m7', (0, 3, 7, 10)),
+                    ('maj7', (0, 4, 7, 11)), ('dim', (0, 3, 6)))}
+VERSION = 'v2'
+
+
+def _reduce(r, q):
+    if q == 'dim':
+        return NAMES[(r - 4) % 12] + ':maj'
+    return NAMES[r] + (':min' if q in ('min', 'm7') else ':maj')
+
+
+def _vocab(version):
+    labels, tpl, roots = [], [], []
+    for r in range(12):
+        for q, ivs in QUALITIES[version]:
+            v = np.zeros(12)
+            v[[(r + i) % 12 for i in ivs]] = 1
+            labels.append(_reduce(r, q))
+            tpl.append(v / np.linalg.norm(v))
+            roots.append(r)
+    return labels, np.array(tpl), roots
 
 
 def _chroma_from_cqt(C, midi_lo):
@@ -25,7 +41,8 @@ def _chroma_from_cqt(C, midi_lo):
     return ch
 
 
-def recognize(y, sr, beat_times):
+def recognize(y, sr, beat_times, version=None):
+    LABELS, TPL, ROOTS = _vocab(version or VERSION)
     hop = 512
     lo = 28                                        # E1
     C = np.abs(librosa.cqt(y, sr=sr, hop_length=hop, fmin=librosa.midi_to_hz(lo), n_bins=72, bins_per_octave=12))
