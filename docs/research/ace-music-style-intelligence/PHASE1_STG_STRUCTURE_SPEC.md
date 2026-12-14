@@ -65,6 +65,12 @@ tempo beyond 2 decimals (see F-1).
   requests chord following (dropped). Research prototype `phase1-native/strict_preflight.{h,cpp}` (S1-S3) rejects all three
   with no false flags on 503 accepted inputs. Adopting it changes the product writer → Owner / product-team decision.
 
+Update 2026-12-14 (L2, [12 real files](results/PHASE1_L2_REAL_FILES.md)): F-4 overlaps occur in 11/12 real files,
+so they must be read, not refused; F-5 S2 is now a warning in the product branch (PR 113), S1 and S3 stay refusals.
+
 ## 7. Not known (UNVERIFIED, needs L2/L3 with Owner files on the Owner's machine)
+L2 (2026-12-14) answered where NTT, NTR, key range, wrap, retrigger and ORIGINAL_CHORD live and their value ranges
+(R-2), and that chord following is a Style-level bitmask (R-3); meanings of the bitmask, Loop -1/0 and the Korg SysEx
+blocks are still unknown.
 Real Pa5X-saved files differ (STAGE v2 r0, PadClip r3, selects at tick 24 — repo notes); Korg SysEx blocks; CV2-6
 encoding; NTT/Wrap/BassInv/GuitarMode encoding; real CHORD_TABLE semantics; how a Pa5X reacts to these files.

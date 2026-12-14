@@ -220,16 +220,19 @@ int main(int argc, char** argv) {
     }
     // 3. known-lossy probe: same-pitch overlapping notes (not counted as failures; measures ambiguity)
     {
-        Stats st; int overlapCases = 0; std::map<std::string, int> overlapRefused;
+        Stats st; int overlapCases = 0, overlapBytesFixed = 0; std::map<std::string, int> overlapRefused;
         for (int i = 0; i < 200; ++i) {
             auto g = randomStyle(rng, 1000 + i, true);
             if (!validateCanonicalStyle(g).empty()) continue;
             ++overlapCases;
             std::string diff;
-            roundTrip(g, st, &diff);
+            std::string bytes;
+            roundTrip(g, st, &diff, &bytes);
             if (diff.rfind("decode failed", 0) == 0) ++overlapRefused[diff];
+            // Durations of re-struck notes are ambiguous on one channel; the file itself must survive unchanged.
+            if (auto d = decodeStg(bytes); d.ok) { d.style.provenance = "decoded"; auto b2 = buildStructuralStg(d.style); if (b2.ok() && b2.bytes == bytes) ++overlapBytesFixed; }
         }
-        std::cout << "  \"overlap_probe\": {\"cases\": " << overlapCases << ", \"built\": " << st.built << ", \"decoded\": " << st.decoded << ", \"equal\": " << st.equal << ", \"refusals\": {";
+        std::cout << "  \"overlap_probe\": {\"cases\": " << overlapCases << ", \"built\": " << st.built << ", \"decoded\": " << st.decoded << ", \"equal\": " << st.equal << ", \"rewrite_byte_identical\": " << overlapBytesFixed << ", \"refusals\": {";
         bool first = true; for (auto& [k, v] : overlapRefused) { std::cout << (first ? "" : ", ") << "\"" << k << "\": " << v; first = false; }
         std::cout << "}},\n";
     }
@@ -289,7 +292,7 @@ int main(int argc, char** argv) {
     {
         CanonicalStyle g; std::string err; loadFixture(fixtureDir + "/bolero.txt", g, err);
         auto var1 = [](CanonicalStyle& s) -> CanonicalElement& { return s.elements[3]; };
-        int n = 0, rejected = 0, rejectedStrict = 0;
+        int n = 0, rejected = 0, rejectedStrict = 0, warned = 0;
         std::cout << "  \"design_negatives\": {";
         auto neg = [&](const char* what, std::function<void(CanonicalStyle&)> f) {
             CanonicalStyle m = g; f(m); ++n;
@@ -298,7 +301,9 @@ int main(int argc, char** argv) {
             if (!ve.empty()) verdict = "rejected (canonical): " + ve.front();
             else { auto b = buildStructuralStg(m); verdict = b.ok() ? "WRITTEN SILENTLY" : "rejected (writer): " + b.message; }
             if (verdict.rfind("rejected", 0) == 0) { ++rejected; ++rejectedStrict; }
-            else { const auto sp = research::phase1::strictPreflight(m); if (!sp.empty()) { ++rejectedStrict; verdict += "; research preflight: " + sp.front(); } else ++failures; }
+            else if (const auto sp = research::phase1::strictPreflight(m); !sp.empty()) { ++rejectedStrict; verdict += "; research preflight: " + sp.front(); }
+            else if (const auto sw = research::phase1::strictWarnings(m); !sw.empty()) { ++warned; verdict += "; research warning (normal Pa5X content per L2): " + sw.front(); }
+            else ++failures;
             std::cout << (n > 1 ? ", " : "") << "\"" << what << "\": \"" << verdict << "\"";
         };
         neg("user-bank sound", [&](auto& s) { auto& t = var1(s).cvs[0].tracks[0]; t.sound.bankMsb = 121; t.sound.bankLsb = 64; t.sound.isUserBank = true; });
@@ -313,7 +318,7 @@ int main(int argc, char** argv) {
         neg("CV2 request", [&](auto& s) { auto cv = var1(s).cvs[0]; cv.cvIndex = 2; var1(s).cvs.push_back(cv); });
         neg("chord following requested", [&](auto& s) { var1(s).cvs[0].tracks[0].chordFollow = {Knowledge::Known, 1}; });
         std::cout << "},\n";
-        std::cout << "  \"design_negatives_summary\": {\"cases\": " << n << ", \"rejected_by_repo\": " << rejected << ", \"rejected_with_research_preflight\": " << rejectedStrict << "},\n";
+        std::cout << "  \"design_negatives_summary\": {\"cases\": " << n << ", \"rejected_by_repo\": " << rejected << ", \"rejected_with_research_preflight\": " << rejectedStrict << ", \"accepted_with_warning\": " << warned << "},\n";
     }
     // 6. information-loss audit: set one canonical field, write, decode, see whether it survives
     {

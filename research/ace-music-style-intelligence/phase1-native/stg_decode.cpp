@@ -1,5 +1,7 @@
 #include "stg_decode.h"
 
+#include <deque>
+
 #include <cmath>
 #include <cstdlib>
 #include <algorithm>
@@ -190,7 +192,9 @@ DecodeResult decodeStg(const std::string& bytes) {
             CanonicalTrack tr;
             tr.role = int(role);
             int msb = -1, lsb = -1, pc = -1;
-            std::map<int, size_t> open;  // pitch -> index of the sounding note in tr.events
+            // pitch -> indices of sounding notes in tr.events, oldest first. Real Pa5X files re-strike a sounding pitch
+            // (L2: 11 of 12 files), so a note-off ends the oldest open note of that pitch (first in, first out).
+            std::map<int, std::deque<size_t>> open;
             for (size_t k = 0; k < smf.tracks.size(); ++k) {
                 for (const auto& [tick, ev] : smf.tracks[k]) {
                     const uint8_t s0 = uint8_t(ev[0]);
@@ -208,7 +212,6 @@ DecodeResult decodeStg(const std::string& bytes) {
                     }
                     if (k > 1) { r.notes.push_back("extra SMF track not represented (possible CV>1)"); continue; }
                     if (hi == 0x90 && d2 > 0) {
-                        if (open.count(d1)) return fail("ambiguous: same-pitch note-on while the pitch is sounding");
                         // Record the note at its note-on so same-tick order matches the SMF (and the writer's input order).
                         CanonicalEvent e;
                         e.kind = EventKind::Note;
@@ -216,15 +219,16 @@ DecodeResult decodeStg(const std::string& bytes) {
                         e.pitch = d1;
                         e.velocity = d2;
                         e.channel = 1;
-                        open[d1] = tr.events.size();
+                        open[d1].push_back(tr.events.size());
                         tr.events.push_back(e);
                     } else if (hi == 0x80 || (hi == 0x90 && d2 == 0)) {
                         auto it = open.find(d1);
-                        if (it == open.end()) return fail("note off without note on");
-                        auto& e = tr.events[it->second];
+                        if (it == open.end() || it->second.empty()) return fail("note off without note on");
+                        auto& e = tr.events[it->second.front()];
                         e.duration = int64_t(tick) - e.tick;
                         if (e.duration <= 0) return fail("zero-length note");
-                        open.erase(it);
+                        it->second.pop_front();
+                        if (it->second.empty()) open.erase(it);
                     } else if (hi == 0xb0) {
                         CanonicalEvent e;
                         e.kind = EventKind::ControlChange;
