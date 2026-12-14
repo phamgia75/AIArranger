@@ -37,8 +37,9 @@ chord-follow request written silently) — research preflight closes them; adopt
 Priority 1: P3 element mapping → `.stg` done (E-12). Owner said yes to both decisions: product writer checks in draft
 PR 113 (S2 is a warning after L2), and L2 on 12 real files is done (E-16, [results](results/PHASE1_L2_REAL_FILES.md)).
 Done: (1) research decoder accepts same-pitch overlaps; (2) research prototype that writes the per-track PadClip
-params NTT, NTR, KeyRange, WrapAroundDegree, ReTrigger, ORIGINAL_CHORD (E-17, L1 verified, L3 not done). Open: (3) Owner decision on chord following
-per Style vs per track (R-3) before writing it. Not merged; NF-12A, NATIVE_SOUND_WRITE_HOLD, Hardware Acceptance unchanged.
+params NTT, NTR, KeyRange, WrapAroundDegree, ReTrigger, ORIGINAL_CHORD (E-17, L1 verified, L3 not done). (3) Owner chose Style level for chord following (R-3, 14/12): canonical schema 2 adds a Style-level 18-bit mask,
+the writer refuses a set mask until the bits are verified; draft PR 114 stacked on PR 113, product test 237/241 (same
+4 pre-existing failures). Not merged; NF-12A, NATIVE_SOUND_WRITE_HOLD, Hardware Acceptance unchanged.
 Priority 2 (Audio-to-Style), next: (1) done 2026-12-14: chord v5 front end PASS on held-out #4 (E-14); (2) downbeat;
 (3) Spleeter / umxhq / Basic Pitch / in-house drum benchmarks; (4) P2 output → P3 → `.stg` end to end (synthetic).
 Beat tracking with the genre tempo prior already passes (E-13).

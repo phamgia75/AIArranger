@@ -52,5 +52,6 @@ mostly 6-8 (83 elements have 8).
    negatives: 9/10 refused, the overlap case is accepted with a warning.
 2. Research writer prototype for the per-track PadClip params in R-2, written only from Known canonical values,
    checked against the value ranges above, L1-validated; lifting check S3 field by field is a later product change.
-3. A decision on R-3 (chord following per Style vs per track) before any chord-follow write.
+3. R-3 decided by the Owner (14/12): Style level. Canonical schema 2 carries the mask (PR 114); writing it waits
+   until a Pa5X test shows what the bits mean.
 4. L3 on a Pa5X stays an Owner decision (Hardware Acceptance unchanged, NATIVE_SOUND_WRITE_HOLD unchanged).
