@@ -4,8 +4,10 @@ Usage: python3 -I baselines.py SET_DIR OUT_JSON"""
 import json
 import os
 import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import librosa
+import chords_v2
 import numpy as np
 
 NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B']
@@ -93,7 +95,8 @@ def main(d, out):
         c_mix = chord_accuracy(chords(mix, sr, bt), truth['chords'], truth['duration'])
         c_oracle_beats = chord_accuracy(chords(mix, sr, np.array(truth['beats'][1:])), truth['chords'], truth['duration'])
         c_harm = chord_accuracy(chords(harm, sr, np.array(truth['beats'][1:])), truth['chords'], truth['duration'])
-        res['songs'].append({'name': name, 'beat_f_tempo_hint': f_measure(bt, truth['beats']),
+        c_v2 = chord_accuracy(chords_v2.recognize(mix, sr, bt), truth['chords'], truth['duration'])
+        res['songs'].append({'name': name, 'chord_v2_majmin_mix_est_beats': c_v2, 'beat_f_tempo_hint': f_measure(bt, truth['beats']),
                              'beat_f_no_hint': f_measure(bt_free, truth['beats']),
                              'chord_majmin_mix_est_beats': c_mix, 'chord_majmin_mix_true_beats': c_oracle_beats,
                              'chord_majmin_harmonic_stems_true_beats': c_harm})

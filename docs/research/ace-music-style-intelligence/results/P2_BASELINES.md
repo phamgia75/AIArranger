@@ -35,3 +35,33 @@ Per genre (mix, estimated beats): Slow Rock 0.90 / 0.90, Rumba 0.84 / 0.74, **Bo
 ## Method note
 These six songs are now the development set. Fixes chosen by looking at them must be confirmed on a held-out set
 (different progressions, tempi and voicings) before a VERIFIED claim. Thresholds are not changed.
+
+## Update 2026-12-14: chord Provider #0 v2 and held-out check
+v2 (`chords_v2.py`): treble chroma (≥ C3) template match + Viterbi over beats with a change penalty. Two parameters
+were picked on a 3 × 4 grid on the dev set (bass-root weight 0, change cost 0.05), then **frozen before** a held-out
+set was generated: same three genres, new progressions (Bolero in E minor, Slow Rock in D, Rumba in G minor) and new
+tempi (×0.9 and ×1.25). The held-out set reuses the same drum/bass/chord patterns, so it is still optimistic.
+
+| Chord majmin, mix, estimated beats | Dev set (6) | Held-out (6) |
+|---|---|---|
+| v1 per-beat templates | 0.741 | 0.747 |
+| v2 smoothed (frozen) | 0.940 | **0.815** (meets ≥ 0.75 on the mean) |
+| v2 worst song | 0.84 (Bolero) | **0.61 (Rumba 130)** |
+
+| Beat F (±70 ms) | Dev | Held-out |
+|---|---|---|
+| librosa with tempo hint | 0.981 | 0.981 (worst 0.968) |
+| librosa, no hint | 0.927 (worst 0.660) | **0.778 (worst 0.405)** |
+
+Reading:
+- v2 fixes Bolero (0.50 → 0.81 on held-out) but makes Rumba worse than v1 on held-out (0.89 → 0.61–0.68).
+  The dev-to-held-out drop (0.94 → 0.81) is the overfitting the held-out split was there to expose. Chords stay
+  **PARTIAL**: the mean passes, but a per-genre floor is not met and the cause of the Rumba regression is not yet
+  understood.
+- Beat tracking without a tempo prior is not usable for these genres (tempo-octave errors on 3 of 12 songs).
+  A genre tempo prior is needed; since the user chooses the style family, this is a reasonable input, but it is a
+  design decision to record in an ADR.
+- Bass-root evidence made results worse in this simple form (kick-drum energy and bass playing the 5th). A bass
+  line from P2 transcription, not raw low-band chroma, is the better root signal; to test once transcription runs.
+Next: diagnose the Rumba regression, then a per-genre floor in the design (proposed: each genre ≥ 0.70) to be fixed
+**before** the next run; do not tune further against the held-out set.

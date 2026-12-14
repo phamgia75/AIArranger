@@ -32,7 +32,8 @@ fold its RESULTS.md into EVIDENCE/STATE when it lands.
 P2 survey done ([survey](PHASE2_P2_CANDIDATE_SURVEY.md)): no commercial-safe drum transcriber or chord model, so
 drums/chords go deterministic in-house (Provider #0) with ML as challengers.
 P2 dev set + first baselines done ([results](results/P2_BASELINES.md)): chords below threshold (Bolero 0.50).
-Next in cloud: chord Provider #0 v2 (bar/half-bar windows, Viterbi smoothing, bass-root weighting) on the dev set,
-then a held-out set (new progressions/tempi) for any VERIFIED claim; calibrate render latency; then downbeat,
-separation (Spleeter, umxhq) and transcription (Basic Pitch, in-house drums) benchmarks.
+Chord v2 frozen and run on held-out: mean 0.815 (meets), Rumba 0.61 (regression vs v1). Beat needs a genre tempo prior.
+Next in cloud: diagnose the Rumba chord regression; add a per-genre floor to the design BEFORE the next run;
+ADR for genre tempo prior; calibrate render latency; then downbeat, separation (Spleeter, umxhq) and
+transcription (Basic Pitch, in-house drums) benchmarks. Do not tune against the held-out set.
 Owed: independent review of Phase 0 docs, test designs, P1 and P3 (author cannot self-approve).

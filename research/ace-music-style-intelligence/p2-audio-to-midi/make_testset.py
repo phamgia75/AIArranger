@@ -21,6 +21,15 @@ SONGS = {
 }
 PROGRAMS = {'bolero': {'bass': 33, 'chord': 24}, 'slow_rock': {'bass': 33, 'chord': 0}, 'rumba': {'bass': 32, 'chord': 0}}
 TEMPO_SCALES = [1.0, 1.15]
+# Held-out set: progressions and tempi never looked at while developing (use SET=heldout).
+SONGS_HELDOUT = {
+    'bolero': [(4, 'min'), (4, 'min'), (9, 'min'), (9, 'min'), (11, '7'), (11, '7'), (4, 'min'), (11, '7')],
+    'slow_rock': [(2, 'maj'), (11, 'min'), (7, 'maj'), (9, '7'), (2, 'maj'), (6, 'min'), (7, 'maj'), (9, 'maj')],
+    'rumba': [(7, 'min'), (2, '7'), (7, 'min'), (2, '7'), (0, 'min'), (7, 'min'), (2, '7'), (7, 'min')],
+}
+TEMPO_SCALES_HELDOUT = [0.9, 1.25]
+if __import__('os').environ.get('SET') == 'heldout':
+    SONGS, TEMPO_SCALES = SONGS_HELDOUT, TEMPO_SCALES_HELDOUT
 OUT_PPQ = 960
 
 
