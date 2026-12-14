@@ -1,4 +1,5 @@
 #include "stg_decode.h"
+#include "track_params.h"
 
 #include <deque>
 
@@ -191,6 +192,7 @@ DecodeResult decodeStg(const std::string& bytes) {
             st.ppqn = smf.division;
             CanonicalTrack tr;
             tr.role = int(role);
+            if (std::string perr; !readTrackParams(child(*pad, "ClipDescription.xml")->payload, tr, perr)) return fail("track params: " + perr);
             int msb = -1, lsb = -1, pc = -1;
             // pitch -> indices of sounding notes in tr.events, oldest first. Real Pa5X files re-strike a sounding pitch
             // (L2: 11 of 12 files), so a note-off ends the oldest open note of that pitch (first in, first out).
