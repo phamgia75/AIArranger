@@ -1,0 +1,288 @@
+{
+ "mode": "dev",
+ "pool": [
+  "/home/claude/p2set",
+  "/home/claude/p2set_heldout",
+  "/home/claude/p2set_heldout2",
+  "/home/claude/p2set_heldout3",
+  "/home/claude/p2set_heldout4",
+  "/home/claude/p2set_heldout5"
+ ],
+ "grid": [
+  {
+   "cfg": {
+    "half_lock": false,
+    "bass_w": 0.0
+   },
+   "worst": 0.6261980830670927,
+   "mean": 0.8934061681695309
+  },
+  {
+   "cfg": {
+    "half_lock": false,
+    "bass_w": 0.1
+   },
+   "worst": 0.6261980830670927,
+   "mean": 0.9037880596163527
+  },
+  {
+   "cfg": {
+    "half_lock": false,
+    "bass_w": 0.2
+   },
+   "worst": 0.6261980830670927,
+   "mean": 0.8910178624336927
+  },
+  {
+   "cfg": {
+    "half_lock": false,
+    "bass_w": 0.4
+   },
+   "worst": 0.5357142857142857,
+   "mean": 0.8382101787317202
+  },
+  {
+   "cfg": {
+    "half_lock": true,
+    "bass_w": 0.0
+   },
+   "worst": 0.6228710462287105,
+   "mean": 0.9087475774222256
+  },
+  {
+   "cfg": {
+    "half_lock": true,
+    "bass_w": 0.1
+   },
+   "worst": 0.6228710462287105,
+   "mean": 0.9208017643455721
+  },
+  {
+   "cfg": {
+    "half_lock": true,
+    "bass_w": 0.2
+   },
+   "worst": 0.6228710462287105,
+   "mean": 0.9122904639803365
+  },
+  {
+   "cfg": {
+    "half_lock": true,
+    "bass_w": 0.4
+   },
+   "worst": 0.6261980830670927,
+   "mean": 0.8999628002951496
+  }
+ ],
+ "chosen": {
+  "half_lock": false,
+  "bass_w": 0.1
+ },
+ "songs": [
+  {
+   "name": "p2set/bolero_72",
+   "chord_v6": 0.9063670411985019,
+   "chord_v5": 0.9363295880149812
+  },
+  {
+   "name": "p2set/bolero_83",
+   "chord_v6": 0.9396551724137931,
+   "chord_v5": 0.9698275862068966
+  },
+  {
+   "name": "p2set/slow_rock_99",
+   "chord_v6": 0.9982817869415808,
+   "chord_v5": 0.9982817869415808
+  },
+  {
+   "name": "p2set/slow_rock_114",
+   "chord_v6": 0.9980237154150198,
+   "chord_v5": 0.9980237154150198
+  },
+  {
+   "name": "p2set/rumba_104",
+   "chord_v6": 0.9972972972972973,
+   "chord_v5": 0.9972972972972973
+  },
+  {
+   "name": "p2set/rumba_120",
+   "chord_v6": 0.9968944099378882,
+   "chord_v5": 0.9968944099378882
+  },
+  {
+   "name": "p2set_heldout/bolero_65",
+   "chord_v6": 0.7807757166947723,
+   "chord_v5": 0.8431703204047217
+  },
+  {
+   "name": "p2set_heldout/bolero_90",
+   "chord_v6": 0.9344262295081968,
+   "chord_v5": 0.9672131147540983
+  },
+  {
+   "name": "p2set_heldout/slow_rock_89",
+   "chord_v6": 0.9675425038639877,
+   "chord_v5": 1.0
+  },
+  {
+   "name": "p2set_heldout/slow_rock_124",
+   "chord_v6": 0.9678111587982833,
+   "chord_v5": 0.9978540772532188
+  },
+  {
+   "name": "p2set_heldout/rumba_94",
+   "chord_v6": 0.683698296836983,
+   "chord_v5": 0.6520681265206812
+  },
+  {
+   "name": "p2set_heldout/rumba_130",
+   "chord_v6": 0.6891891891891891,
+   "chord_v5": 0.6587837837837838
+  },
+  {
+   "name": "p2set_heldout2/bolero_68",
+   "chord_v6": 0.9039145907473309,
+   "chord_v5": 0.7188612099644128
+  },
+  {
+   "name": "p2set_heldout2/bolero_79",
+   "chord_v6": 0.9072164948453608,
+   "chord_v5": 0.7195876288659794
+  },
+  {
+   "name": "p2set_heldout2/slow_rock_94",
+   "chord_v6": 0.965742251223491,
+   "chord_v5": 0.965742251223491
+  },
+  {
+   "name": "p2set_heldout2/slow_rock_109",
+   "chord_v6": 0.9697542533081286,
+   "chord_v5": 0.9697542533081286
+  },
+  {
+   "name": "p2set_heldout2/rumba_99",
+   "chord_v6": 0.9974293059125964,
+   "chord_v5": 0.9974293059125964
+  },
+  {
+   "name": "p2set_heldout2/rumba_114",
+   "chord_v6": 0.9970238095238095,
+   "chord_v5": 0.9970238095238095
+  },
+  {
+   "name": "p2set_heldout3/bolero_61",
+   "chord_v6": 0.8757961783439491,
+   "chord_v5": 0.8439490445859873
+  },
+  {
+   "name": "p2set_heldout3/bolero_86",
+   "chord_v6": 0.9370786516853933,
+   "chord_v5": 0.9370786516853933
+  },
+  {
+   "name": "p2set_heldout3/slow_rock_84",
+   "chord_v6": 1.0,
+   "chord_v5": 1.0
+  },
+  {
+   "name": "p2set_heldout3/slow_rock_119",
+   "chord_v6": 0.9979381443298969,
+   "chord_v5": 0.9979381443298969
+  },
+  {
+   "name": "p2set_heldout3/rumba_88",
+   "chord_v6": 1.0,
+   "chord_v5": 1.0
+  },
+  {
+   "name": "p2set_heldout3/rumba_125",
+   "chord_v6": 0.814935064935065,
+   "chord_v5": 0.814935064935065
+  },
+  {
+   "name": "p2set_heldout4/bolero_58",
+   "chord_v6": 0.8125937031484258,
+   "chord_v5": 0.8125937031484258
+  },
+  {
+   "name": "p2set_heldout4/bolero_76",
+   "chord_v6": 0.8149606299212598,
+   "chord_v5": 0.8149606299212598
+  },
+  {
+   "name": "p2set_heldout4/slow_rock_79",
+   "chord_v6": 0.9697802197802198,
+   "chord_v5": 0.9697802197802198
+  },
+  {
+   "name": "p2set_heldout4/slow_rock_104",
+   "chord_v6": 0.9657657657657658,
+   "chord_v5": 0.9657657657657658
+  },
+  {
+   "name": "p2set_heldout4/rumba_83",
+   "chord_v6": 0.9978354978354979,
+   "chord_v5": 0.9978354978354979
+  },
+  {
+   "name": "p2set_heldout4/rumba_109",
+   "chord_v6": 0.9971590909090909,
+   "chord_v5": 0.8721590909090909
+  },
+  {
+   "name": "p2set_heldout5/bolero_66",
+   "chord_v6": 0.75,
+   "chord_v5": 0.75
+  },
+  {
+   "name": "p2set_heldout5/bolero_85",
+   "chord_v6": 0.75,
+   "chord_v5": 0.75
+  },
+  {
+   "name": "p2set_heldout5/slow_rock_91",
+   "chord_v6": 0.9984202211690363,
+   "chord_v5": 0.9984202211690363
+  },
+  {
+   "name": "p2set_heldout5/slow_rock_117",
+   "chord_v6": 1.0,
+   "chord_v5": 1.0
+  },
+  {
+   "name": "p2set_heldout5/rumba_96",
+   "chord_v6": 0.6268656716417911,
+   "chord_v5": 0.6268656716417911
+  },
+  {
+   "name": "p2set_heldout5/rumba_123",
+   "chord_v6": 0.6261980830670927,
+   "chord_v5": 0.6261980830670927
+  }
+ ],
+ "floors": {
+  "mean": 0.75,
+  "genre_mean": 0.75,
+  "song": 0.65
+ },
+ "chord_v6": {
+  "mean": 0.9037880596163527,
+  "worst_song": 0.6261980830670927,
+  "genre_means": {
+   "bolero": 0.8593987007089153,
+   "slow_rock": 0.9832550017162842,
+   "rumba": 0.8687104764238586
+  },
+  "pass": false
+ },
+ "chord_v5": {
+  "mean": 0.8934061681695309,
+  "worst_song": 0.6261980830670927,
+  "genre_means": {
+   "bolero": 0.8386309564626796,
+   "slow_rock": 0.9884633695988633,
+   "rumba": 0.8531241784470497
+  },
+  "pass": false
+ }
+}

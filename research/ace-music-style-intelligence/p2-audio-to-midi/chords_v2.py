@@ -53,8 +53,26 @@ HPSS_MARGIN_V5 = 0      # frozen from dev grid (results_p2v5_dev.json): HPSS did
 TREBLE_LO_V5 = 52       # E3: frozen from dev grid
 
 
-def recognize(y, sr, beat_times, version=None, change_cost=None, hpss_margin=None, treble_lo=None):
+# v6 (2026-12-14, after v5 failed held-out #5 on rootless dominants): v5's front end plus bass-root evidence (bass
+# chroma E1..D#3 at the template root, weight bass_w) and an optional half-bar lock (changes only on beats 1 and 3 of
+# the bar, from the frozen downbeat phase). Chosen per PHASE2_TEST_DESIGN.md "Chord v6 protocol".
+BASS_W_V6 = None        # set when frozen
+HALF_LOCK_V6 = None     # set when frozen
+
+
+def recognize(y, sr, beat_times, version=None, change_cost=None, hpss_margin=None, treble_lo=None,
+              bass_w=None, half_lock=None, downbeat_phase=None):
     version = version or VERSION
+    if version == 'v6':
+        bw = bass_w if bass_w is not None else BASS_W_V6
+        hl = half_lock if half_lock is not None else HALF_LOCK_V6
+        allowed = None
+        if hl:
+            if downbeat_phase is None:
+                raise ValueError('half-bar lock needs the downbeat phase')
+            allowed = [(i - downbeat_phase) % 2 == 0 for i in range(len(beat_times))]
+        return _recognize(y, sr, beat_times, 'v4', change_cost, TREBLE_LO_V5, bass_w=bw, change_allowed=allowed,
+                          bass_hi=TREBLE_LO_V5)
     if version == 'v5':
         margin = hpss_margin if hpss_margin is not None else HPSS_MARGIN_V5
         if margin:
@@ -63,7 +81,7 @@ def recognize(y, sr, beat_times, version=None, change_cost=None, hpss_margin=Non
     return _recognize(y, sr, beat_times, version, change_cost, 48)
 
 
-def _recognize(y, sr, beat_times, version, change_cost, treble_lo):
+def _recognize(y, sr, beat_times, version, change_cost, treble_lo, bass_w=None, change_allowed=None, bass_hi=None):
     LABELS, TPL, ROOTS = _vocab(version)
     if version == 'v4':
         TPL = TPL - TPL.mean(axis=1, keepdims=True)
@@ -73,7 +91,7 @@ def _recognize(y, sr, beat_times, version, change_cost, treble_lo):
     lo = 28                                        # E1
     C = np.abs(librosa.cqt(y, sr=sr, hop_length=hop, fmin=librosa.midi_to_hz(lo), n_bins=72, bins_per_octave=12))
     C = np.log1p(10 * C)
-    bass = _chroma_from_cqt(C[:20], lo)            # E1..B2
+    bass = _chroma_from_cqt(C[:(bass_hi or 48) - lo], lo)   # E1..B2 (v2-v5) or E1..D#3 (v6)
     treb = _chroma_from_cqt(C[treble_lo - lo:], treble_lo)   # C3 (48) and up unless the v5 front end moves it
     frames = librosa.time_to_frames(beat_times, sr=sr, hop_length=hop)
     bs = librosa.util.sync(bass, frames, aggregate=np.mean)
@@ -84,12 +102,16 @@ def _recognize(y, sr, beat_times, version, change_cost, treble_lo):
         t = ts[:, k] - (ts[:, k].mean() if version == 'v4' else 0.0)
         t = t / (np.linalg.norm(t) + 1e-9)
         b = bs[:, k] / (bs[:, k].max() + 1e-9)
-        score[k] = TPL @ t + BASS_W * b[ROOTS]
+        score[k] = TPL @ t + (BASS_W if bass_w is None else bass_w) * b[ROOTS]
     acc = score[0].copy()
     back = np.zeros((n, len(LABELS)), dtype=int)
     for k in range(1, n):
         stay = acc
         best = acc.max() - cost
+        if change_allowed is not None and not change_allowed[k - 1]:   # segment k starts at beat k-1
+            back[k] = np.arange(len(LABELS))
+            acc = stay + score[k]
+            continue
         back[k] = np.where(stay >= best, np.arange(len(LABELS)), acc.argmax())
         acc = np.maximum(stay, best) + score[k]
     path = [int(acc.argmax())]

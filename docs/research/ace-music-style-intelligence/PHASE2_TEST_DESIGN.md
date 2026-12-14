@@ -65,6 +65,12 @@ Ground truth: multitrack MIDI rendered to audio with a free, license-clean Sound
   highest mean, then grid order (lock off before on, smaller `bass_w` first). Frozen and committed with the definition
   of held-out #6 (keys, progressions and tempo scales not used before), generated after that commit, judged once
   with the chord floors above. No re-tuning after held-out #6.
+  *Amended 2026-12-14, before held-out #6 was defined:* the first grid (bass_w × lock, 8 configs,
+  `results_chord_v6_dev.json`) left the worst pool song at 0.626, so neither cue fixes the failure. Seen on the pool
+  (dev data): in the A7 bars the piano's 3rd harmonic of C# lands on G#, so C#-E-G# (C# minor) outscores A7. Added
+  candidate: harmonic-aware templates, each chord note also voting for its harmonics 2-5 (octave, 12th, 2nd octave,
+  major 17th) with weights s, s², s³, s⁴, s in {0, 0.4, 0.6, 0.8} (0 = v5 templates). Second grid: s × bass_w
+  {0, 0.1, 0.2} × lock {off, half-bar}; same pool, same rule; tie order s ascending, then lock, then bass_w.
 
 ## P3 — Style pattern generator
 Input: clean MIDI (from P1/P2 ground truth, not from P2 output, so P3 is tested in isolation).
