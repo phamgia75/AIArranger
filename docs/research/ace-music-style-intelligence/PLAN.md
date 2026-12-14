@@ -21,7 +21,7 @@ Depends on: Phase 0. Reuse existing panative code and docs; no inference from ot
 
 ## Phase 2 — Isolated prototypes — DESIGN DRAFTED, thresholds fixed: [PHASE2_TEST_DESIGN.md](PHASE2_TEST_DESIGN.md)
 Acceptance thresholds written in `PHASE2_TEST_DESIGN.md` before any run.
-- P1 ABC-to-MIDI: deterministic ABC→MIDI path (ACE not required), plus ACE score-only only if license posture
+- P1 ABC-to-MIDI — deterministic path VERIFIED 2026-12-14 ([results](results/P1_ABC_TO_MIDI.md)); ACE part runs locally per [LOCAL_ACE_BRIEF.md](LOCAL_ACE_BRIEF.md). Original plan: deterministic ABC→MIDI path (ACE not required), plus ACE score-only only if license posture
   allows and compute exists. Measure structure preservation on synthetic ABC with known MIDI.
 - P2 Audio-to-Clean-MIDI: compare candidates (separation, transcription, drum transcription, beat/downbeat, chord)
   on audio rendered from known MIDI. Check each candidate's license first (e.g. SheetSage2 is CC BY-NC).

@@ -1,0 +1,65 @@
+{
+ "notes": [
+  {
+   "pitch": 56,
+   "start": 1.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 61,
+   "start": 3.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 73,
+   "start": 5.0,
+   "dur": 1.5
+  },
+  {
+   "pitch": 69,
+   "start": 6.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 67,
+   "start": 7.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 74,
+   "start": 7.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 64,
+   "start": 8.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 65,
+   "start": 9.0,
+   "dur": 1.0
+  }
+ ],
+ "chords": [
+  [
+   0.0,
+   "Am"
+  ],
+  [
+   3.0,
+   "G7"
+  ],
+  [
+   6.0,
+   "D/F#"
+  ],
+  [
+   9.0,
+   "Gm"
+  ]
+ ],
+ "meter": "6/8",
+ "repeat": false,
+ "key_change": false
+}

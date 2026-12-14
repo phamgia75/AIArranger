@@ -1,0 +1,192 @@
+{
+ "notes": [
+  {
+   "pitch": 68,
+   "start": 0.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 66,
+   "start": 0.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 63,
+   "start": 1.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 80,
+   "start": 5.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 65,
+   "start": 7.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 81,
+   "start": 7.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 76,
+   "start": 9.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 56,
+   "start": 10.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 68,
+   "start": 10.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 76,
+   "start": 12.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 80,
+   "start": 12.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 79,
+   "start": 15.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 56,
+   "start": 16.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 60,
+   "start": 18.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 66,
+   "start": 18.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 80,
+   "start": 19.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 70,
+   "start": 20.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 66,
+   "start": 20.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 77,
+   "start": 22.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 73,
+   "start": 23.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 81,
+   "start": 24.0,
+   "dur": 1.5
+  },
+  {
+   "pitch": 55,
+   "start": 26.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 57,
+   "start": 28.0,
+   "dur": 2.5
+  },
+  {
+   "pitch": 65,
+   "start": 30.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 78,
+   "start": 31.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 58,
+   "start": 34.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 73,
+   "start": 35.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 80,
+   "start": 37.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 56,
+   "start": 37.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 76,
+   "start": 39.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 59,
+   "start": 40.5,
+   "dur": 0.5
+  }
+ ],
+ "chords": [
+  [
+   0.0,
+   "F"
+  ],
+  [
+   6.0,
+   "Bdim"
+  ],
+  [
+   12.0,
+   "Cmaj7"
+  ],
+  [
+   18.0,
+   "Bb"
+  ],
+  [
+   24.0,
+   "Dm"
+  ],
+  [
+   30.0,
+   "Esus4"
+  ],
+  [
+   36.0,
+   "Gm"
+  ]
+ ],
+ "meter": "12/8",
+ "repeat": false,
+ "key_change": false
+}

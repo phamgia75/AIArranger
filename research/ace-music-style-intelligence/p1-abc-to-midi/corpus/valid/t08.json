@@ -1,0 +1,192 @@
+{
+ "notes": [
+  {
+   "pitch": 68,
+   "start": 0.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 59,
+   "start": 1.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 74,
+   "start": 2.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 73,
+   "start": 3.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 69,
+   "start": 6.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 72,
+   "start": 8.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 81,
+   "start": 9.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 64,
+   "start": 9.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 58,
+   "start": 11.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 67,
+   "start": 12.0,
+   "dur": 1.5
+  },
+  {
+   "pitch": 57,
+   "start": 14.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 57,
+   "start": 15.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 61,
+   "start": 16.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 69,
+   "start": 17.0,
+   "dur": 1.5
+  },
+  {
+   "pitch": 72,
+   "start": 19.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 81,
+   "start": 21.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 65,
+   "start": 22.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 73,
+   "start": 23.0,
+   "dur": 1.5
+  },
+  {
+   "pitch": 60,
+   "start": 24.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 67,
+   "start": 25.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 80,
+   "start": 26.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 64,
+   "start": 27.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 66,
+   "start": 29.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 56,
+   "start": 30.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 62,
+   "start": 33.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 64,
+   "start": 33.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 61,
+   "start": 37.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 81,
+   "start": 38.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 65,
+   "start": 38.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 56,
+   "start": 39.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 79,
+   "start": 41.0,
+   "dur": 1.0
+  }
+ ],
+ "chords": [
+  [
+   0.0,
+   "Gm"
+  ],
+  [
+   6.0,
+   "G7"
+  ],
+  [
+   12.0,
+   "Cmaj7"
+  ],
+  [
+   18.0,
+   "E7"
+  ],
+  [
+   24.0,
+   "C"
+  ],
+  [
+   30.0,
+   "Em"
+  ],
+  [
+   36.0,
+   "Cmaj7"
+  ]
+ ],
+ "meter": "12/8",
+ "repeat": false,
+ "key_change": false
+}

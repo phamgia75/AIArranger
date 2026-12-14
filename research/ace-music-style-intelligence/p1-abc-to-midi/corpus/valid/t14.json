@@ -1,0 +1,80 @@
+{
+ "notes": [
+  {
+   "pitch": 70,
+   "start": 0.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 63,
+   "start": 0.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 72,
+   "start": 2.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 58,
+   "start": 2.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 68,
+   "start": 3.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 72,
+   "start": 4.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 57,
+   "start": 5.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 61,
+   "start": 6.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 72,
+   "start": 8.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 65,
+   "start": 10.0,
+   "dur": 1.5
+  },
+  {
+   "pitch": 70,
+   "start": 11.5,
+   "dur": 0.5
+  }
+ ],
+ "chords": [
+  [
+   0.0,
+   "Em"
+  ],
+  [
+   3.0,
+   "E7"
+  ],
+  [
+   6.0,
+   "E7"
+  ],
+  [
+   9.0,
+   "D/F#"
+  ]
+ ],
+ "meter": "3/4",
+ "repeat": false,
+ "key_change": true
+}

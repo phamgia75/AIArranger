@@ -1,0 +1,112 @@
+{
+ "notes": [
+  {
+   "pitch": 74,
+   "start": 0.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 61,
+   "start": 1.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 64,
+   "start": 1.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 75,
+   "start": 4.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 55,
+   "start": 6.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 74,
+   "start": 7.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 60,
+   "start": 7.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 70,
+   "start": 10.0,
+   "dur": 1.5
+  },
+  {
+   "pitch": 57,
+   "start": 11.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 58,
+   "start": 12.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 60,
+   "start": 13.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 81,
+   "start": 15.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 58,
+   "start": 16.0,
+   "dur": 3.0
+  },
+  {
+   "pitch": 73,
+   "start": 19.0,
+   "dur": 1.5
+  },
+  {
+   "pitch": 71,
+   "start": 20.5,
+   "dur": 0.5
+  }
+ ],
+ "chords": [
+  [
+   0.0,
+   "Dm"
+  ],
+  [
+   3.0,
+   "C"
+  ],
+  [
+   6.0,
+   "Bb"
+  ],
+  [
+   9.0,
+   "C"
+  ],
+  [
+   12.0,
+   "Gm"
+  ],
+  [
+   15.0,
+   "E7"
+  ],
+  [
+   18.0,
+   "Gm"
+  ]
+ ],
+ "meter": "6/8",
+ "repeat": false,
+ "key_change": false
+}

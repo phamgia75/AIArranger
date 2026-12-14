@@ -1,0 +1,65 @@
+{
+ "notes": [
+  {
+   "pitch": 68,
+   "start": 0.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 62,
+   "start": 2.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 55,
+   "start": 3.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 58,
+   "start": 5.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 79,
+   "start": 6.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 79,
+   "start": 7.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 56,
+   "start": 8.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 73,
+   "start": 9.0,
+   "dur": 0.5
+  }
+ ],
+ "chords": [
+  [
+   0.0,
+   "Bdim"
+  ],
+  [
+   3.0,
+   "C"
+  ],
+  [
+   6.0,
+   "Gm"
+  ],
+  [
+   9.0,
+   "Am"
+  ]
+ ],
+ "meter": "6/8",
+ "repeat": false,
+ "key_change": false
+}

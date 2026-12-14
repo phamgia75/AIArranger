@@ -24,6 +24,9 @@
 3. Legal reading of ACE §4.2/§4.3 for the intended commercial entity, if ACE is to stay a candidate beyond research.
 
 ## Next action
-Done: `PHASE1_TEST_DESIGN.md` and `PHASE2_TEST_DESIGN.md` (thresholds fixed before any run).
-Next: P1 deterministic ABC→MIDI prototype under `research/ace-music-style-intelligence/p1-abc-to-midi/`
-on synthetic ABC, with a license-clean converter; then Phase 1 synthetic golden/round-trip/negative tests.
+Done 2026-12-14: Phase 1/2 test designs; LOCAL_ACE_BRIEF.md; P1 deterministic ABC→MIDI VERIFIED on synthetic data
+([results](results/P1_ABC_TO_MIDI.md)).
+Waiting on: local Mac run of LOCAL_ACE_BRIEF (Owner-started, Claude API) → results/local-ace/.
+Next in cloud: P3 groundwork — pattern normalization/loopability/chord adaptation tests on synthetic MIDI;
+then P2 candidate license survey (separation, transcription, beat, chord) before any install.
+Owed: independent review of Phase 0 docs, test designs and P1 (author cannot self-approve).

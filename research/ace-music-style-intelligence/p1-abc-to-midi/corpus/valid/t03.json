@@ -1,0 +1,231 @@
+{
+ "notes": [
+  {
+   "pitch": 72,
+   "start": 0.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 76,
+   "start": 1.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 80,
+   "start": 1.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 72,
+   "start": 3.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 62,
+   "start": 5.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 68,
+   "start": 6.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 72,
+   "start": 6.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 80,
+   "start": 7.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 61,
+   "start": 9.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 75,
+   "start": 10.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 73,
+   "start": 11.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 70,
+   "start": 13.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 80,
+   "start": 14.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 75,
+   "start": 16.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 73,
+   "start": 18.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 80,
+   "start": 18.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 65,
+   "start": 20.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 67,
+   "start": 21.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 73,
+   "start": 22.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 72,
+   "start": 24.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 76,
+   "start": 25.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 80,
+   "start": 25.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 72,
+   "start": 27.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 62,
+   "start": 29.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 68,
+   "start": 30.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 72,
+   "start": 30.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 80,
+   "start": 31.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 61,
+   "start": 33.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 75,
+   "start": 34.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 73,
+   "start": 35.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 70,
+   "start": 37.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 80,
+   "start": 38.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 75,
+   "start": 40.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 73,
+   "start": 42.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 80,
+   "start": 42.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 65,
+   "start": 44.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 67,
+   "start": 45.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 73,
+   "start": 46.5,
+   "dur": 1.5
+  }
+ ],
+ "chords": [
+  [
+   0.0,
+   "E7"
+  ],
+  [
+   6.0,
+   "Bdim"
+  ],
+  [
+   12.0,
+   "Bb"
+  ],
+  [
+   18.0,
+   "E7"
+  ],
+  [
+   24.0,
+   "E7"
+  ],
+  [
+   30.0,
+   "Bdim"
+  ],
+  [
+   36.0,
+   "Bb"
+  ],
+  [
+   42.0,
+   "E7"
+  ]
+ ],
+ "meter": "12/8",
+ "repeat": true,
+ "key_change": false
+}

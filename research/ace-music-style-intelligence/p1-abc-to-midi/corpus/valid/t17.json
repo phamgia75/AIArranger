@@ -1,0 +1,50 @@
+{
+ "notes": [
+  {
+   "pitch": 76,
+   "start": 0.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 66,
+   "start": 7.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 76,
+   "start": 7.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 76,
+   "start": 9.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 77,
+   "start": 11.5,
+   "dur": 0.5
+  }
+ ],
+ "chords": [
+  [
+   0.0,
+   "E7"
+  ],
+  [
+   3.0,
+   "Gm"
+  ],
+  [
+   6.0,
+   "C"
+  ],
+  [
+   9.0,
+   "Bb"
+  ]
+ ],
+ "meter": "6/8",
+ "repeat": false,
+ "key_change": false
+}

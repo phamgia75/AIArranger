@@ -1,0 +1,153 @@
+{
+ "notes": [
+  {
+   "pitch": 55,
+   "start": 0.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 58,
+   "start": 0.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 62,
+   "start": 2.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 74,
+   "start": 3.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 59,
+   "start": 5.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 70,
+   "start": 8.0,
+   "dur": 1.5
+  },
+  {
+   "pitch": 77,
+   "start": 11.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 61,
+   "start": 13.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 68,
+   "start": 13.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 70,
+   "start": 15.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 76,
+   "start": 15.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 75,
+   "start": 16.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 56,
+   "start": 16.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 73,
+   "start": 18.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 76,
+   "start": 20.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 67,
+   "start": 22.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 70,
+   "start": 22.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 55,
+   "start": 24.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 66,
+   "start": 25.0,
+   "dur": 1.5
+  },
+  {
+   "pitch": 77,
+   "start": 26.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 55,
+   "start": 27.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 77,
+   "start": 28.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 72,
+   "start": 32.5,
+   "dur": 2.0
+  },
+  {
+   "pitch": 74,
+   "start": 34.5,
+   "dur": 1.5
+  }
+ ],
+ "chords": [
+  [
+   0.0,
+   "Cmaj7"
+  ],
+  [
+   6.0,
+   "D/F#"
+  ],
+  [
+   12.0,
+   "Gm"
+  ],
+  [
+   18.0,
+   "Esus4"
+  ],
+  [
+   24.0,
+   "Em"
+  ],
+  [
+   30.0,
+   "D/F#"
+  ]
+ ],
+ "meter": "12/8",
+ "repeat": false,
+ "key_change": false
+}

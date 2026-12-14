@@ -1,0 +1,672 @@
+{
+ "valid": [
+  {
+   "truth": 18,
+   "got": 18,
+   "matched": 18,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 6,
+   "chords_matched": 6,
+   "bad_bars": 0,
+   "file": "t01.abc",
+   "meter": "3/4",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 13,
+   "got": 13,
+   "matched": 13,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 4,
+   "chords_matched": 4,
+   "bad_bars": 0,
+   "file": "t02.abc",
+   "meter": "4/4",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 38,
+   "got": 38,
+   "matched": 38,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 8,
+   "chords_matched": 8,
+   "bad_bars": 0,
+   "file": "t03.abc",
+   "meter": "12/8",
+   "repeat": true,
+   "key_change": false
+  },
+  {
+   "truth": 36,
+   "got": 36,
+   "matched": 36,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 8,
+   "chords_matched": 8,
+   "bad_bars": 0,
+   "file": "t04.abc",
+   "meter": "12/8",
+   "repeat": false,
+   "key_change": true
+  },
+  {
+   "truth": 33,
+   "got": 33,
+   "matched": 33,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 8,
+   "chords_matched": 8,
+   "bad_bars": 0,
+   "file": "t05.abc",
+   "meter": "12/8",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 48,
+   "got": 48,
+   "matched": 48,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 8,
+   "chords_matched": 8,
+   "bad_bars": 0,
+   "file": "t06.abc",
+   "meter": "4/4",
+   "repeat": true,
+   "key_change": false
+  },
+  {
+   "truth": 12,
+   "got": 12,
+   "matched": 12,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 4,
+   "chords_matched": 4,
+   "bad_bars": 0,
+   "file": "t07.abc",
+   "meter": "3/4",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 31,
+   "got": 31,
+   "matched": 31,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 7,
+   "chords_matched": 7,
+   "bad_bars": 0,
+   "file": "t08.abc",
+   "meter": "12/8",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 18,
+   "got": 18,
+   "matched": 18,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 8,
+   "chords_matched": 8,
+   "bad_bars": 0,
+   "file": "t09.abc",
+   "meter": "3/4",
+   "repeat": true,
+   "key_change": true
+  },
+  {
+   "truth": 15,
+   "got": 15,
+   "matched": 15,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 6,
+   "chords_matched": 6,
+   "bad_bars": 0,
+   "file": "t10.abc",
+   "meter": "6/8",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 9,
+   "got": 9,
+   "matched": 9,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 5,
+   "chords_matched": 5,
+   "bad_bars": 0,
+   "file": "t11.abc",
+   "meter": "6/8",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 50,
+   "got": 50,
+   "matched": 50,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 12,
+   "chords_matched": 12,
+   "bad_bars": 0,
+   "file": "t12.abc",
+   "meter": "4/4",
+   "repeat": true,
+   "key_change": false
+  },
+  {
+   "truth": 15,
+   "got": 15,
+   "matched": 15,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 7,
+   "chords_matched": 7,
+   "bad_bars": 0,
+   "file": "t13.abc",
+   "meter": "6/8",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 11,
+   "got": 11,
+   "matched": 11,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 4,
+   "chords_matched": 4,
+   "bad_bars": 0,
+   "file": "t14.abc",
+   "meter": "3/4",
+   "repeat": false,
+   "key_change": true
+  },
+  {
+   "truth": 58,
+   "got": 58,
+   "matched": 58,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 14,
+   "chords_matched": 14,
+   "bad_bars": 0,
+   "file": "t15.abc",
+   "meter": "3/4",
+   "repeat": true,
+   "key_change": false
+  },
+  {
+   "truth": 8,
+   "got": 8,
+   "matched": 8,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 4,
+   "chords_matched": 4,
+   "bad_bars": 0,
+   "file": "t16.abc",
+   "meter": "6/8",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 5,
+   "got": 5,
+   "matched": 5,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 4,
+   "chords_matched": 4,
+   "bad_bars": 0,
+   "file": "t17.abc",
+   "meter": "6/8",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 56,
+   "got": 56,
+   "matched": 56,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 12,
+   "chords_matched": 12,
+   "bad_bars": 0,
+   "file": "t18.abc",
+   "meter": "12/8",
+   "repeat": true,
+   "key_change": false
+  },
+  {
+   "truth": 21,
+   "got": 21,
+   "matched": 21,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 4,
+   "chords_matched": 4,
+   "bad_bars": 0,
+   "file": "t19.abc",
+   "meter": "4/4",
+   "repeat": false,
+   "key_change": true
+  },
+  {
+   "truth": 8,
+   "got": 8,
+   "matched": 8,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 4,
+   "chords_matched": 4,
+   "bad_bars": 0,
+   "file": "t20.abc",
+   "meter": "6/8",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 24,
+   "got": 24,
+   "matched": 24,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 10,
+   "chords_matched": 10,
+   "bad_bars": 0,
+   "file": "t21.abc",
+   "meter": "6/8",
+   "repeat": true,
+   "key_change": false
+  },
+  {
+   "truth": 23,
+   "got": 23,
+   "matched": 23,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 5,
+   "chords_matched": 5,
+   "bad_bars": 0,
+   "file": "t22.abc",
+   "meter": "4/4",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 22,
+   "got": 22,
+   "matched": 22,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 8,
+   "chords_matched": 8,
+   "bad_bars": 0,
+   "file": "t23.abc",
+   "meter": "6/8",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 26,
+   "got": 26,
+   "matched": 26,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 10,
+   "chords_matched": 10,
+   "bad_bars": 0,
+   "file": "t24.abc",
+   "meter": "6/8",
+   "repeat": true,
+   "key_change": true
+  },
+  {
+   "truth": 24,
+   "got": 24,
+   "matched": 24,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 6,
+   "chords_matched": 6,
+   "bad_bars": 0,
+   "file": "t25.abc",
+   "meter": "12/8",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 31,
+   "got": 31,
+   "matched": 31,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 7,
+   "chords_matched": 7,
+   "bad_bars": 0,
+   "file": "t26.abc",
+   "meter": "12/8",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 44,
+   "got": 44,
+   "matched": 44,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 8,
+   "chords_matched": 8,
+   "bad_bars": 0,
+   "file": "t27.abc",
+   "meter": "12/8",
+   "repeat": true,
+   "key_change": false
+  },
+  {
+   "truth": 19,
+   "got": 19,
+   "matched": 19,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 5,
+   "chords_matched": 5,
+   "bad_bars": 0,
+   "file": "t28.abc",
+   "meter": "4/4",
+   "repeat": false,
+   "key_change": false
+  },
+  {
+   "truth": 27,
+   "got": 27,
+   "matched": 27,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 6,
+   "chords_matched": 6,
+   "bad_bars": 0,
+   "file": "t29.abc",
+   "meter": "12/8",
+   "repeat": false,
+   "key_change": true
+  },
+  {
+   "truth": 60,
+   "got": 60,
+   "matched": 60,
+   "missing": [],
+   "extra": [],
+   "chords_truth": 14,
+   "chords_matched": 14,
+   "bad_bars": 0,
+   "file": "t30.abc",
+   "meter": "12/8",
+   "repeat": true,
+   "key_change": false
+  }
+ ],
+ "malformed": [
+  {
+   "file": "m01_no_key.abc",
+   "outcome": "located_error",
+   "msg": "line 4, col 1: music before K: header"
+  },
+  {
+   "file": "m02_bad_char.abc",
+   "outcome": "located_error",
+   "msg": "line 5, col 3: unexpected '$'"
+  },
+  {
+   "file": "m03_bad_key.abc",
+   "outcome": "located_error",
+   "msg": "line 4, col 1: unsupported key 'H#'"
+  },
+  {
+   "file": "m04_bad_chord.abc",
+   "outcome": "located_error",
+   "msg": "line 5, col 1: unsupported chord symbol 'Cxyz13'"
+  },
+  {
+   "file": "m05_decoration.abc",
+   "outcome": "located_error",
+   "msg": "line 5, col 1: unsupported construct '!trill!'"
+  },
+  {
+   "file": "m06_grace.abc",
+   "outcome": "located_error",
+   "msg": "line 5, col 1: unsupported construct '{g}'"
+  },
+  {
+   "file": "m07_bad_length.abc",
+   "outcome": "located_error",
+   "msg": "line 5, col 1: bad length '/0'"
+  },
+  {
+   "file": "m08_lyrics.abc",
+   "outcome": "located_error",
+   "msg": "line 6, col 1: lyrics (w:) not supported"
+  },
+  {
+   "file": "m09_overlay.abc",
+   "outcome": "located_error",
+   "msg": "line 5, col 6: unsupported construct '&'"
+  },
+  {
+   "file": "m10_bad_tempo.abc",
+   "outcome": "located_error",
+   "msg": "line 4, col None: bad Q: 'fast'"
+  }
+ ],
+ "oracle": [
+  {
+   "file": "t01.abc",
+   "agree_onset_pitch": 17,
+   "ours": 18,
+   "abc2midi": 18
+  },
+  {
+   "file": "t02.abc",
+   "agree_onset_pitch": 13,
+   "ours": 13,
+   "abc2midi": 13
+  },
+  {
+   "file": "t03.abc",
+   "agree_onset_pitch": 36,
+   "ours": 38,
+   "abc2midi": 38
+  },
+  {
+   "file": "t04.abc",
+   "agree_onset_pitch": 35,
+   "ours": 36,
+   "abc2midi": 36
+  },
+  {
+   "file": "t05.abc",
+   "agree_onset_pitch": 33,
+   "ours": 33,
+   "abc2midi": 33
+  },
+  {
+   "file": "t06.abc",
+   "agree_onset_pitch": 48,
+   "ours": 48,
+   "abc2midi": 48
+  },
+  {
+   "file": "t07.abc",
+   "agree_onset_pitch": 12,
+   "ours": 12,
+   "abc2midi": 12
+  },
+  {
+   "file": "t08.abc",
+   "agree_onset_pitch": 30,
+   "ours": 31,
+   "abc2midi": 31
+  },
+  {
+   "file": "t09.abc",
+   "agree_onset_pitch": 18,
+   "ours": 18,
+   "abc2midi": 18
+  },
+  {
+   "file": "t10.abc",
+   "agree_onset_pitch": 15,
+   "ours": 15,
+   "abc2midi": 15
+  },
+  {
+   "file": "t11.abc",
+   "agree_onset_pitch": 9,
+   "ours": 9,
+   "abc2midi": 9
+  },
+  {
+   "file": "t12.abc",
+   "agree_onset_pitch": 46,
+   "ours": 50,
+   "abc2midi": 50
+  },
+  {
+   "file": "t13.abc",
+   "agree_onset_pitch": 14,
+   "ours": 15,
+   "abc2midi": 15
+  },
+  {
+   "file": "t14.abc",
+   "agree_onset_pitch": 10,
+   "ours": 11,
+   "abc2midi": 11
+  },
+  {
+   "file": "t15.abc",
+   "agree_onset_pitch": 56,
+   "ours": 58,
+   "abc2midi": 58
+  },
+  {
+   "file": "t16.abc",
+   "agree_onset_pitch": 8,
+   "ours": 8,
+   "abc2midi": 8
+  },
+  {
+   "file": "t17.abc",
+   "agree_onset_pitch": 5,
+   "ours": 5,
+   "abc2midi": 5
+  },
+  {
+   "file": "t18.abc",
+   "agree_onset_pitch": 56,
+   "ours": 56,
+   "abc2midi": 56
+  },
+  {
+   "file": "t19.abc",
+   "agree_onset_pitch": 21,
+   "ours": 21,
+   "abc2midi": 21
+  },
+  {
+   "file": "t20.abc",
+   "agree_onset_pitch": 8,
+   "ours": 8,
+   "abc2midi": 8
+  },
+  {
+   "file": "t21.abc",
+   "agree_onset_pitch": 24,
+   "ours": 24,
+   "abc2midi": 24
+  },
+  {
+   "file": "t22.abc",
+   "agree_onset_pitch": 23,
+   "ours": 23,
+   "abc2midi": 23
+  },
+  {
+   "file": "t23.abc",
+   "agree_onset_pitch": 21,
+   "ours": 22,
+   "abc2midi": 22
+  },
+  {
+   "file": "t24.abc",
+   "agree_onset_pitch": 24,
+   "ours": 26,
+   "abc2midi": 26
+  },
+  {
+   "file": "t25.abc",
+   "agree_onset_pitch": 21,
+   "ours": 24,
+   "abc2midi": 24
+  },
+  {
+   "file": "t26.abc",
+   "agree_onset_pitch": 30,
+   "ours": 31,
+   "abc2midi": 31
+  },
+  {
+   "file": "t27.abc",
+   "agree_onset_pitch": 44,
+   "ours": 44,
+   "abc2midi": 44
+  },
+  {
+   "file": "t28.abc",
+   "agree_onset_pitch": 17,
+   "ours": 19,
+   "abc2midi": 19
+  },
+  {
+   "file": "t29.abc",
+   "agree_onset_pitch": 26,
+   "ours": 27,
+   "abc2midi": 27
+  },
+  {
+   "file": "t30.abc",
+   "agree_onset_pitch": 58,
+   "ours": 60,
+   "abc2midi": 60
+  }
+ ],
+ "summary": {
+  "files": 30,
+  "conversion_errors": 0,
+  "notes_truth": 803,
+  "notes_matched": 803,
+  "notes_extra": 0,
+  "chords_truth": 216,
+  "chords_matched": 216,
+  "malformed_located": 10,
+  "malformed_total": 10,
+  "malformed_crash": 0,
+  "oracle_agree": 778,
+  "oracle_ours": 803
+ }
+}

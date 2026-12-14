@@ -1,0 +1,365 @@
+{
+ "notes": [
+  {
+   "pitch": 64,
+   "start": 2.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 60,
+   "start": 3.0,
+   "dur": 1.5
+  },
+  {
+   "pitch": 75,
+   "start": 4.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 71,
+   "start": 6.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 81,
+   "start": 8.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 76,
+   "start": 9.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 69,
+   "start": 11.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 56,
+   "start": 12.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 73,
+   "start": 12.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 59,
+   "start": 13.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 74,
+   "start": 13.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 80,
+   "start": 15.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 81,
+   "start": 16.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 75,
+   "start": 18.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 74,
+   "start": 20.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 66,
+   "start": 22.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 59,
+   "start": 24.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 76,
+   "start": 26.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 59,
+   "start": 27.0,
+   "dur": 1.5
+  },
+  {
+   "pitch": 68,
+   "start": 28.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 55,
+   "start": 29.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 70,
+   "start": 30.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 79,
+   "start": 32.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 55,
+   "start": 35.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 73,
+   "start": 35.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 75,
+   "start": 36.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 70,
+   "start": 37.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 68,
+   "start": 37.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 80,
+   "start": 38.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 79,
+   "start": 41.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 64,
+   "start": 44.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 60,
+   "start": 45.0,
+   "dur": 1.5
+  },
+  {
+   "pitch": 75,
+   "start": 46.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 71,
+   "start": 48.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 81,
+   "start": 50.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 76,
+   "start": 51.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 69,
+   "start": 53.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 56,
+   "start": 54.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 73,
+   "start": 54.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 59,
+   "start": 55.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 74,
+   "start": 55.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 80,
+   "start": 57.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 81,
+   "start": 58.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 75,
+   "start": 60.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 74,
+   "start": 62.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 66,
+   "start": 64.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 59,
+   "start": 66.0,
+   "dur": 2.0
+  },
+  {
+   "pitch": 76,
+   "start": 68.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 59,
+   "start": 69.0,
+   "dur": 1.5
+  },
+  {
+   "pitch": 68,
+   "start": 70.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 55,
+   "start": 71.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 70,
+   "start": 72.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 79,
+   "start": 74.5,
+   "dur": 1.5
+  },
+  {
+   "pitch": 55,
+   "start": 77.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 73,
+   "start": 77.5,
+   "dur": 0.5
+  },
+  {
+   "pitch": 75,
+   "start": 78.0,
+   "dur": 1.0
+  },
+  {
+   "pitch": 70,
+   "start": 79.0,
+   "dur": 0.5
+  },
+  {
+   "pitch": 68,
+   "start": 79.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 80,
+   "start": 80.5,
+   "dur": 1.0
+  },
+  {
+   "pitch": 79,
+   "start": 83.5,
+   "dur": 0.5
+  }
+ ],
+ "chords": [
+  [
+   0.0,
+   "F"
+  ],
+  [
+   6.0,
+   "A7"
+  ],
+  [
+   12.0,
+   "C"
+  ],
+  [
+   18.0,
+   "D/F#"
+  ],
+  [
+   24.0,
+   "E7"
+  ],
+  [
+   30.0,
+   "Esus4"
+  ],
+  [
+   36.0,
+   "G7"
+  ],
+  [
+   42.0,
+   "F"
+  ],
+  [
+   48.0,
+   "A7"
+  ],
+  [
+   54.0,
+   "C"
+  ],
+  [
+   60.0,
+   "D/F#"
+  ],
+  [
+   66.0,
+   "E7"
+  ],
+  [
+   72.0,
+   "Esus4"
+  ],
+  [
+   78.0,
+   "G7"
+  ]
+ ],
+ "meter": "12/8",
+ "repeat": true,
+ "key_change": false
+}
