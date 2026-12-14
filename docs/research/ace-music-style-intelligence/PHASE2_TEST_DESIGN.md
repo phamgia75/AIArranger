@@ -94,6 +94,18 @@ Ground truth: multitrack MIDI rendered to audio with a free, license-clean Sound
     worst dev song, then highest mean; frozen and committed with the definition of held-out #7 (new keys, progressions,
     tempo scales), generated after that commit and judged once.
 
+- **End-to-end protocol, audio → Pa5X `.stg` (fixed 2026-12-14, before any end-to-end run).** Pipeline: genre tempo
+  prior beats, downbeat, chord v6, separation, drum and bass/chord transcription (the frozen dev choices), then one
+  1-bar Var1 loop per song: notes are mapped to ticks on the detected beat grid, the bars whose detected chord is the
+  song's most frequent chord are overlaid, a note is kept when it recurs in at least half of them, pitched notes are
+  transposed so that chord's root is C, and the Style is written by the repo writer. Checks:
+  (a) **every** output passes the repo writer, the repo validator, the research strict preflight and decodes back
+  identical (L1); (b) tempo error ≤ 2 %; (c) the loop is compared with the same loop procedure run on the truth notes
+  with the true beat grid and true chords (so the score measures audio analysis, not the loop rule): drums by (class,
+  grid slot) F1 **≥ 0.80**, bass by (pitch class relative to the root, grid slot) F1 **≥ 0.70**, chord-part F1
+  reported only. Floors apply to the mean and to every genre's mean; per song is reported. Judged once on held-out #7
+  together with separation and transcription.
+
 ## P3 — Style pattern generator
 Input: clean MIDI (from P1/P2 ground truth, not from P2 output, so P3 is tested in isolation).
 - Loopability: pattern of 1/2/4 bars; last-to-first boundary has no hung note and no gap > 1/16 that is not in the
