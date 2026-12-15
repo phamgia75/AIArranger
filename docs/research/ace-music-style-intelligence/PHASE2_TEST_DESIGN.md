@@ -192,6 +192,28 @@ backing bar start, and the tempo equals `Q:`; (5) refused meters give the messag
 (wrong chord at one bar, a note across a change, melody shifted one tick, slash bass ignored, refused meter accepted)
 must each fail the matching check. How it sounds is **UNVERIFIED**; listening renders are provided.
 
+**Part C, after ACE (fixed 2026-12-15, after the local ACE run E-25 and before any Part C code).** ACE wrote valid ABC
+but the requested meter, key and tempo in 3/15 runs only (12/8 never; 6/8 and 2/4 instead). Two additions, behind a
+switch, so Part B and its frozen results do not change:
+- *Header guard.* Compares a score's `M:`, `K:`, `Q:` with the request and decides: **accept** (meter as requested),
+  **pair** (6/8 when 12/8 was requested, 2/4 when 4/4 was requested), or **refuse** with a message naming both meters
+  (any other meter, e.g. 4/4 for a Slow Rock request, 3/4). Key: reported only (same key signature, e.g. relative
+  minor/major, or other); the backing follows the chord symbols, not `K:`. Tempo: the render uses the requested tempo
+  when the score's `Q:`, converted to the request's beat, differs by more than 3 %, and reports it.
+- *Bar pairing.* One backing bar holds two tune bars (6/8 → a 12/8 Slow Rock bar, 2/4 → a 4/4 Bolero or Rumba bar). An
+  odd number of tune bars gets one bar of rest at the end, on the last chord. A section start on the second tune bar
+  of a pair is reported and takes effect at the next backing bar.
+- Corpus: the 4 Part A tunes in 6/8, plus 12 new synthetic ACE-layout tunes from the Part A generator with a new seed
+  (20261215), 6 in 2/4 and 6 in 6/8. Every 6/8 tune with Slow Rock, every 2/4 tune with Bolero and Rumba.
+- Pass, **100%** each: Part B checks (1) melody, (2) rules, (3) chord changes; (4') tune bar k starts at
+  intro + k × tune bar, which is a backing bar start for even k and its exact middle for odd k, and the tempo equals
+  the render tempo; (6) guard decisions on a fixed table of 12 header cases (4 accept, 4 pair, 4 refuse, with key
+  and tempo notes) match the table. Part B results stay identical with the switch off.
+- Test the test: 4 injected faults must each fail the matching check: odd tune bar placed on a bar start, padding
+  dropped on an odd tune, guard accepting 4/4 for a Slow Rock request, render tempo left at the score's `Q:`.
+- Not claimed: anything about real ACE scores (they stay on the Owner's Mac). Running Part C on them is a later Mac
+  step. How it sounds is UNVERIFIED.
+
 ## Gate 2 exit
 Each prototype: thresholds met (VERIFIED), partly met (PARTIAL with reasons), or rejected with evidence.
 Independent review of numbers and code at the exact commit before Phase 3 starts.
