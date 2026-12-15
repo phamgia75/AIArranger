@@ -1,0 +1,224 @@
+{
+ "mode": "ext",
+ "set": "/home/claude/p2set",
+ "sep_dir": "/home/claude/spl_out/p2set",
+ "frozen": {
+  "sep": {
+   "margin": 1.0,
+   "cutoff": 250.0
+  },
+  "drum_inhouse": {
+   "delta": 0.2,
+   "thr": 0.5,
+   "latency_s": -0.021368930839003042
+  },
+  "aimt_latency_s": 0.007092000000000098,
+  "bp_bass": {
+   "onset": 0.5,
+   "frame": 0.3,
+   "latency_s": -0.007064278911565025
+  },
+  "pyin_latency_s": 0.009980925170065547
+ },
+ "songs": [
+  {
+   "name": "bolero_72",
+   "sisdr_imp_drum": 18.002342224121094,
+   "sisdr_imp_bass": -7.053635358810425,
+   "sisdr_imp_chord": 0.3259749412536621,
+   "drum_inhouse_sep": 0.9130434782608695,
+   "drum_aimt_sep": 0.8421052631578947,
+   "bass_bp_sep": 0.30303030303030304,
+   "bass_pyin_sep": 0.39215686274509803,
+   "chord_bp_sep": 0.6037735849056604,
+   "drum_inhouse_stems": 0.9217391304347826,
+   "drum_aimt_stems": 0.8333333333333334,
+   "bass_bp_stems": 0.6486486486486487,
+   "bass_pyin_stems": 0.923076923076923,
+   "chord_bp_stems": 0.7757575757575758
+  },
+  {
+   "name": "bolero_83",
+   "sisdr_imp_drum": 17.02909755706787,
+   "sisdr_imp_bass": -6.424078822135925,
+   "sisdr_imp_chord": 0.42586278915405273,
+   "drum_inhouse_sep": 0.8986784140969163,
+   "drum_aimt_sep": 0.8421052631578947,
+   "bass_bp_sep": 0.39285714285714285,
+   "bass_pyin_sep": 0.46428571428571425,
+   "chord_bp_sep": 0.5981308411214953,
+   "drum_inhouse_stems": 0.9170305676855894,
+   "drum_aimt_stems": 0.837696335078534,
+   "bass_bp_stems": 0.6666666666666666,
+   "bass_pyin_stems": 0.9411764705882353,
+   "chord_bp_stems": 0.7852760736196319
+  },
+  {
+   "name": "slow_rock_99",
+   "sisdr_imp_drum": 13.252503871917725,
+   "sisdr_imp_bass": -4.120964407920837,
+   "sisdr_imp_chord": 1.7633962631225586,
+   "drum_inhouse_sep": 0.8529411764705883,
+   "drum_aimt_sep": 0.4047619047619047,
+   "bass_bp_sep": 0.5263157894736842,
+   "bass_pyin_sep": 0.40476190476190477,
+   "chord_bp_sep": 0.7262969588550984,
+   "drum_inhouse_stems": 0.8315412186379928,
+   "drum_aimt_stems": 0.29585798816568043,
+   "bass_bp_stems": 0.631578947368421,
+   "bass_pyin_stems": 1.0,
+   "chord_bp_stems": 0.8242811501597445
+  },
+  {
+   "name": "slow_rock_114",
+   "sisdr_imp_drum": 12.760200023651123,
+   "sisdr_imp_bass": -5.3302836418151855,
+   "sisdr_imp_chord": 1.5666427612304688,
+   "drum_inhouse_sep": 0.8351648351648351,
+   "drum_aimt_sep": 0.4235294117647058,
+   "bass_bp_sep": 0.5517241379310345,
+   "bass_pyin_sep": 0.49275362318840576,
+   "chord_bp_sep": 0.7102803738317757,
+   "drum_inhouse_stems": 0.8188405797101449,
+   "drum_aimt_stems": 0.3058823529411765,
+   "bass_bp_stems": 0.6666666666666666,
+   "bass_pyin_stems": 0.9056603773584906,
+   "chord_bp_stems": 0.8087986463620981
+  },
+  {
+   "name": "rumba_104",
+   "sisdr_imp_drum": 7.4441540241241455,
+   "sisdr_imp_bass": 10.278912544250488,
+   "sisdr_imp_chord": 11.167491912841797,
+   "drum_inhouse_sep": 0.5245901639344263,
+   "drum_aimt_sep": 0.5925925925925926,
+   "bass_bp_sep": 0.6415094339622641,
+   "bass_pyin_sep": 0.6923076923076924,
+   "chord_bp_sep": 0.8780487804878049,
+   "drum_inhouse_stems": 0.5,
+   "drum_aimt_stems": 0.48484848484848486,
+   "bass_bp_stems": 0.8571428571428571,
+   "bass_pyin_stems": 0.7346938775510204,
+   "chord_bp_stems": 0.9660377358490566
+  },
+  {
+   "name": "rumba_120",
+   "sisdr_imp_drum": 6.870834112167358,
+   "sisdr_imp_bass": 10.04367184638977,
+   "sisdr_imp_chord": 10.604212760925293,
+   "drum_inhouse_sep": 0.5333333333333333,
+   "drum_aimt_sep": 0.5,
+   "bass_bp_sep": 0.490566037735849,
+   "bass_pyin_sep": 0.631578947368421,
+   "chord_bp_sep": 0.8780487804878049,
+   "drum_inhouse_stems": 0.5,
+   "drum_aimt_stems": 0.5714285714285714,
+   "bass_bp_stems": 0.7000000000000001,
+   "bass_pyin_stems": 0.782608695652174,
+   "chord_bp_stems": 0.9588014981273408
+  }
+ ],
+ "floors": {
+  "sep_db": 6.0,
+  "drum_mean": 0.85,
+  "drum_genre": 0.85,
+  "drum_song": 0.7,
+  "bass_mean": 0.8,
+  "bass_genre": 0.8,
+  "bass_song": 0.65
+ },
+ "sep": {
+  "drum": 12.559855302174887,
+  "bass": -0.43439630667368573,
+  "chord": 4.308930238087972,
+  "pass": false
+ },
+ "drum_inhouse_sep": {
+  "mean": 0.7596252335434946,
+  "worst_song": 0.5245901639344263,
+  "genre_means": {
+   "bolero": 0.9058609461788929,
+   "slow_rock": 0.8440530058177117,
+   "rumba": 0.5289617486338798
+  },
+  "pass": false
+ },
+ "drum_aimt_sep": {
+  "mean": 0.6008490725724988,
+  "worst_song": 0.4047619047619047,
+  "genre_means": {
+   "bolero": 0.8421052631578947,
+   "slow_rock": 0.4141456582633053,
+   "rumba": 0.5462962962962963
+  },
+  "pass": false
+ },
+ "drum_inhouse_stems": {
+  "mean": 0.7481919160780851,
+  "worst_song": 0.5,
+  "genre_means": {
+   "bolero": 0.919384849060186,
+   "slow_rock": 0.8251908991740688,
+   "rumba": 0.5
+  },
+  "pass": false
+ },
+ "drum_aimt_stems": {
+  "mean": 0.5548411776326301,
+  "worst_song": 0.29585798816568043,
+  "genre_means": {
+   "bolero": 0.8355148342059338,
+   "slow_rock": 0.30087017055342846,
+   "rumba": 0.5281385281385281
+  },
+  "pass": false
+ },
+ "bass_bp_sep": {
+  "mean": 0.4843338074983796,
+  "worst_song": 0.30303030303030304,
+  "genre_means": {
+   "bolero": 0.34794372294372294,
+   "slow_rock": 0.5390199637023594,
+   "rumba": 0.5660377358490566
+  },
+  "pass": false
+ },
+ "bass_pyin_sep": {
+  "mean": 0.5129741241095394,
+  "worst_song": 0.39215686274509803,
+  "genre_means": {
+   "bolero": 0.42822128851540614,
+   "slow_rock": 0.44875776397515527,
+   "rumba": 0.6619433198380567
+  },
+  "pass": false
+ },
+ "bass_bp_stems": {
+  "mean": 0.6951172977488768,
+  "worst_song": 0.631578947368421,
+  "genre_means": {
+   "bolero": 0.6576576576576576,
+   "slow_rock": 0.6491228070175439,
+   "rumba": 0.7785714285714286
+  },
+  "pass": false
+ },
+ "bass_pyin_stems": {
+  "mean": 0.8812027240378072,
+  "worst_song": 0.7346938775510204,
+  "genre_means": {
+   "bolero": 0.9321266968325792,
+   "slow_rock": 0.9528301886792453,
+   "rumba": 0.7586512866015972
+  },
+  "pass": false
+ },
+ "chord_bp_sep": {
+  "mean": 0.7324298866149399,
+  "worst_song": 0.5981308411214953
+ },
+ "chord_bp_stems": {
+  "mean": 0.8531587799792413,
+  "worst_song": 0.7757575757575758
+ }
+}

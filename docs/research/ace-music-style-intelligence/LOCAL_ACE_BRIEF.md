@@ -1,7 +1,7 @@
 # LOCAL_ACE_BRIEF — ACE Music score-only tests on the Owner's Mac
 
 For: a Claude Code session running locally on the Owner's Apple Silicon Mac.
-Written: 2026-12-14 by the cloud research session. This brief is self-contained; you need no chat history.
+Written: 2026-12-14 by the cloud research session; L7 added 2026-12-15 after Priority 4 (lead sheet → Style backing). This brief is self-contained; you need no chat history.
 
 ## 0. Before you start
 1. `git fetch origin research/ace-music-style-intelligence` and check it out in your AIArranger clone.
@@ -68,6 +68,7 @@ variant. No lyrics (vocal content is out of scope); if the API requires lyrics, 
 | L4 | Controllability | does the output's `M:`, `K:`, `Q:` match the request | "controllable" only if ≥ 90% of runs match all three |
 | L5 | Determinism | repeat seed 1 for each genre twice | report identical / different |
 | L6 | Ins voice usefulness | does the `Ins` voice carry rhythm/accompaniment or only melody lines; does it align with chord symbols | descriptive, 3 examples |
+| L7 | ACE score → Style backing | each L2-valid output in 4/4 (Bolero, Rumba) or 12/8 (Slow Rock) through `research/ace-music-style-intelligence/p4-leadsheet-backing/backing.py` (seed 1) and its checks in `backing_check.py` (melody, rules, chord changes, grid); keep the MIDI out of the repo | report % passing all checks; any failure with the bar it names |
 
 ## 5. Writing results back
 - Commit to `docs/research/ace-music-style-intelligence/results/local-ace/`: `RESULTS.md` (tables for L0-L6, machine model,

@@ -1,7 +1,9 @@
 """P2 separation + transcription benchmark under PHASE2_TEST_DESIGN.md "Separation and transcription protocol".
 Runs in a venv with librosa, mir_eval, soundfile, onnxruntime and basic-pitch (ONNX model).
   dev:  python3 -I sep_trans.py dev  SET_DIR OUT_JSON AIMT_PROBE
-  test: python3 -I sep_trans.py test SET_DIR OUT_JSON AIMT_PROBE DEV_JSON"""
+  test: python3 -I sep_trans.py test SET_DIR OUT_JSON AIMT_PROBE DEV_JSON
+  ext:  python3 -I sep_trans.py ext  SET_DIR OUT_JSON AIMT_PROBE DEV_JSON SEP_DIR   (stems made elsewhere, e.g. by
+        spleeter_sep.py: SEP_DIR/{name}.{drum,bass,chord}.wav; transcription settings frozen from DEV_JSON)"""
 import itertools
 import json
 import logging
@@ -194,6 +196,8 @@ def main():
     mode, d, outp, probe = sys.argv[1:5]
     songs = load(d)
     res = {'mode': mode, 'set': d}
+    if mode == 'ext':
+        res['sep_dir'] = sys.argv[6]
     if mode == 'dev':
         # 1. separation params: worst song of min(drum, bass) SI-SDR improvement
         g = []
@@ -243,7 +247,13 @@ def main():
         frozen = json.load(open(sys.argv[5]))['chosen']
         res['frozen'] = frozen
         for s in songs:
-            s['sep'] = separate(s['mix'], **frozen['sep'])
+            if mode == 'ext':
+                n = len(s['mix'])
+                ys = [librosa.load(os.path.join(sys.argv[6], f"{s['name']}.{k}.wav"), sr=SR, mono=True)[0]
+                      for k in ('drum', 'bass', 'chord')]
+                s['sep'] = {k: np.pad(y, (0, max(0, n - len(y))))[:n] for k, y in zip(('drum', 'bass', 'chord'), ys)}
+            else:
+                s['sep'] = separate(s['mix'], **frozen['sep'])
     rows = []
     dc, bc = frozen['drum_inhouse'], frozen['bp_bass']
     for s in songs:
