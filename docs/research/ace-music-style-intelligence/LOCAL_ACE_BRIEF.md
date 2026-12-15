@@ -91,3 +91,48 @@ variant. No lyrics (vocal content is out of scope); if the API requires lyrics, 
 - No paid resources beyond the Owner's resource rule in §0. No external messages or sign-ups on the Owner's behalf;
   contacting ACE about licensing is an Owner decision.
 - You are not the final reviewer of your own results. Stop and report to the Owner on any P0 problem.
+
+## 7. Second block — L1, L3, L5, L6, L8 (added 2026-12-15, after the first block E-25 and cloud E-26, E-27)
+Owner decision 2026-12-15 22:24 (Asia/Ho_Chi_Minh): "Chạy nốt trên Mac" — run the remaining steps on the Mac.
+Claude Code billing follows the Owner's rule in §0: Max subscription first; Claude API (billed per token) only when the Max
+limit is reached. Record which one this block used, if the CLI shows it. §0.1 cost discipline applies in full.
+
+Start: `git pull` this branch (it now holds the cloud fixes dd9de8d, 96d973d and the scripts below), read `STATE.md` and
+`results/local-ace/RESULTS.md` only. The ACE install, models (`lm-mlx-4bit/`, `lm-mlx-8bit/`, `dit/`, `decoder/`) and the
+first block's scores in `~/ace-research/outputs/` are already on this Mac: reuse them, download nothing new.
+Call the first block's runs folder (the one holding its `runs.json` and 15 `.abc`) `RUNS4`.
+
+The scripts are written and tested in the cloud; run them, do not rewrite them. All write derived numbers only.
+| Script (`research/ace-music-style-intelligence/local-ace/`) | Does |
+|---|---|
+| `run_ace.py` | (as before) 15 runs over HTTP; `run_ace.py <port> <variant> <out dir> [seeds] [tag]` |
+| `sample_mem.py <pid> <out.json> [interval] [stop file]` | peak RSS of the service process tree until the stop file appears |
+| `inventory.py <out.json> <runs dir> ...` | L3 content inventory and L6 Ins-voice numbers |
+| `pair_real.py <runs dir> <scratch dir> <out.json>` | L8: header guard + bar pairing (P4 Part C) on real scores |
+
+Order (stop at any step that fails twice, per §0.1):
+1. **L3, L6, L8 on RUNS4 (no ACE service needed).** `inventory.py ~/ace-research/outputs/l3l6.json RUNS4` and
+   `pair_real.py RUNS4 ~/ace-research/outputs/scratch-pair ~/ace-research/outputs/l8_4bit.json`. For L6 also pick
+   3 example scores and say in one line each what the `Ins` voice does (melody, countermelody, fills, chords, rests).
+2. **L5 + 4-bit memory.** Start the service as in the first block (4-bit, `--staged --draft-text 0 --draft-music 0`),
+   start `sample_mem.py <service pid> ~/ace-research/outputs/mem_4bit.json`, then
+   `run_ace.py <port> 4bit ~/ace-research/outputs/rep-4bit 1 _r1` and again with `_r2`; touch the stop file.
+   L5: compare each genre's seed-1 score across RUNS4, `_r1`, `_r2` (identical / different; if different, which header
+   or how many bars differ). Stop the service.
+3. **L1, 8-bit.** Start the service with `--bits 8`, sample memory the same way into `mem_8bit.json`, run
+   `run_ace.py <port> 8bit ~/ace-research/outputs/runs-8bit` (15 runs). Report median and max `wall_to_abc_end_s`
+   for 4-bit (from RUNS4) and 8-bit, peak memory for each, and, if `footprint -p <pid>` exists, one reading near the
+   end of each run. Then run step 1's `pair_real.py` and the first block's `analyze.py` on `runs-8bit` too, so L2, L4, L7,
+   L8 are known for 8-bit. If 8-bit does not fit or fails twice, write that and stop.
+
+| ID | Rule fixed in advance (2026-12-15, before any run of this block) |
+|---|---|
+| L1 | descriptive: median and max time to the finished score, peak memory; 4-bit vs 8-bit |
+| L3 | descriptive (tables from `inventory.py`) |
+| L5 | descriptive: identical / different per genre |
+| L6 | descriptive: `inventory.py` numbers + 3 examples |
+| L8 | every score gets a guard decision (accept / pair / refuse with both meters named); **pass = 100 % of the accepted or paired scores pass all four Part C checks** (melody, rules, chord changes, paired grid and render tempo). Also report the share of all scores that end in a passing backing. A score the converter cannot read is reported as `error`, not dropped. |
+
+Write-back: add L1, L3, L5, L6, L8 sections to `results/local-ace/RESULTS.md`, the numbers to `metrics.json` (or a new
+`metrics_block2.json`), one `EVIDENCE.md` row, a `STATE.md` line; commit and push this branch only. Raw scores, MIDI
+and audio stay in `~/ace-research/outputs/`. §5 and §6 apply unchanged.

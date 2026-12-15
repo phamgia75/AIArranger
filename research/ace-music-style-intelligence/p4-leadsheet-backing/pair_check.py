@@ -41,11 +41,12 @@ def c_grid_pair(bk, midi_bytes, qpm):
     tb = bk['bar_ticks'] // 2 if bk['paired'] else bk['bar_ticks']
     for k in range(bk['score_bars']):
         pos = bk['intro_ticks'] + k * tb
-        if k % 2 == 0 and pos not in starts:
+        on_start = k % 2 == 0 or not bk['paired']          # unpaired (accept): every score bar is a backing bar
+        if on_start and pos not in starts:
             bad.append(f'score bar {k + 1} not on a backing bar start')
-        if k % 2 == 1 and (pos in starts or pos - tb not in starts):
+        if not on_start and (pos in starts or pos - tb not in starts):
             bad.append(f'score bar {k + 1} not in the middle of a backing bar')
-    if bk['tune_bars'] * 2 < bk['score_bars']:
+    if bk['tune_bars'] * (2 if bk['paired'] else 1) < bk['score_bars']:
         bad.append(f"{bk['score_bars']} score bars, only {bk['tune_bars']} backing bars")
     tempos = [m.tempo for m in mido.MidiFile(file=io.BytesIO(midi_bytes)).tracks[0] if m.type == 'set_tempo']
     if tempos != [int(60_000_000 / qpm)]:
