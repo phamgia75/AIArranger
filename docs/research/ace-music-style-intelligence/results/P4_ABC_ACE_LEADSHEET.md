@@ -39,6 +39,19 @@ small 4/4 tune written in the checker; that tune itself passes.
 Two demo lead sheets written for this test (`demo/`, 16 bars each, 4/4 and 12/8 with a slash chord and a mid-bar
 change) also pass all checks; their renders are in the project files, folder `aiarranger-leadsheet`.
 
+## Part C — after ACE: header guard and bar pairing: PASS (synthetic tunes)
+Protocol fixed first (PHASE2_TEST_DESIGN.md, Part C, commit 2848d47). `backing.py --adapt` adds a header guard and bar
+pairing behind a switch; checks `pair_check.py`, corpus `make_pair_corpus.py` (seed 20261215), results
+`results_pair.json`. The request tempo in every render is the score's `Q:` + 10 %, so the tempo rule is exercised.
+- Renders: the 4 Part A 6/8 tunes and 6 new 6/8 tunes with Slow Rock (as 12/8), 6 new 2/4 tunes with Bolero and
+  Rumba (as 4/4): **22 / 22 pass** melody, rules, chord changes and (4') tune bar k on a backing bar start for even k
+  and its exact middle for odd k, tempo = render tempo. 5 tunes have an odd bar count and get the padding bar.
+- Guard table: **12 / 12** cases decide as fixed (4 accept, 4 pair, 4 refuse, key and tempo notes).
+- Test the test: **4 / 4** faults caught (odd bar on a bar start, padding dropped, guard pairing 4/4 into 12/8, tempo
+  left at the score's `Q:`).
+- Part B unchanged with the switch off: `results_backing.json` byte-identical, 24/24 + 6/6.
+- Not claimed: real ACE scores (they stay on the Owner's Mac; running Part C on them is a later Mac step). Sound UNVERIFIED.
+
 ## Limits
 - How it sounds is **UNVERIFIED** until the Owner listens. GM soundfont, placeholder instruments.
 - The form is fixed (Intro1, Var2 verse, Var3 chorus, Fill1, End1); no Var choice by melody density, no Break.

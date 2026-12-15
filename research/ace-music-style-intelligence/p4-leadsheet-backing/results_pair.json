@@ -1,0 +1,529 @@
+{
+ "renders": 22,
+ "renders_pass": 22,
+ "by_meter": {
+  "6/8": 10,
+  "2/4": 12
+ },
+ "odd_score_bar_tunes": 5,
+ "guard_table": {
+  "cases": 12,
+  "failures": []
+ },
+ "mutant_tune": "ace_13.abc",
+ "mutants_caught": {
+  "odd bar on a bar start": true,
+  "padding dropped": true,
+  "guard pairs 4/4 into 12/8": true,
+  "tempo left at score Q": true
+ },
+ "rows": [
+  {
+   "tune": "ace_10.abc",
+   "genre": "slow_rock",
+   "score_meter": [
+    6,
+    8
+   ],
+   "score_bars": 4,
+   "backing_bars": 2,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 6/8, request 12/8: two score bars per backing bar",
+    "render_qpm": 92,
+    "tempo_note": "Q 84.0 is 9% from 92; rendered at 92"
+   },
+   "pass": true
+  },
+  {
+   "tune": "ace_13.abc",
+   "genre": "slow_rock",
+   "score_meter": [
+    6,
+    8
+   ],
+   "score_bars": 5,
+   "backing_bars": 3,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 6/8, request 12/8: two score bars per backing bar",
+    "render_qpm": 114,
+    "tempo_note": "Q 104.0 is 9% from 114; rendered at 114"
+   },
+   "pass": true
+  },
+  {
+   "tune": "ace_16.abc",
+   "genre": "slow_rock",
+   "score_meter": [
+    6,
+    8
+   ],
+   "score_bars": 5,
+   "backing_bars": 3,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 6/8, request 12/8: two score bars per backing bar",
+    "render_qpm": 114,
+    "tempo_note": "Q 104.0 is 9% from 114; rendered at 114"
+   },
+   "pass": true
+  },
+  {
+   "tune": "ace_20.abc",
+   "genre": "slow_rock",
+   "score_meter": [
+    6,
+    8
+   ],
+   "score_bars": 6,
+   "backing_bars": 3,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 6/8, request 12/8: two score bars per backing bar",
+    "render_qpm": 114,
+    "tempo_note": "Q 104.0 is 9% from 114; rendered at 114"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_01.abc",
+   "genre": "bolero",
+   "score_meter": [
+    2,
+    4
+   ],
+   "score_bars": 8,
+   "backing_bars": 4,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 2/4, request 4/4: two score bars per backing bar",
+    "render_qpm": 106,
+    "tempo_note": "Q 96.0 is 9% from 106; rendered at 106"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_01.abc",
+   "genre": "rumba",
+   "score_meter": [
+    2,
+    4
+   ],
+   "score_bars": 8,
+   "backing_bars": 4,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 2/4, request 4/4: two score bars per backing bar",
+    "render_qpm": 106,
+    "tempo_note": "Q 96.0 is 9% from 106; rendered at 106"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_02.abc",
+   "genre": "bolero",
+   "score_meter": [
+    2,
+    4
+   ],
+   "score_bars": 8,
+   "backing_bars": 4,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 2/4, request 4/4: two score bars per backing bar",
+    "render_qpm": 92,
+    "tempo_note": "Q 84.0 is 9% from 92; rendered at 92"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_02.abc",
+   "genre": "rumba",
+   "score_meter": [
+    2,
+    4
+   ],
+   "score_bars": 8,
+   "backing_bars": 4,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 2/4, request 4/4: two score bars per backing bar",
+    "render_qpm": 92,
+    "tempo_note": "Q 84.0 is 9% from 92; rendered at 92"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_03.abc",
+   "genre": "bolero",
+   "score_meter": [
+    2,
+    4
+   ],
+   "score_bars": 8,
+   "backing_bars": 4,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 2/4, request 4/4: two score bars per backing bar",
+    "render_qpm": 79,
+    "tempo_note": "Q 72.0 is 9% from 79; rendered at 79"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_03.abc",
+   "genre": "rumba",
+   "score_meter": [
+    2,
+    4
+   ],
+   "score_bars": 8,
+   "backing_bars": 4,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 2/4, request 4/4: two score bars per backing bar",
+    "render_qpm": 79,
+    "tempo_note": "Q 72.0 is 9% from 79; rendered at 79"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_04.abc",
+   "genre": "bolero",
+   "score_meter": [
+    2,
+    4
+   ],
+   "score_bars": 7,
+   "backing_bars": 4,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 2/4, request 4/4: two score bars per backing bar",
+    "render_qpm": 132,
+    "tempo_note": "Q 120.0 is 9% from 132; rendered at 132"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_04.abc",
+   "genre": "rumba",
+   "score_meter": [
+    2,
+    4
+   ],
+   "score_bars": 7,
+   "backing_bars": 4,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 2/4, request 4/4: two score bars per backing bar",
+    "render_qpm": 132,
+    "tempo_note": "Q 120.0 is 9% from 132; rendered at 132"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_05.abc",
+   "genre": "bolero",
+   "score_meter": [
+    2,
+    4
+   ],
+   "score_bars": 4,
+   "backing_bars": 2,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 2/4, request 4/4: two score bars per backing bar",
+    "render_qpm": 92,
+    "tempo_note": "Q 84.0 is 9% from 92; rendered at 92"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_05.abc",
+   "genre": "rumba",
+   "score_meter": [
+    2,
+    4
+   ],
+   "score_bars": 4,
+   "backing_bars": 2,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 2/4, request 4/4: two score bars per backing bar",
+    "render_qpm": 92,
+    "tempo_note": "Q 84.0 is 9% from 92; rendered at 92"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_06.abc",
+   "genre": "bolero",
+   "score_meter": [
+    2,
+    4
+   ],
+   "score_bars": 8,
+   "backing_bars": 4,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 2/4, request 4/4: two score bars per backing bar",
+    "render_qpm": 132,
+    "tempo_note": "Q 120.0 is 9% from 132; rendered at 132"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_06.abc",
+   "genre": "rumba",
+   "score_meter": [
+    2,
+    4
+   ],
+   "score_bars": 8,
+   "backing_bars": 4,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 2/4, request 4/4: two score bars per backing bar",
+    "render_qpm": 132,
+    "tempo_note": "Q 120.0 is 9% from 132; rendered at 132"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_07.abc",
+   "genre": "slow_rock",
+   "score_meter": [
+    6,
+    8
+   ],
+   "score_bars": 6,
+   "backing_bars": 3,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 6/8, request 12/8: two score bars per backing bar",
+    "render_qpm": 132,
+    "tempo_note": "Q 120.0 is 9% from 132; rendered at 132"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_08.abc",
+   "genre": "slow_rock",
+   "score_meter": [
+    6,
+    8
+   ],
+   "score_bars": 8,
+   "backing_bars": 4,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 6/8, request 12/8: two score bars per backing bar",
+    "render_qpm": 114,
+    "tempo_note": "Q 104.0 is 9% from 114; rendered at 114"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_09.abc",
+   "genre": "slow_rock",
+   "score_meter": [
+    6,
+    8
+   ],
+   "score_bars": 8,
+   "backing_bars": 4,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 6/8, request 12/8: two score bars per backing bar",
+    "render_qpm": 114,
+    "tempo_note": "Q 104.0 is 9% from 114; rendered at 114"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_10.abc",
+   "genre": "slow_rock",
+   "score_meter": [
+    6,
+    8
+   ],
+   "score_bars": 9,
+   "backing_bars": 5,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 6/8, request 12/8: two score bars per backing bar",
+    "render_qpm": 114,
+    "tempo_note": "Q 104.0 is 9% from 114; rendered at 114"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_11.abc",
+   "genre": "slow_rock",
+   "score_meter": [
+    6,
+    8
+   ],
+   "score_bars": 8,
+   "backing_bars": 4,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 6/8, request 12/8: two score bars per backing bar",
+    "render_qpm": 79,
+    "tempo_note": "Q 72.0 is 9% from 79; rendered at 79"
+   },
+   "pass": true
+  },
+  {
+   "tune": "pair_12.abc",
+   "genre": "slow_rock",
+   "score_meter": [
+    6,
+    8
+   ],
+   "score_bars": 9,
+   "backing_bars": 5,
+   "checks": {
+    "melody": [],
+    "rules": [],
+    "changes": [],
+    "grid_tempo": []
+   },
+   "guard": {
+    "decision": "pair",
+    "message": "score in 6/8, request 12/8: two score bars per backing bar",
+    "render_qpm": 79,
+    "tempo_note": "Q 72.0 is 9% from 79; rendered at 79"
+   },
+   "pass": true
+  }
+ ],
+ "all_pass": true
+}

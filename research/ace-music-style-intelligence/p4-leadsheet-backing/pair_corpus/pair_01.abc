@@ -1,0 +1,20 @@
+X:1
+T:ace layout 1
+M:2/4
+L:1/16
+Q:1/4=96
+V: Vocal clef=treble name="Vocal Melody" snm="Vocal"
+V: Ins clef=treble name="Ins Melody" snm="Inst."
+K:A
+% verse
+V: Vocal
+"A"C2F,6|"C#m"C6E2-|"Dsus4"E8|"E"z6A2|
+w: la la la la la la
+V: Ins
+a3d4f|gz2zc3b-|b8|db4f2f|
+% chorus
+V: Vocal
+"A"F3A3C2-|"C#m"C2D,4B2|"Dsus4"A2G4E,2|"E"G8|
+w: la la la la la la
+V: Ins
+Z3|c4zde2|
