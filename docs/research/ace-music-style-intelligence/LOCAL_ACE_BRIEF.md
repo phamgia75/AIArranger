@@ -4,7 +4,8 @@ For: a Claude Code session running locally on the Owner's Apple Silicon Mac.
 Written: 2026-12-14 by the cloud research session; L7 added 2026-12-15 after Priority 4 (lead sheet → Style backing). This brief is self-contained; you need no chat history.
 
 ## 0. Before you start
-1. `git fetch origin research/ace-music-style-intelligence` and check it out in your AIArranger clone.
+1. `git fetch origin research/ace-music-style-intelligence` and check it out in your AIArranger clone
+   (no clone on this Mac: `git clone https://github.com/phamgia75/AIArranger.git` into a new folder first).
    Work and commit ONLY on that branch.
 2. Read, in order: `AGENTS.md`, `MISSION.md`, `STATE.md` in this folder, then
    `PHASE0_ACE_MUSIC_AUDIT.md` §1, §3, §4, §6, §8 and `PHASE2_TEST_DESIGN.md` → P1.
@@ -15,6 +16,10 @@ Written: 2026-12-14 by the cloud research session; L7 added 2026-12-15 after Pri
      when its limit runs out). Record which one each work block used. No other paid service, no GPU rental.
    - 2026-12-14 update, Owner: "Chạy bằng API" — today's local run uses the Claude API (the Max plan's weekly
      limit was reported exhausted until Tue 2026-12-15 20:00, Asia/Ho_Chi_Minh). Every token is billed, so follow §0.1.
+   - 2026-12-15 07:24 (Asia/Ho_Chi_Minh), Owner chose to run ACE on the Mac **now, on the Claude API** (billed per
+     token) rather than wait for the Max plan to reset; and on ACE: "Không được bỏ qua" (must not be skipped).
+     Do L0, setup, L2, L4 and L7 first; L1, L3, L5, L6 after, if the run is going well. No paid service other than
+     the Claude API; ACE weights are a free download.
 
 ## 0.1 API cost discipline (mandatory)
 - Work in the small steps below (L0, setup, L1 … L6). One step per context; do not reload this whole folder each step.
