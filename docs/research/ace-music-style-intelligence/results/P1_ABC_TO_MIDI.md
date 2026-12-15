@@ -51,4 +51,9 @@ Correction 2026-12-14 (found in P4): the MIDI time signature was written from th
 6/8 as 3/4); 5/30 tunes were right. Fixed; 30/30 now. The floors above did not check it and are unchanged. See
 [P4 results](P4_ABC_ACE_LEADSHEET.md).
 
+Correction 2026-12-15 (found on real ACE output, E-25/E-26): the bar check compared every bar with the last meter read,
+so a tune that changes meter (inline `[M:]` or an `M:` line) was flagged wrongly. Each bar is now checked against the
+meter in force for it; test `p1-abc-to-midi/test_inline_meter.py`. Results above unchanged. MIDI time-signature events
+for a meter change inside a tune are still not written (header meter only).
+
 Not claimed: anything about ACE output quality (that is the local Mac track), or anything about Pa5X.

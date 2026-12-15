@@ -58,7 +58,8 @@ def parse_frac(s, default):
 class Voice:
     def __init__(self, vid):
         self.id = vid; self.notes = []; self.t = F(0); self.bar_start = F(0)
-        self.bar_acc = {}; self.ties = {}; self.bars = []  # (start, length)
+        self.bar_acc = {}; self.ties = {}; self.bars = []  # (start, length, line, token)
+        self.bar_meters = []  # meter in force when each bar closed (inline [M:] and M: lines change it)
 
 def parse(text, lyrics='error'):
     hdr = {'M': F(4,4), 'L': None, 'Q': 120, 'K': 'C'}
@@ -170,9 +171,9 @@ def parse_music(line, ln, getcur, voice, ctx, chords, errors, set_field):
         if kind == 'bar':
             nz = getattr(v, 'pending_z', 0); v.pending_z = 0
             if nz > 1 and v.t - v.bar_start == meter * nz:      # Zn is n whole bars written as one
-                for k in range(nz): v.bars.append((v.bar_start + meter * k, meter, ln, tok))
+                for k in range(nz): v.bars.append((v.bar_start + meter * k, meter, ln, tok)); v.bar_meters.append(meter)
             else:
-                v.bars.append((v.bar_start, v.t - v.bar_start, ln, tok))
+                v.bars.append((v.bar_start, v.t - v.bar_start, ln, tok)); v.bar_meters.append(meter)
             v.bar_start = v.t; v.bar_acc = {}
             v.marks = getattr(v, 'marks', []); v.marks.append((tok, len(v.notes), v.t)); continue
         if kind == 'tie':
@@ -327,12 +328,14 @@ def to_smf(song, expand=True):
     return b'MThd' + struct.pack('>IHHH', 6, 1, len(tracks), PPQ) + b''.join(track(t) for t in tracks)
 
 def bar_check(song):
-    """Return list of (voice, line, start, length) for bars whose length != meter (pickup bar 1 and final bar exempt)."""
+    """Return list of (voice, line, start, length) for bars whose length != the meter in force for that bar (an inline
+    [M:] or M: line changes it; pickup bar 1 and final bar exempt). Until 2026-12-15 every bar was compared with the
+    last meter read, so a tune with meter changes was flagged wrongly (found on ACE output, local-ace E-25)."""
     bad = []
     for v in song['voices']:
-        bars = [b for b in v.bars if b[1] > 0]
-        for i, (s, L, ln, tok) in enumerate(bars):
-            if L != song['meter'] and i != 0 and i != len(bars)-1: bad.append((v.id, ln, s, L))
+        bars = [(b, m) for b, m in zip(v.bars, v.bar_meters) if b[1] > 0]
+        for i, ((s, L, ln, tok), m) in enumerate(bars):
+            if L != m and i != 0 and i != len(bars)-1: bad.append((v.id, ln, s, L))
     return bad
 
 def convert(text, expand=True, propagate='octave', lyrics='error'):
