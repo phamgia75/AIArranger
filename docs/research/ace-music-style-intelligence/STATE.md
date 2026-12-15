@@ -1,4 +1,4 @@
-# STATE — updated 2026-12-14
+# STATE — updated 2026-12-15
 
 - Branch: `research/ace-music-style-intelligence`, base `main` @ `0eb6d098409aee1710dd18a892782a79be630d49`.
 - Phase: 0 PARTIAL; Phase 1 L1 harness PARTIAL (E-11); P1 done (deterministic); P3 VERIFIED author-run (E-6, E-12); P2 PARTIAL. Execution model updated by Owner
@@ -45,6 +45,7 @@ Priority 2 (Audio-to-Style), next: (1) done 2026-12-14: chord v5 front end PASS 
 Beat tracking with the genre tempo prior already passes (E-13).
 Priority 3 (AI Style Generator): done 2026-12-14: provider #0, a seeded genre grammar that writes whole Styles (Intro1, Var1-4, Fill1-4, Break, End1); 15/15 pass every check of the protocol fixed first (E-22, [results](results/P3_STYLE_GEN.md)). Sound quality UNVERIFIED until the Owner listens.
 Spleeter (Owner chose Python 3.11, 2026-12-15): bass separation still fails, −14.8 dB on held-out #8; not adopted (E-24).
-Owner 2026-12-15 on the backing renders: "Nghe tạm được" (acceptable for now). On ACE: "Không được bỏ qua" (must not be skipped): ACE has still not run; cloud cannot reach the weights host; the Mac run per LOCAL_ACE_BRIEF.md is the path.
+Owner 2026-12-15 on the backing renders: "Nghe tạm được" (acceptable for now). On ACE: "Không được bỏ qua" (must not be skipped).
+ACE local run (2026-12-15, Owner's Mac, E-25, [results](results/local-ace/RESULTS.md)): done L0, setup, L2, L4, L7 on MLX 4-bit. Licence byte-exact, COMMERCIAL HOLD unchanged; ABC valid 15/15 in abc2midi (14/15 in P1: P1 bar check ignores inline `M:` changes, fix with a test in cloud); controllability 20 %, NOT controllable (Slow Rock never 12/8; plan obeys, ABC drifts); 9/9 eligible scores drive a passing Style backing. Next on the Mac (fresh session, from RESULTS.md + metrics.json): L1 (latency/memory, 4- vs 8-bit; `lm-mlx-8bit` already downloaded), L3, L5, L6. Setup note: the HTTP service needs `dit/` and `decoder/` for its warm-up, even for score-only. Billing plan for this block: Owner to confirm (API or Max).
 Priority 4 (ABC-to-MIDI/ACE): done 2026-12-14 without running ACE: the P1 converter reads ACE's documented score layout (21/21), a P1 time-signature defect was found and fixed, and a lead sheet now drives a generated Style (24/24 renders pass) (E-23, [results](results/P4_ABC_ACE_LEADSHEET.md)).
 Owed: independent review of everything above (PENDING, reviewer access needed — see PLAN).

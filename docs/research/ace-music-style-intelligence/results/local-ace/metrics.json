@@ -1,0 +1,1274 @@
+{
+ "date": "2026-12-15",
+ "brief": "LOCAL_ACE_BRIEF.md",
+ "variant": "mlx-4bit",
+ "steps": [
+  "L0",
+  "setup",
+  "L2",
+  "L4",
+  "L7"
+ ],
+ "summary": {
+  "runs": 15,
+  "with_abc": 15,
+  "L2": {
+   "valid": 14,
+   "pct": 93.3,
+   "oracle_clean": 15,
+   "oracle_no_bar_warnings": 15,
+   "p1_parse": 15,
+   "p1_strict_bars_ok": 14,
+   "adjudicated_valid": 15,
+   "adjudication": "slow_rock s4: the 2 bars flagged by the P1 converter are 5/8 bars under an inline M:5/8; they equal their M:. P1 bar_check compares every bar with one meter and ignores inline M: changes (converter limit); abc2midi, which follows inline M:, reports no bad bar. Author's adjudication, needs independent review."
+  },
+  "L4": {
+   "all_three": 3,
+   "pct": 20.0,
+   "controllable": false,
+   "M": 8,
+   "K": 13,
+   "Q": 7,
+   "per_genre": {
+    "bolero": {
+     "M": 5,
+     "K": 3,
+     "Q": 3,
+     "all": 1
+    },
+    "slow_rock": {
+     "M": 0,
+     "K": 5,
+     "Q": 0,
+     "all": 0
+    },
+    "rumba": {
+     "M": 3,
+     "K": 5,
+     "Q": 4,
+     "all": 2
+    }
+   },
+   "plan_metadata_matches_request": 15,
+   "descriptive_Q_within_2qpm": 13
+  },
+  "L7": {
+   "eligible": 9,
+   "pass": 9,
+   "pct": 100.0,
+   "not_eligible": {
+    "slow_rock s2": "meter 6/8",
+    "slow_rock s3": "meter 6/8",
+    "slow_rock s4": "not L2-valid (P1 tool)",
+    "slow_rock s5": "meter 6/8",
+    "rumba s1": "meter 2/4",
+    "rumba s5": "meter 2/4"
+   },
+   "note": "slow_rock s1 came back in 4/4 and was rendered with Bolero (first 4/4 genre in backing.GENRES_FOR)"
+  },
+  "L1_preliminary": {
+   "wall_to_abc_end_s": {
+    "median": 22.73,
+    "max": 38.36
+   },
+   "abc_stage_s": {
+    "median": 11.61,
+    "max": 20.31
+   },
+   "abc_tokens": {
+    "median": 879,
+    "max": 1652
+   },
+   "note": "4-bit only, no memory figures, no 8-bit yet: L1 proper is a later step"
+  },
+  "stored_score_equals_last_abc_event": 15
+ },
+ "runs": [
+  {
+   "genre": "bolero",
+   "seed": 1,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 15.32,
+   "server_elapsed_abc_end_s": 13.576354374876246,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.38590750005096197,
+     "tokens": 18
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 7.01717675011605,
+     "tokens": 616
+    }
+   },
+   "plan": {
+    "bpm": 70,
+    "keyscale": "A minor",
+    "timesignature": "4",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 797,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 52,
+    "bad_bars_strict": 0,
+    "bad_bars_p1_exempt": 0,
+    "bad_examples": [],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "4/4",
+    "K": "C major",
+    "Q_raw": "1/4=70",
+    "Q_qpm": 70.0,
+    "n_M": 1,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "4/4",
+     "K": "A minor",
+     "qpm": 70
+    },
+    "match": {
+     "M": true,
+     "K": false,
+     "Q": true
+    },
+    "all": false
+   },
+   "valid": true,
+   "l7": {
+    "eligible": true,
+    "genre": "bolero",
+    "pass": true,
+    "tune_bars": 26,
+    "n_failures": {
+     "melody": 0,
+     "rules": 0,
+     "changes": 0,
+     "grid_tempo": 0
+    },
+    "failures": {}
+   }
+  },
+  {
+   "genre": "bolero",
+   "seed": 2,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 17.5,
+   "server_elapsed_abc_end_s": 16.003057708963752,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.3625685418955982,
+     "tokens": 18
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 8.348622750025243,
+     "tokens": 716
+    }
+   },
+   "plan": {
+    "bpm": 70,
+    "keyscale": "A minor",
+    "timesignature": "4",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 906,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 54,
+    "bad_bars_strict": 0,
+    "bad_bars_p1_exempt": 0,
+    "bad_examples": [],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "4/4",
+    "K": "A minor",
+    "Q_raw": "1/4=71",
+    "Q_qpm": 71.0,
+    "n_M": 1,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "4/4",
+     "K": "A minor",
+     "qpm": 70
+    },
+    "match": {
+     "M": true,
+     "K": true,
+     "Q": false
+    },
+    "all": false
+   },
+   "valid": true,
+   "l7": {
+    "eligible": true,
+    "genre": "bolero",
+    "pass": true,
+    "tune_bars": 27,
+    "n_failures": {
+     "melody": 0,
+     "rules": 0,
+     "changes": 0,
+     "grid_tempo": 0
+    },
+    "failures": {}
+   }
+  },
+  {
+   "genre": "bolero",
+   "seed": 3,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 20.44,
+   "server_elapsed_abc_end_s": 18.903332083951682,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.36221358296461403,
+     "tokens": 18
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 9.166060250019655,
+     "tokens": 779
+    }
+   },
+   "plan": {
+    "bpm": 70,
+    "keyscale": "A minor",
+    "timesignature": "4",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 966,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 54,
+    "bad_bars_strict": 0,
+    "bad_bars_p1_exempt": 0,
+    "bad_examples": [],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "4/4",
+    "K": "A minor",
+    "Q_raw": "1/4=70",
+    "Q_qpm": 70.0,
+    "n_M": 1,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "4/4",
+     "K": "A minor",
+     "qpm": 70
+    },
+    "match": {
+     "M": true,
+     "K": true,
+     "Q": true
+    },
+    "all": true
+   },
+   "valid": true,
+   "l7": {
+    "eligible": true,
+    "genre": "bolero",
+    "pass": true,
+    "tune_bars": 27,
+    "n_failures": {
+     "melody": 0,
+     "rules": 0,
+     "changes": 0,
+     "grid_tempo": 0
+    },
+    "failures": {}
+   }
+  },
+  {
+   "genre": "bolero",
+   "seed": 4,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 16.52,
+   "server_elapsed_abc_end_s": 14.795884625054896,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.19471004093065858,
+     "tokens": 1
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 7.784493750194088,
+     "tokens": 669
+    }
+   },
+   "plan": {
+    "bpm": 70,
+    "keyscale": "A minor",
+    "timesignature": "4",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 873,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 54,
+    "bad_bars_strict": 0,
+    "bad_bars_p1_exempt": 0,
+    "bad_examples": [],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "4/4",
+    "K": "C major",
+    "Q_raw": "1/4=70",
+    "Q_qpm": 70.0,
+    "n_M": 1,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "4/4",
+     "K": "A minor",
+     "qpm": 70
+    },
+    "match": {
+     "M": true,
+     "K": false,
+     "Q": true
+    },
+    "all": false
+   },
+   "valid": true,
+   "l7": {
+    "eligible": true,
+    "genre": "bolero",
+    "pass": true,
+    "tune_bars": 27,
+    "n_failures": {
+     "melody": 0,
+     "rules": 0,
+     "changes": 0,
+     "grid_tempo": 0
+    },
+    "failures": {}
+   }
+  },
+  {
+   "genre": "bolero",
+   "seed": 5,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 19.59,
+   "server_elapsed_abc_end_s": 17.80363104213029,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.3831711660604924,
+     "tokens": 18
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 9.229224166832864,
+     "tokens": 790
+    }
+   },
+   "plan": {
+    "bpm": 70,
+    "keyscale": "A minor",
+    "timesignature": "4",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 975,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 52,
+    "bad_bars_strict": 0,
+    "bad_bars_p1_exempt": 0,
+    "bad_examples": [],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "4/4",
+    "K": "A minor",
+    "Q_raw": "1/4=69",
+    "Q_qpm": 69.0,
+    "n_M": 1,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "4/4",
+     "K": "A minor",
+     "qpm": 70
+    },
+    "match": {
+     "M": true,
+     "K": true,
+     "Q": false
+    },
+    "all": false
+   },
+   "valid": true,
+   "l7": {
+    "eligible": true,
+    "genre": "bolero",
+    "pass": true,
+    "tune_bars": 26,
+    "n_failures": {
+     "melody": 0,
+     "rules": 0,
+     "changes": 0,
+     "grid_tempo": 0
+    },
+    "failures": {}
+   }
+  },
+  {
+   "genre": "slow_rock",
+   "seed": 1,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 21.7,
+   "server_elapsed_abc_end_s": 20.15648441691883,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.19695254205726087,
+     "tokens": 1
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 11.322314041899517,
+     "tokens": 813
+    }
+   },
+   "plan": {
+    "bpm": 99,
+    "keyscale": "C major",
+    "timesignature": "12",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 1041,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 74,
+    "bad_bars_strict": 0,
+    "bad_bars_p1_exempt": 0,
+    "bad_examples": [],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "4/4",
+    "K": "C major",
+    "Q_raw": "1/4=100",
+    "Q_qpm": 100.0,
+    "n_M": 1,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "12/8",
+     "K": "C major",
+     "qpm": 99
+    },
+    "match": {
+     "M": false,
+     "K": true,
+     "Q": false
+    },
+    "all": false
+   },
+   "valid": true,
+   "l7": {
+    "eligible": true,
+    "genre": "bolero",
+    "pass": true,
+    "tune_bars": 37,
+    "n_failures": {
+     "melody": 0,
+     "rules": 0,
+     "changes": 0,
+     "grid_tempo": 0
+    },
+    "failures": {}
+   }
+  },
+  {
+   "genre": "slow_rock",
+   "seed": 2,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 24.49,
+   "server_elapsed_abc_end_s": 21.16320366715081,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.19506716704927385,
+     "tokens": 1
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 10.524895082926378,
+     "tokens": 901
+    }
+   },
+   "plan": {
+    "bpm": 99,
+    "keyscale": "C major",
+    "timesignature": "12",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 1138,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 76,
+    "bad_bars_strict": 0,
+    "bad_bars_p1_exempt": 0,
+    "bad_examples": [],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "6/8",
+    "K": "C major",
+    "Q_raw": "1/4=76",
+    "Q_qpm": 76.0,
+    "n_M": 1,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "12/8",
+     "K": "C major",
+     "qpm": 99
+    },
+    "match": {
+     "M": false,
+     "K": true,
+     "Q": false
+    },
+    "all": false
+   },
+   "valid": true,
+   "l7": {
+    "eligible": false,
+    "reason": "meter 6/8"
+   }
+  },
+  {
+   "genre": "slow_rock",
+   "seed": 3,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 22.14,
+   "server_elapsed_abc_end_s": 20.106440749950707,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.27409962518140674,
+     "tokens": 1
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 11.609753957949579,
+     "tokens": 768
+    }
+   },
+   "plan": {
+    "bpm": 99,
+    "keyscale": "C major",
+    "timesignature": "12",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 974,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 74,
+    "bad_bars_strict": 0,
+    "bad_bars_p1_exempt": 0,
+    "bad_examples": [],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "6/8",
+    "K": "C major",
+    "Q_raw": "1/4=74",
+    "Q_qpm": 74.0,
+    "n_M": 1,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "12/8",
+     "K": "C major",
+     "qpm": 99
+    },
+    "match": {
+     "M": false,
+     "K": true,
+     "Q": false
+    },
+    "all": false
+   },
+   "valid": true,
+   "l7": {
+    "eligible": false,
+    "reason": "meter 6/8"
+   }
+  },
+  {
+   "genre": "slow_rock",
+   "seed": 4,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 27.84,
+   "server_elapsed_abc_end_s": 25.968693583039567,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.1950936249922961,
+     "tokens": 1
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 14.290876582963392,
+     "tokens": 925
+    }
+   },
+   "plan": {
+    "bpm": 99,
+    "keyscale": "C major",
+    "timesignature": "12",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 1174,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 98,
+    "bad_bars_strict": 2,
+    "bad_bars_p1_exempt": 2,
+    "bad_examples": [
+     {
+      "voice": "Vocal",
+      "line": 16,
+      "bar_index": 1,
+      "length": "5/8"
+     },
+     {
+      "voice": "Ins",
+      "line": 19,
+      "bar_index": 1,
+      "length": "5/8"
+     }
+    ],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "6/8",
+    "K": "C major",
+    "Q_raw": "1/4=100",
+    "Q_qpm": 100.0,
+    "n_M": 5,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "12/8",
+     "K": "C major",
+     "qpm": 99
+    },
+    "match": {
+     "M": false,
+     "K": true,
+     "Q": false
+    },
+    "all": false
+   },
+   "valid": false,
+   "l7": null
+  },
+  {
+   "genre": "slow_rock",
+   "seed": 5,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 25.79,
+   "server_elapsed_abc_end_s": 24.159704958787188,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.217989832861349,
+     "tokens": 1
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 13.227945584105328,
+     "tokens": 898
+    }
+   },
+   "plan": {
+    "bpm": 99,
+    "keyscale": "C major",
+    "timesignature": "12",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 1124,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 100,
+    "bad_bars_strict": 0,
+    "bad_bars_p1_exempt": 0,
+    "bad_examples": [],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "6/8",
+    "K": "C major",
+    "Q_raw": "1/4=101",
+    "Q_qpm": 101.0,
+    "n_M": 1,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "12/8",
+     "K": "C major",
+     "qpm": 99
+    },
+    "match": {
+     "M": false,
+     "K": true,
+     "Q": false
+    },
+    "all": false
+   },
+   "valid": true,
+   "l7": {
+    "eligible": false,
+    "reason": "meter 6/8"
+   }
+  },
+  {
+   "genre": "rumba",
+   "seed": 1,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 38.14,
+   "server_elapsed_abc_end_s": 36.93666191701777,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.17301400005817413,
+     "tokens": 1
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 19.509095875080675,
+     "tokens": 1582
+    }
+   },
+   "plan": {
+    "bpm": 100,
+    "keyscale": "D minor",
+    "timesignature": "4",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 1903,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 150,
+    "bad_bars_strict": 0,
+    "bad_bars_p1_exempt": 0,
+    "bad_examples": [],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "2/4",
+    "K": "D minor",
+    "Q_raw": "1/4=100",
+    "Q_qpm": 100.0,
+    "n_M": 1,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "4/4",
+     "K": "D minor",
+     "qpm": 100
+    },
+    "match": {
+     "M": false,
+     "K": true,
+     "Q": true
+    },
+    "all": false
+   },
+   "valid": true,
+   "l7": {
+    "eligible": false,
+    "reason": "meter 2/4"
+   }
+  },
+  {
+   "genre": "rumba",
+   "seed": 2,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 22.73,
+   "server_elapsed_abc_end_s": 21.42298200004734,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.296104250010103,
+     "tokens": 12
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 11.979459958150983,
+     "tokens": 879
+    }
+   },
+   "plan": {
+    "bpm": 100,
+    "keyscale": "D minor",
+    "timesignature": "4",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 1180,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 76,
+    "bad_bars_strict": 0,
+    "bad_bars_p1_exempt": 0,
+    "bad_examples": [],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "4/4",
+    "K": "D minor",
+    "Q_raw": "1/4=100",
+    "Q_qpm": 100.0,
+    "n_M": 1,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "4/4",
+     "K": "D minor",
+     "qpm": 100
+    },
+    "match": {
+     "M": true,
+     "K": true,
+     "Q": true
+    },
+    "all": true
+   },
+   "valid": true,
+   "l7": {
+    "eligible": true,
+    "genre": "rumba",
+    "pass": true,
+    "tune_bars": 38,
+    "n_failures": {
+     "melody": 0,
+     "rules": 0,
+     "changes": 0,
+     "grid_tempo": 0
+    },
+    "failures": {}
+   }
+  },
+  {
+   "genre": "rumba",
+   "seed": 3,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 25.54,
+   "server_elapsed_abc_end_s": 24.448149292031303,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.2994030839763582,
+     "tokens": 12
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 12.486614540917799,
+     "tokens": 1115
+    }
+   },
+   "plan": {
+    "bpm": 100,
+    "keyscale": "D minor",
+    "timesignature": "4",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 1316,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 76,
+    "bad_bars_strict": 0,
+    "bad_bars_p1_exempt": 0,
+    "bad_examples": [],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "4/4",
+    "K": "D minor",
+    "Q_raw": "1/4=101",
+    "Q_qpm": 101.0,
+    "n_M": 1,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "4/4",
+     "K": "D minor",
+     "qpm": 100
+    },
+    "match": {
+     "M": true,
+     "K": true,
+     "Q": false
+    },
+    "all": false
+   },
+   "valid": true,
+   "l7": {
+    "eligible": true,
+    "genre": "rumba",
+    "pass": true,
+    "tune_bars": 38,
+    "n_failures": {
+     "melody": 0,
+     "rules": 0,
+     "changes": 0,
+     "grid_tempo": 0
+    },
+    "failures": {}
+   }
+  },
+  {
+   "genre": "rumba",
+   "seed": 4,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 26.34,
+   "server_elapsed_abc_end_s": 24.901520542101935,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.29108583298511803,
+     "tokens": 12
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 13.954943499993533,
+     "tokens": 1081
+    }
+   },
+   "plan": {
+    "bpm": 100,
+    "keyscale": "D minor",
+    "timesignature": "4",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 1290,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 76,
+    "bad_bars_strict": 0,
+    "bad_bars_p1_exempt": 0,
+    "bad_examples": [],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "4/4",
+    "K": "D minor",
+    "Q_raw": "1/4=100",
+    "Q_qpm": 100.0,
+    "n_M": 1,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "4/4",
+     "K": "D minor",
+     "qpm": 100
+    },
+    "match": {
+     "M": true,
+     "K": true,
+     "Q": true
+    },
+    "all": true
+   },
+   "valid": true,
+   "l7": {
+    "eligible": true,
+    "genre": "rumba",
+    "pass": true,
+    "tune_bars": 38,
+    "n_failures": {
+     "melody": 0,
+     "rules": 0,
+     "changes": 0,
+     "grid_tempo": 0
+    },
+    "failures": {}
+   }
+  },
+  {
+   "genre": "rumba",
+   "seed": 5,
+   "variant": "mlx-4bit",
+   "status": "complete",
+   "wall_to_abc_end_s": 38.36,
+   "server_elapsed_abc_end_s": 37.39986200002022,
+   "stages": {
+    "plan": {
+     "reason": "stop",
+     "seconds": 0.3804545409511775,
+     "tokens": 18
+    },
+    "abc": {
+     "reason": "stop",
+     "seconds": 20.313962707994506,
+     "tokens": 1652
+    }
+   },
+   "plan": {
+    "bpm": 100,
+    "keyscale": "D minor",
+    "timesignature": "4",
+    "duration": 90
+   },
+   "same_as_stored_score": true,
+   "messages": [],
+   "abc_bytes": 1971,
+   "oracle": {
+    "rc": 0,
+    "errors": [],
+    "n_errors": 0,
+    "bar_warnings": [],
+    "n_bar_warnings": 0,
+    "n_warnings": 0,
+    "midi": true
+   },
+   "p1": {
+    "parse": true,
+    "bars": 150,
+    "bad_bars_strict": 0,
+    "bad_bars_p1_exempt": 0,
+    "bad_examples": [],
+    "warnings": 0
+   },
+   "headers": {
+    "M": "2/4",
+    "K": "D minor",
+    "Q_raw": "1/4=100",
+    "Q_qpm": 100.0,
+    "n_M": 1,
+    "n_K": 1,
+    "n_Q": 1
+   },
+   "l4": {
+    "want": {
+     "M": "4/4",
+     "K": "D minor",
+     "qpm": 100
+    },
+    "match": {
+     "M": false,
+     "K": true,
+     "Q": true
+    },
+    "all": false
+   },
+   "valid": true,
+   "l7": {
+    "eligible": false,
+    "reason": "meter 2/4"
+   }
+  }
+ ]
+}
