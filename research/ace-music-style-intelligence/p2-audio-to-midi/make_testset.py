@@ -75,6 +75,16 @@ SONGS_HELDOUT7 = {
     'rumba': [(3, 'maj'), (10, '7'), (3, 'maj'), (10, '7'), (8, 'maj'), (3, 'maj'), (10, '7'), (3, 'maj')],
 }
 TEMPO_SCALES_HELDOUT7 = [0.93, 1.13]
+# Held-out #8: made after the Spleeter addendum was fixed (PHASE2_TEST_DESIGN.md, 2026-12-15); keys, progressions and
+# tempo scales not used before. Judged once for Spleeter (and HPSS reported beside it).
+SONGS_HELDOUT8 = {
+    'bolero': [(2, 'min'), (2, 'min'), (7, 'min'), (9, '7'), (2, 'min'), (7, 'min'), (9, '7'), (2, 'min')],
+    'slow_rock': [(4, 'maj'), (1, 'min'), (9, 'maj'), (11, '7'), (4, 'maj'), (8, 'min'), (9, 'maj'), (11, 'maj')],
+    'rumba': [(5, 'min'), (0, '7'), (5, 'min'), (0, '7'), (10, 'min'), (5, 'min'), (0, '7'), (5, 'min')],
+}
+TEMPO_SCALES_HELDOUT8 = [0.89, 1.16]
+if __import__('os').environ.get('SET') == 'heldout8':
+    SONGS, TEMPO_SCALES = SONGS_HELDOUT8, TEMPO_SCALES_HELDOUT8
 if __import__('os').environ.get('SET') == 'heldout7':
     SONGS, TEMPO_SCALES = SONGS_HELDOUT7, TEMPO_SCALES_HELDOUT7
 if __import__('os').environ.get('SET') == 'heldout6':

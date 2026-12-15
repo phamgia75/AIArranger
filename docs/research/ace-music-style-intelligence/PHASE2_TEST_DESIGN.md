@@ -94,6 +94,23 @@ Ground truth: multitrack MIDI rendered to audio with a free, license-clean Sound
     worst dev song, then highest mean; frozen and committed with the definition of held-out #7 (new keys, progressions,
     tempo scales), generated after that commit and judged once.
 
+- **Spleeter addendum (fixed 2026-12-15, before any Spleeter run; Owner chose to set up Python 3.11 for it).**
+  Python 3.11 turned out to be installed on this machine already, so no download was needed for it. Candidate:
+  Spleeter 2.4.2 (MIT) with the pretrained `4stems` model from Deezer's GitHub release v1.4.0 (MIT; archive SHA-256
+  3adb4a50…429dfaa8), TensorFlow 2.12.1 (Apache-2.0), CPU only. Nothing is tuned: the model is used as published.
+  - Input: the same mixture as the HPSS benchmark (sum of the three rendered stems, peak-normalised), at 44.1 kHz,
+    mono copied to both channels. Mapping: Spleeter `drums` → drum, `bass` → bass, `other` + `vocals` → chord. Stems
+    are downmixed and resampled to 22.05 kHz before scoring, so SI-SDR uses the same references as the HPSS run.
+  - Gate (unchanged): SI-SDR improvement over the mixture, mean over songs, **≥ +6 dB for drums and for bass**.
+  - Transcription on the Spleeter stems uses the settings frozen in `results_septrans_dev.json` (in-house drums,
+    Basic Pitch and pYIN for bass, their latencies) with no re-tuning; floors unchanged. Because those settings were
+    chosen on HPSS stems, a transcription miss on Spleeter stems is reported as such, not tuned away here.
+  - Sets: dev and held-out #7 are reported (Spleeter has no parameter that could have been fitted to them); the
+    judgement is on a new **held-out #8** (keys, progressions and tempo scales 0.89 / 1.16 not used before), defined in
+    `make_testset.py` in this commit and generated after it. Judged once. The HPSS result on #8 is reported beside it.
+  - If Spleeter passes separation, adopting it in the end-to-end pipeline is a separate change with its own run; this
+    addendum only measures separation and transcription.
+
 - **End-to-end protocol, audio → Pa5X `.stg` (fixed 2026-12-14, before any end-to-end run).** Pipeline: genre tempo
   prior beats, downbeat, chord v6, separation, drum and bass/chord transcription (the frozen dev choices), then one
   1-bar Var1 loop per song: notes are mapped to ticks on the detected beat grid, the bars whose detected chord is the
