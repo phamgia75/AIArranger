@@ -52,7 +52,7 @@ Interfaces (research prototypes exist for each; product integration is an Owner 
   until the licence question is settled.
 - **Drop:** Spleeter for bass; ACE 8-bit (no gain over 4-bit, +1 GB).
 
-## 4. Decisions only the Owner can take (none taken here)
+## 4. Decisions only the Owner can take (answered 2026-12-16, see §4b)
 1. Hardware L3: whether and when a research Style may be loaded on the Pa5X (NATIVE_SOUND_WRITE_HOLD and Hardware
    Acceptance stay as they are until then).
 2. Product integration: whether PRs 113 and 114 (draft) go to product review, and whether the per-track params writer
@@ -61,10 +61,29 @@ Interfaces (research prototypes exist for each; product integration is an Owner 
 4. Audio-to-Style scope: ship chords + timing only (drums/bass from the generator), or fund more work on separation.
 5. Independent review: which reviewer (Gemini 4 Carbon or another non-author) and how they get access.
 
+## 4b. Owner answers (2026-12-16 21:21 VN, quoted, then how they are applied)
+> "1. File style theo đúng định dạng korg có thể đọc được / 2. Có / 3. Giữ để nghiên cứu / 4. Tôi không quan tâm là
+> tách từng track hay dùng AI tạo sinh để tái tạo lại, quan trọng là càng giống bản gốc càng tốt và giả lập sát nhất
+> với các nhạc cụ của file audio. File style không có chord progression, thường chỉ là Cmajor7 và kéo dài khoảng 4
+> measures, 8 measures, 16 measures hoắc 32 meassure / 5. Review có thể dùng codex hoặc gpt astra 6.3 lúc cần review
+> gửi tôi prompt để tôi chuyển tiếp cho agent khác"
+
+- **D-1 (Hardware L3):** deliver a test Style in the exact Korg format that the Pa5X can read. The Owner loads it on
+  the device himself. Duet writes nothing to the Pa5X; NATIVE_SOUND_WRITE_HOLD, NF-12A/NF-12B/NF-13 and Hardware
+  Acceptance stay unchanged. Acceptance rules for the file are fixed before it is built.
+- **D-2 (product review):** yes. PRs 113 and 114 are marked ready for review (2026-12-16); the Style generator follows
+  as its own PR. No merge to main without the Owner.
+- **D-3 (ACE):** research-only. No commercial use while the licence is on COMMERCIAL HOLD.
+- **D-4 (Audio-to-Style):** the method is open (per-track separation or generative re-creation); the measure is how
+  close the result is to the original audio and its instruments. A Style holds no chord progression: patterns are
+  written on a Cmaj7 reference and last 4, 8, 16 or 32 measures. This replaces "chords + timing only" as the target.
+- **D-5 (independent review):** Codex or GPT Astra 6.3. Duet writes a self-contained review prompt; the Owner forwards
+  it. First prompt: [REVIEW_PROMPT_PR113_114.md](REVIEW_PROMPT_PR113_114.md).
+
 ## 5. Not verified (do not read the tables above as more than they say)
 - No Style from any path has been loaded or played on a Pa5X (L3).
 - How the generated Styles sound: only the Owner's "acceptable for now" on the backing demo renders; GM soundfont renders.
 - All test material is synthetic, except the 12 real Pa5X files read on the Mac (read-only) and the ACE scores.
 - One open converter case: 4-bit ACE Slow Rock seed 4 (meter line under `V:`) is still flagged by P1; it could not be
   reproduced in the cloud without the score excerpt. It does not change any verdict above.
-- Author-run throughout; independent review PENDING.
+- Author-run throughout; independent review PENDING (prompt for PRs 113/114 ready, D-5).
