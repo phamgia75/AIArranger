@@ -4,6 +4,7 @@ piano 0-5, strings 48, organ 16) in random keys, tempi and voicings, mixed with 
 passed through the same frozen separation as the pipeline so the classifier sees separated chord-part stems.
 Audio is rendered with FluidSynth (separate program) and FluidR3_GM; nothing rendered is committed.
   python3 -I timbre_family.py render OUT_DIR SOUNDFONT [N_PER_PROGRAM] [SEED]
+The shipped timbre_model.json is trained on two renders (seed 7 and seed 11, 12 phrases per program each), C 0.2.
 """
 import json
 import os
@@ -90,9 +91,14 @@ def render(out, sf2, n_per=12, seed=7):
 
 
 def features(y, sr):
-    """Timbre statistics of a stem: MFCC 1-19 mean and std, spectral contrast mean, flatness and centroid mean/std,
-    and loudness-weighted so silence does not count."""
+    """Timbre statistics of a stem over its loud frames: MFCC 1-19 mean and std, spectral contrast mean, centroid
+    mean and std. Found after held-out #10: the input's 16-bit rounding flipped the class through the top contrast
+    band (near-silent in rendered audio, so ruled by the noise floor) and spectral flatness (spread ~2e-4). Both are
+    gone, and a fixed -70 dB noise floor is added to the peak-normalised stem before the analysis."""
     import librosa
+    y = np.asarray(y, float)
+    y = y / (np.max(np.abs(y)) + 1e-9)
+    y = y + np.random.default_rng(0).normal(0.0, 10 ** (-70 / 20), len(y))   # fixed -70 dB floor: near-silent bands
     S = np.abs(librosa.stft(y, n_fft=2048, hop_length=512))
     rms = librosa.feature.rms(S=S)[0]
     keep = rms > 0.1 * (rms.max() + 1e-9)
@@ -100,26 +106,25 @@ def features(y, sr):
         keep[:] = True
     mf = librosa.feature.mfcc(S=librosa.power_to_db(librosa.feature.melspectrogram(S=S ** 2, sr=sr)), n_mfcc=20)[1:]
     con = librosa.feature.spectral_contrast(S=S, sr=sr)
-    flat = librosa.feature.spectral_flatness(S=S)[0]
     cen = librosa.feature.spectral_centroid(S=S, sr=sr)[0] / 4000.0
-    parts = [mf[:, keep].mean(1), mf[:, keep].std(1), con[:, keep].mean(1),
-             [flat[keep].mean(), flat[keep].std(), cen[keep].mean(), cen[keep].std()]]
+    parts = [mf[:, keep].mean(1), mf[:, keep].std(1), con[:-1, keep].mean(1),
+             [cen[keep].mean(), cen[keep].std()]]
     return np.concatenate([np.asarray(p, float) for p in parts])
 
 
 class Model:
-    def __init__(self, kind='logreg', classes=('guitar', 'piano', 'strings', 'organ')):
-        self.kind, self.classes = kind, list(classes)
+    def __init__(self, kind='logreg', classes=('guitar', 'piano', 'strings', 'organ'), C=0.2):
+        self.kind, self.classes, self.C = kind, list(classes), C
 
     def fit(self, X, y):
         X = np.asarray(X)
-        self.mu, self.sd = X.mean(0), X.std(0) + 1e-9
+        self.mu, self.sd = X.mean(0), np.maximum(X.std(0), 1e-3 * np.abs(X.mean(0)) + 1e-6)
         Z = (X - self.mu) / self.sd
         if self.kind == 'centroid':
             self.c = {k: Z[np.array(y) == k].mean(0) for k in self.classes}
         else:
             from sklearn.linear_model import LogisticRegression
-            self.m = LogisticRegression(max_iter=2000, C=0.5).fit(Z, y)
+            self.m = LogisticRegression(max_iter=4000, C=self.C).fit(Z, y)
         return self
 
     def predict(self, X):

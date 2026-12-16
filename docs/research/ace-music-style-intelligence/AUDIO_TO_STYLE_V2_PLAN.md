@@ -45,3 +45,8 @@ everything else in v2 stays frozen (b960860). Floors above are unchanged.
 - **Judging:** held-out #10 (new tonics, progressions and tempo scales, defined in the freeze commit and generated after
   it), judged once against all floors. If v3 fails again, the result is recorded and the family floor goes to the Owner
   as a scope question (suggested sound family only, not a measured claim).
+
+## v3.1 addendum (2026-12-16, after held-out #10, before held-out #11 exists)
+Only the timbre classifier changes (see results, "Found after judging"). Held-out #11 is judged once on all floors with
+the standard run, and the instrument-family floor is also checked through the real-audio command on each mix saved as
+16-bit WAV: v3.1 passes only if both give ≥ 4/6.

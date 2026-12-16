@@ -99,6 +99,16 @@ SONGS_HELDOUT10 = {
     'rumba': [(6, 'min'), (1, '7'), (6, 'min'), (1, '7'), (11, 'min'), (6, 'min'), (1, '7'), (6, 'min')],
 }
 TEMPO_SCALES_HELDOUT10 = [0.86, 1.14]
+# Held-out #11: made after the v3.1 timbre classifier was frozen (timbre_model.json, 2026-12-16); tonics, progressions
+# and tempo scales not used before. Judged once (standard run and 16-bit WAV through a2s_v2.py --audio).
+SONGS_HELDOUT11 = {
+    'bolero': [(6, 'min'), (6, 'min'), (11, 'min'), (1, '7'), (6, 'min'), (11, 'min'), (1, '7'), (6, 'min')],
+    'slow_rock': [(11, 'maj'), (8, 'min'), (4, 'maj'), (6, '7'), (11, 'maj'), (3, 'min'), (4, 'maj'), (6, 'maj')],
+    'rumba': [(8, 'min'), (3, '7'), (8, 'min'), (3, '7'), (1, 'min'), (8, 'min'), (3, '7'), (8, 'min')],
+}
+TEMPO_SCALES_HELDOUT11 = [0.84, 1.23]
+if __import__('os').environ.get('SET') == 'heldout11':
+    SONGS, TEMPO_SCALES = SONGS_HELDOUT11, TEMPO_SCALES_HELDOUT11
 if __import__('os').environ.get('SET') == 'heldout10':
     SONGS, TEMPO_SCALES = SONGS_HELDOUT10, TEMPO_SCALES_HELDOUT10
 if __import__('os').environ.get('SET') == 'heldout9':

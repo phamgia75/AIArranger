@@ -3,6 +3,8 @@ Front end frozen and reused from e2e_audio_to_stg.analyse (beat, downbeat, chord
 Builds a 4-bar Var1 on C maj7: drums by class on the grid; bass and chord part re-created as chord roles read against
 the chord of each bar. Writes a native .stg with the product writer (stg_roundtrip) and measures against the truth.
   python3 -I a2s_v2.py SET_DIR OUT_DIR OUT_JSON STG_ROUNDTRIP AIMT_PROBE SEPTRANS_DEV_JSON PA5X_SMF_TOOL
+Real audio (no ground truth, v3 settings, nothing leaves the machine):
+  python3 -I a2s_v2.py --audio WAV GENRE OUT_DIR STG_ROUNDTRIP PA5X_SMF_TOOL     GENRE: bolero | slow_rock | rumba
 """
 import json
 import os
@@ -400,5 +402,54 @@ def main():
     print(json.dumps({k: v for k, v in s.items() if k not in ('songs',)}, indent=1))
 
 
+def audio_main(wav, genre, outdir, tool, smf_tool):
+    """One recording -> full Style (.stg through the product writer, plus the SMF fallback) and a small JSON sheet.
+    Uses the v3 settings. The genre sets the beat prior and the meter (Slow Rock 12/8, the others 4/4)."""
+    import librosa
+    import timbre_family
+    global DRUM_CFG
+    DRUM_CFG = DRUM_CFG_V3
+    assert genre in ('bolero', 'slow_rock', 'rumba'), genre
+    frozen = json.load(open(os.path.join(HERE, 'results_septrans_dev.json')))['chosen']
+    y, sr = librosa.load(wav, sr=22050, mono=True)
+    mix = y / (np.max(np.abs(y)) + 1e-9)
+    meter = '12/8' if genre == 'slow_rock' else '4/4'
+    a = e2e.analyse(mix, sr, genre + '_audio', frozen, None)
+    sep = e2e.st.separate(mix, **frozen['sep'])
+    lat = frozen['drum_inhouse']['latency_s']
+    a['drums'] = [(x - lat, c) for x, c in drum_hits(sep['drum'], DRUM_CFG['delta'], DRUM_CFG['thr'], DRUM_CFG['rel'])]
+    est = side(a, meter, e2e.GEN[genre])
+    start, rep = choose_window(est['drum'], est['nb'])
+    qbpm = a['tempo'] * (1.5 if meter == '12/8' else 1.0)
+    base = os.path.splitext(os.path.basename(wav))[0]
+    style, approach = build_style('AIA_' + base[:12], qbpm, meter, est, start)
+    os.makedirs(outdir, exist_ok=True)
+    p = os.path.join(outdir, 'AIA_' + base)
+    fx, _ = style_gen.fixture(style)
+    open(p + '.fixture.txt', 'w').write(fx)
+    res = subprocess.run([tool, p + '.fixture.txt', p + '.stg', p + '.decoded.txt'], capture_output=True, text=True)
+    try:
+        l1 = json.loads(res.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        l1 = {'ok': False, 'stderr': res.stderr[-300:]}
+    spec, elems = make_pa5x_smf.spec(style)
+    open(p + '.spec.txt', 'w').write(spec)
+    rr = json.loads(subprocess.run([smf_tool, p + '.spec.txt', p + '.mid'], capture_output=True, text=True).stdout)
+    tmodel = timbre_family.Model.from_json(json.load(open(os.path.join(HERE, 'timbre_model.json'))))
+    fam = str(tmodel.predict([timbre_family.features(sep['chord'], sr)])[0])
+    sheet = {'input': os.path.basename(wav), 'genre': genre, 'meter': meter, 'tempo_qbpm': round(qbpm, 1),
+             'bars_found': est['nb'], 'loop_start_bar': start, 'loop_repeat_score': round(rep, 3),
+             'chord_part_family_suggested': fam, 'approach_tones_written_as_root': approach,
+             'stg_l1_ok': bool(l1.get('ok')), 'smf_written': bool(rr.get('written')) and not rr.get('validate_errors'),
+             'elements': {el['name']: {'bars': el['bars'], 'notes': len(el['notes'])} for el in style['elements'].values()},
+             'note': 'Sounds are GM-bank picks (drum 120/0/0, bass 121/0/33, chord 121/0/0), not verified on a Pa5X; '
+                     'the suggested family is advice only.'}
+    json.dump(sheet, open(p + '.sheet.json', 'w'), indent=1)
+    print(json.dumps(sheet))
+
+
 if __name__ == '__main__':
-    main()
+    if sys.argv[1] == '--audio':
+        audio_main(*sys.argv[2:7])
+    else:
+        main()
