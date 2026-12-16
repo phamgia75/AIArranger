@@ -67,3 +67,15 @@ Generator change: `style_gen.generate(genre, seed, var_bars=2)`; `var_bars` 4 re
 is unchanged (15 Styles x 20 seeds compared, generate() and fixture() identical).
 Not verified: whether the Pa5X accepts the files, how they sound with Pa5X sounds, PPQN 384 on import (the product
 default is the source PPQN), and the Pa5X default Key/Chord after Initialize.
+
+## Owner correction (2026-12-16 21:35 VN) and native `.stg` files
+Owner: "File style của pa5x là .stg korg pa5x có thể đọc trực tiếp file style .stg". So the main test files are now
+native `.stg`, written by the product's `buildStructuralStg` (research `phase1-native/out/stg_roundtrip`, unchanged
+product writer), from the same three Styles (`style_gen.fixture`, Var 4 bars, plus Break). Checks (L1 only): canonical
+validation, research strict preflight, writer, `validateNativeStg` strict, research decoder: 3/3 pass, decoded
+fixture equal to the input 3/3. sha256 bolero `0c3390aa…`, slow rock `b22de45f…`, rumba `20b1eba9…`
+(71 326 / 76 556 / 73 457 bytes). The SMF files stay as a fallback.
+Holds: NATIVE_SOUND_WRITE_HOLD is not hit (GM-bank selections, no user bank). Not written, so unknown on the Pa5X:
+Korg SysEx and ~800 XML items that real files carry (L2 R-7, R-2), Style-level ChordFollow (R-3; Known masks are refused
+until verified), per-track NTT/NTR/KeyRange. Sound numbers 121/0/33, 121/0/0, 120/0/0 are not verified on a Pa5X.
+Internal Style name is always "Synthetic". Whether the Pa5X loads these files is exactly what the Owner's test answers.
