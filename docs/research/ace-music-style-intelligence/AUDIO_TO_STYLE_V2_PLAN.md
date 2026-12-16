@@ -30,3 +30,18 @@ note. It rebuilds each part as a pattern on C maj7:
 - **Writer:** 6/6 `.stg` pass the D-1 L1 checks; 6/6 SMF pass K-1..K-5.
 Only the Owner can judge "sounds like the original" on real audio; these floors are the software part.
 Real recordings stay on the Owner's Mac (no upload); a Mac step comes only after the synthetic floors pass.
+
+## v3 addendum (2026-12-16, written after held-out #9 and before any v3 code)
+v2 failed two floors on held-out #9 (E-30): drum F1 0.794 and instrument family 2/6. v3 changes only those two stages;
+everything else in v2 stays frozen (b960860). Floors above are unchanged.
+- **Dev pool:** the six dev songs plus held-out #1-#9 (60 songs). Those sets were already judged for other stages and
+  never used to tune v3, so they serve as dev data now. Nothing is judged on them.
+- **Drums:** a gate per class (thr and rel for kick, snare, hat) chosen on the dev pool by mean loop F1, ties to the
+  higher worst-song F1. The onset picker and grid are unchanged.
+- **Instrument family:** a small classifier (MFCC and spectral statistics, nearest centroid or logistic regression)
+  trained only on short phrases rendered from GM programs with FluidSynth in keys and tempi drawn at random (seeded),
+  never on the test songs: guitar family (24-27), piano family (0-5), plus strings (48) and organ (16) as distractors.
+  Applied to the separated chord-part stem; classifier and features chosen on the dev pool.
+- **Judging:** held-out #10 (new tonics, progressions and tempo scales, defined in the freeze commit and generated after
+  it), judged once against all floors. If v3 fails again, the result is recorded and the family floor goes to the Owner
+  as a scope question (suggested sound family only, not a measured claim).
