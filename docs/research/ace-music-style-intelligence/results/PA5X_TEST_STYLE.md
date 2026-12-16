@@ -1,6 +1,6 @@
 # Pa5X test Style (Owner decision D-1): a Style file the Pa5X can read
 
-Status: rules fixed before the build (2026-12-16). Results are added below the line once the build runs.
+Status: rules fixed before the build (2026-12-16, 18a5657). Software checks PASS; Pa5X import (K-6) is the Owner's step.
 
 ## Which file, and why
 The only Pa5X Style format with a public Korg description is the **Style as SMF separated by Markers**, loaded in
@@ -39,3 +39,26 @@ reference chord. Variation 1-4 are 4 measures (the generator's 2-bar phrase, pla
   (pa5x-hardware-validation.md §6). K-1..K-5 are software only and do not show that a Pa5X accepts the file; K-6 does.
 
 PASS for the software part = K-1..K-5 on all three files. A failure is reported, not worked around.
+
+---
+
+## Results (2026-12-16, cloud, author-run)
+Tool: `research/ace-music-style-intelligence/pa5x-smf/` (`run.sh`, `make_pa5x_smf.py`, `pa5x_smf_tool.cpp`,
+`check.py`), product `korg_style_smf.cpp` compiled unchanged. Results: `pa5x-smf/results_pa5x_smf.json`.
+
+| File | Meter | Tempo (quarter BPM) | Bytes | Notes Var1/2/3/4 | K-1 | K-2 | K-3/K-4 |
+|---|---|---|---|---|---|---|---|
+| bolero_s1 | 4/4 | 77 | 4 898 | 56/92/112/136 | pass | pass | pass |
+| slow_rock_s1 | 12/8 | 103 | 10 020 | 124/224/252/288 | pass | pass | pass |
+| rumba_s1 | 4/4 | 107 | 7 044 | 66/130/182/250 | pass | pass | pass |
+
+K-5: 4/4 broken copies refused (uppercase marker, missing time signature, note past the element end, note 5 on Bass).
+The checker itself was shown to fail on a changed drum list and a wrong Variation length. Two runs give byte-identical
+files (sha256 bolero `b7936dd1…`, slow rock `703edd91…`, rumba `911e77f0…`).
+**Software part PASS.** K-6 (Pa5X import and playback) is the Owner's step: files and a Vietnamese loading guide are in
+the project folder `aiarranger-pa5x-test/` (not in the repo, like other `.mid` outputs).
+
+Generator change: `style_gen.generate(genre, seed, var_bars=2)`; `var_bars` 4 repeats the 2-bar phrase. Default output
+is unchanged (15 Styles x 20 seeds compared, generate() and fixture() identical).
+Not verified: whether the Pa5X accepts the files, how they sound with Pa5X sounds, PPQN 384 on import (the product
+default is the source PPQN), and the Pa5X default Key/Chord after Initialize.

@@ -217,13 +217,13 @@ def with_fill(genre, notes, kind, size, approach=True):
     return keep
 
 
-def elements(genre, seed):
+def elements(genre, seed, var_bars=2):
     g = GENRE[genre]
     ch = choices(genre, seed)
     S = g['steps']
     els = {}
-    for L in range(1, 5):
-        els[2 + L] = [var_bar(genre, L, ch, 0), var_bar(genre, L, ch, 1)]
+    for L in range(1, 5):                       # var_bars 4: the 2-bar phrase twice (Pa5X Variations are 4-32 bars)
+        els[2 + L] = [var_bar(genre, L, ch, b % 2) for b in range(var_bars)]
     for k in range(4):
         size = 2 if k == 3 else 1
         els[7 + k] = [with_fill(genre, var_bar(genre, k + 1, ch, 1), ch['fills'][k], size)]
@@ -244,17 +244,20 @@ def elements(genre, seed):
     return els, ch
 
 
-def generate(genre, seed):
+def generate(genre, seed, var_bars=2):
     """Returns a Style: {'name','genre','seed','qbpm','meter','bar','elements':{idx: {...p3 loop dict...}}}."""
+    assert var_bars in (2, 4, 8, 16, 32)
     g = GENRE[genre]
     num, den = g['meter']
     bar = g['steps'] * STEP
-    els, ch = elements(genre, seed)
+    els, ch = elements(genre, seed, var_bars)
     jit = random.Random(ch['jit'])
     style = {'name': f'{genre}_s{seed}', 'genre': genre, 'seed': seed, 'qbpm': ch['qbpm'], 'meter': (num, den),
              'bar': bar, 'step': STEP, 'beat_steps': g['beat'], 'choices': ch, 'elements': {}}
     for idx, name, nb, loop in LAYOUT:
         bars = els[idx]
+        if name.startswith('Var'):
+            nb = var_bars
         assert len(bars) == nb, (genre, name)
         notes = []
         seen = set()
@@ -296,6 +299,7 @@ def fixture(style):
     clips = 0
     for idx, name, nb, loop in LAYOUT:
         el = style['elements'][idx]
+        nb = el['bars']
         length = nb * num * (1536 // den)
         lines.append('ELEM %d %d %d %d %d' % (idx, nb, num, den, loop))
         for track in ('bass', 'drum', 'chord'):

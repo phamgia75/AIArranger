@@ -1,0 +1,225 @@
+{
+ "rules": "PA5X_TEST_STYLE.md K-1..K-5",
+ "files": {
+  "bolero_s1": {
+   "K1": true,
+   "K2": true,
+   "K3_K4": true,
+   "problems": [],
+   "meter": [
+    4,
+    4
+   ],
+   "qbpm": 77,
+   "bytes": 4898,
+   "elements": [
+    [
+     "i1cv1",
+     2,
+     36
+    ],
+    [
+     "v1cv1",
+     4,
+     56
+    ],
+    [
+     "v2cv1",
+     4,
+     92
+    ],
+    [
+     "v3cv1",
+     4,
+     112
+    ],
+    [
+     "v4cv1",
+     4,
+     136
+    ],
+    [
+     "f1cv1",
+     1,
+     22
+    ],
+    [
+     "f2cv1",
+     1,
+     28
+    ],
+    [
+     "f3cv1",
+     1,
+     32
+    ],
+    [
+     "f4cv1",
+     1,
+     34
+    ],
+    [
+     "e1cv1",
+     2,
+     36
+    ]
+   ]
+  },
+  "slow_rock_s1": {
+   "K1": true,
+   "K2": true,
+   "K3_K4": true,
+   "problems": [],
+   "meter": [
+    12,
+    8
+   ],
+   "qbpm": 103,
+   "bytes": 10020,
+   "elements": [
+    [
+     "i1cv1",
+     2,
+     57
+    ],
+    [
+     "v1cv1",
+     4,
+     124
+    ],
+    [
+     "v2cv1",
+     4,
+     224
+    ],
+    [
+     "v3cv1",
+     4,
+     252
+    ],
+    [
+     "v4cv1",
+     4,
+     288
+    ],
+    [
+     "f1cv1",
+     1,
+     39
+    ],
+    [
+     "f2cv1",
+     1,
+     57
+    ],
+    [
+     "f3cv1",
+     1,
+     62
+    ],
+    [
+     "f4cv1",
+     1,
+     59
+    ],
+    [
+     "e1cv1",
+     2,
+     65
+    ]
+   ]
+  },
+  "rumba_s1": {
+   "K1": true,
+   "K2": true,
+   "K3_K4": true,
+   "problems": [],
+   "meter": [
+    4,
+    4
+   ],
+   "qbpm": 107,
+   "bytes": 7044,
+   "elements": [
+    [
+     "i1cv1",
+     2,
+     32
+    ],
+    [
+     "v1cv1",
+     4,
+     66
+    ],
+    [
+     "v2cv1",
+     4,
+     130
+    ],
+    [
+     "v3cv1",
+     4,
+     182
+    ],
+    [
+     "v4cv1",
+     4,
+     250
+    ],
+    [
+     "f1cv1",
+     1,
+     22
+    ],
+    [
+     "f2cv1",
+     1,
+     35
+    ],
+    [
+     "f3cv1",
+     1,
+     45
+    ],
+    [
+     "f4cv1",
+     1,
+     48
+    ],
+    [
+     "e1cv1",
+     2,
+     43
+    ]
+   ]
+  }
+ },
+ "K5": {
+  "uppercase marker": {
+   "refused": true,
+   "errors": [
+    "element 'I1CV1': invalid marker name (Korg EnCVn, lowercase)"
+   ]
+  },
+  "no time signature": {
+   "refused": true,
+   "errors": [
+    "element 'i1cv1': missing or bad time signature"
+   ]
+  },
+  "note past element end": {
+   "refused": true,
+   "errors": [
+    "element 'i1cv1': event at or after the element end (Pa appends a measure)",
+    "element 'i1cv1': events not sorted by tick"
+   ]
+  },
+  "note 5 on Bass": {
+   "refused": true,
+   "errors": [
+    "element 'i1cv1': note 5 on a chord-driven track would import as a Chord event"
+   ]
+  }
+ },
+ "PASS": true
+}
