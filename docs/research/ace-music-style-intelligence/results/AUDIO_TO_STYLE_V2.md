@@ -47,3 +47,34 @@ Fail: drum pattern mean 0.794 < 0.80 (worst 0.763 passes), instrument family 2/6
   tempi (not on the test songs), or drop the floor to a suggestion only if the Owner agrees.
 - Drums: per-class gates fitted on a larger dev pool (more tempi and keys) instead of one global gate.
 No real audio was used; the Mac step on real recordings waits until the synthetic floors pass.
+
+# v3 (plan addendum a214dc5): held-out #10
+
+Frozen on the 60-song dev pool in 54444fe (per-class drum gate: kick thr 0.6, snare and hat 0.4, rel 0.8 for all;
+timbre classifier trained only on rendered GM phrases, logistic regression on separated-stem features). Pool:
+drum mean 0.806 → 0.817 (worst 0.698 → 0.726); family 60/60 (`results_a2s_v3_pool.json`). Held-out #10 generated after
+that commit and judged once.
+
+## Verdict on held-out #10: PASS (8 of 8 floors)
+| Set | Loop | Drum F1 mean / worst | Bass rhythm | Bass role | Chord rhythm | C maj7 | Family | Writer |
+|---|---|---|---|---|---|---|---|---|
+| dev (6 songs) | 6/6 | 0.818 / 0.761 | 0.903 | 0.986 | 0.879 | 100 % | 6/6 | 6/6 .stg, SMF K-1..K-5 PASS |
+| held-out #10 (judged once) | 6/6 | 0.819 / 0.759 | 0.836 | 1.000 | 0.906 | 100 % | 6/6 | 6/6 .stg, SMF K-1..K-5 PASS |
+
+| Song | Loop | Drum F1 | Bass rhythm | Bass role | Chord rhythm | Family |
+|---|---|---|---|---|---|---|
+| bolero_62 | yes | 0.759 | 0.706 | 1.000 | 0.955 | guitar vs guitar |
+| bolero_82 | yes | 0.793 | 0.800 | 1.000 | 1.000 | guitar vs guitar |
+| slow_rock_85 | yes | 0.890 | 0.923 | 1.000 | 0.815 | piano vs piano |
+| slow_rock_113 | yes | 0.890 | 1.000 | 1.000 | 0.667 | piano vs piano |
+| rumba_89 | yes | 0.769 | 0.857 | 1.000 | 1.000 | piano vs piano |
+| rumba_119 | yes | 0.814 | 0.727 | 1.000 | 1.000 | piano vs piano |
+
+## Found after judging (does not change the verdict above)
+Running the real-audio command (`a2s_v2.py --audio`) on a held-out #10 mix saved as 16-bit WAV gave "organ" for a
+piano part that the judged run (float mix) called "piano". Cause: two features (spectral flatness, spread ~2e-4 in
+training, and the top spectral-contrast band, near-silent in rendered audio) follow the noise floor, so rounding the
+input flipped the class. The family result on #10 therefore does not hold for real files. Fix (v3.1, timbre only):
+those two features removed, a fixed -70 dB noise floor added before analysis, a second training render (seed 11),
+C 0.2. Dev pool 60/60, and 0/120 changes when dev stems are re-rounded to 16-bit at random levels. v3.1 is judged on a
+new held-out #11.
