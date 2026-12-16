@@ -15,6 +15,7 @@ PPQN = 384
 CH = {'bass': 8, 'drum': 9, 'chord': 11}
 MARKER = {'Intro1': 'i1cv1', 'Var1': 'v1cv1', 'Var2': 'v2cv1', 'Var3': 'v3cv1', 'Var4': 'v4cv1',
           'Fill1': 'f1cv1', 'Fill2': 'f2cv1', 'Fill3': 'f3cv1', 'Fill4': 'f4cv1', 'End1': 'e1cv1'}
+MIX = {'bass': 100, 'drum': 100, 'chord': 90}                  # CC7 at tick 0; CC11 127
 STYLES = [('bolero', 1), ('slow_rock', 1), ('rumba', 1)]
 
 
@@ -30,6 +31,9 @@ def spec(style):
         length = el['bars'] * PPQN * 4 * num // den
         evs, notes = [], []
         for track, ch in CH.items():
+            if any(n['track'] == track for n in el['notes']):       # explicit mix start per track (KSV-015)
+                evs.append((0, -1, ch, 7, 0xB0 | ch, 7, MIX[track]))
+                evs.append((0, -1, ch, 11, 0xB0 | ch, 11, 127))
             ns = []
             for n in el['notes']:
                 if n['track'] != track:

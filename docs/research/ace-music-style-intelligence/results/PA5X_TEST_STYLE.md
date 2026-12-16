@@ -48,13 +48,18 @@ Tool: `research/ace-music-style-intelligence/pa5x-smf/` (`run.sh`, `make_pa5x_sm
 
 | File | Meter | Tempo (quarter BPM) | Bytes | Notes Var1/2/3/4 | K-1 | K-2 | K-3/K-4 |
 |---|---|---|---|---|---|---|---|
-| bolero_s1 | 4/4 | 77 | 4 898 | 56/92/112/136 | pass | pass | pass |
-| slow_rock_s1 | 12/8 | 103 | 10 020 | 124/224/252/288 | pass | pass | pass |
-| rumba_s1 | 4/4 | 107 | 7 044 | 66/130/182/250 | pass | pass | pass |
+| bolero_s1 | 4/4 | 77 | 5 138 | 56/92/112/136 | pass | pass | pass |
+| slow_rock_s1 | 12/8 | 103 | 10 260 | 124/224/252/288 | pass | pass | pass |
+| rumba_s1 | 4/4 | 107 | 7 284 | 66/130/182/250 | pass | pass | pass |
 
 K-5: 4/4 broken copies refused (uppercase marker, missing time signature, note past the element end, note 5 on Bass).
 The checker itself was shown to fail on a changed drum list and a wrong Variation length. Two runs give byte-identical
-files (sha256 bolero `b7936dd1…`, slow rock `703edd91…`, rumba `911e77f0…`).
+files (sha256 bolero `1fe04e30…`, slow rock `d5651fd4…`, rumba `d2465abc…`).
+
+Extra check, added after the rules (not a rule change): the product's own offline validator `aiarranger-smf-validate`
+(KSV-001..020) on each file. First build: 0 FAIL, 2 WARN (KSV-015 no tick-0 CC7/CC11, KSV-019 no Bank/PC). The
+exporter now writes CC7 (Bass/Drum 100, Acc1 90) and CC11 127 at tick 0 of each track in each element; K-1..K-5 re-run
+PASS; KSV: 0 FAIL, 1 WARN (KSV-019, expected: no sound numbers by design, the Owner picks sounds).
 **Software part PASS.** K-6 (Pa5X import and playback) is the Owner's step: files and a Vietnamese loading guide are in
 the project folder `aiarranger-pa5x-test/` (not in the repo, like other `.mid` outputs).
 
