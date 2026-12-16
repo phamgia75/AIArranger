@@ -1,0 +1,2244 @@
+{
+ "block": "LOCAL_ACE_BRIEF \u00a77, 2026-12-16, Owner Mac M1 Max 64 GB",
+ "L1": {
+  "4bit": {
+   "n": 15,
+   "median_s": 22.73,
+   "max_s": 38.36,
+   "source": "RUNS4 (block 1)",
+   "peak_rss_mb_service_tree": 4932.8,
+   "footprint_lm_worker_mb_end": 3527,
+   "footprint_lm_worker_peak_mb": 4000,
+   "repeat_runs_r1": {
+    "n": 3,
+    "median_s": 19.84,
+    "max_s": 35.99
+   },
+   "repeat_runs_r2": {
+    "n": 3,
+    "median_s": 19.65,
+    "max_s": 34.92
+   }
+  },
+  "8bit": {
+   "n": 15,
+   "median_s": 20.34,
+   "max_s": 37.82,
+   "peak_rss_mb_service_tree": 4981.7,
+   "footprint_lm_worker_mb_end": 4457,
+   "footprint_lm_worker_peak_mb": 5006
+  }
+ },
+ "L5": {
+  "bolero": {
+   "r1": "identical",
+   "r2": "identical"
+  },
+  "slow_rock": {
+   "r1": "identical",
+   "r2": "identical"
+  },
+  "rumba": {
+   "r1": "identical",
+   "r2": "identical"
+  }
+ },
+ "L2_L4_L7": {
+  "4bit_rerun_current_p1": {
+   "runs": 15,
+   "with_abc": 15,
+   "L2": {
+    "valid": 14,
+    "pct": 93.3,
+    "oracle_clean": 15,
+    "oracle_no_bar_warnings": 15,
+    "p1_parse": 15,
+    "p1_strict_bars_ok": 14
+   },
+   "L4": {
+    "all_three": 3,
+    "pct": 20.0,
+    "controllable": false,
+    "M": 8,
+    "K": 13,
+    "Q": 7
+   },
+   "L7": {
+    "eligible": 9,
+    "pass": 9,
+    "pct": 100.0
+   }
+  },
+  "8bit": {
+   "runs": 15,
+   "with_abc": 15,
+   "L2": {
+    "valid": 14,
+    "pct": 93.3,
+    "oracle_clean": 15,
+    "oracle_no_bar_warnings": 15,
+    "p1_parse": 15,
+    "p1_strict_bars_ok": 14
+   },
+   "L4": {
+    "all_three": 4,
+    "pct": 26.7,
+    "controllable": false,
+    "M": 7,
+    "K": 13,
+    "Q": 7
+   },
+   "L7": {
+    "eligible": 7,
+    "pass": 7,
+    "pct": 100.0
+   }
+  }
+ },
+ "L3_L6": {
+  "4bit": {
+   "summary": {
+    "scores": 15,
+    "chord_vocabulary": {
+     "C": 166,
+     "Dm": 89,
+     "Am": 66,
+     "Gm": 57,
+     "F": 52,
+     "Fmaj7": 37,
+     "G": 33,
+     "A7": 32,
+     "Bb": 26,
+     "Dm7": 25,
+     "E7": 13,
+     "Cmaj7": 6,
+     "A": 5,
+     "C7": 5,
+     "G7": 4,
+     "Em7": 4,
+     "G6": 4,
+     "Cmaj7/B": 3,
+     "Am7/G": 3,
+     "Gm7": 3,
+     "E": 1,
+     "Em7/B": 1
+    },
+    "with_tuplets": 0,
+    "with_repeats": 0,
+    "with_meter_changes": 1,
+    "with_dynamics": 0,
+    "with_instrument_lines": 0
+   },
+   "rows": [
+    {
+     "run": "bolero_s1",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/16"
+      ],
+      "chord_symbols": {
+       "Am": 7,
+       "Dm7": 6,
+       "Fmaj7": 3,
+       "E7": 3,
+       "G7": 2,
+       "Cmaj7": 2,
+       "C": 1,
+       "G": 1
+      },
+      "tuplets": 0,
+      "ties": 1,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 82,
+       "bars_with_notes": 24,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 68.4,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        74,
+        88
+       ]
+      }
+     }
+    },
+    {
+     "run": "bolero_s2",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/16"
+      ],
+      "chord_symbols": {
+       "Am": 12,
+       "Dm7": 3,
+       "G": 3,
+       "Dm": 3,
+       "Cmaj7": 2,
+       "Fmaj7": 2,
+       "E7": 2,
+       "F": 1,
+       "E": 1,
+       "C": 1
+      },
+      "tuplets": 0,
+      "ties": 0,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 125,
+       "bars_with_notes": 26,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 66.7,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        74,
+        91
+       ]
+      }
+     }
+    },
+    {
+     "run": "bolero_s3",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "Am": 12,
+       "E7": 4,
+       "Dm7": 3,
+       "Fmaj7": 3,
+       "Dm": 3,
+       "G7": 1,
+       "C": 1,
+       "G": 1,
+       "Cmaj7": 1,
+       "F": 1
+      },
+      "tuplets": 0,
+      "ties": 0,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 132,
+       "bars_with_notes": 26,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 71.2,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        67,
+        91
+       ]
+      }
+     }
+    },
+    {
+     "run": "bolero_s4",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/16"
+      ],
+      "chord_symbols": {
+       "Am": 10,
+       "Fmaj7": 7,
+       "G": 7,
+       "Em7": 4,
+       "C": 3,
+       "Dm7": 2
+      },
+      "tuplets": 0,
+      "ties": 0,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 101,
+       "bars_with_notes": 26,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 76.3,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        74,
+        95
+       ]
+      }
+     }
+    },
+    {
+     "run": "bolero_s5",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "Am": 9,
+       "Dm7": 8,
+       "C": 4,
+       "Fmaj7": 4,
+       "E7": 4,
+       "G": 3,
+       "G7": 1
+      },
+      "tuplets": 0,
+      "ties": 0,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 140,
+       "bars_with_notes": 26,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 70.3,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        64,
+        89
+       ]
+      }
+     }
+    },
+    {
+     "run": "slow_rock_s1",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/16"
+      ],
+      "chord_symbols": {
+       "C": 21,
+       "Fmaj7": 17
+      },
+      "tuplets": 0,
+      "ties": 14,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "interlude",
+       "outro"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 116,
+       "bars_with_notes": 31,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 70.7,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        67,
+        81
+       ]
+      }
+     }
+    },
+    {
+     "run": "slow_rock_s2",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "C": 16,
+       "Am": 8,
+       "F": 8,
+       "G": 6,
+       "G6": 4,
+       "Cmaj7/B": 3,
+       "Fmaj7": 1
+      },
+      "tuplets": 0,
+      "ties": 10,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude",
+       "outro"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 140,
+       "bars_with_notes": 35,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 55.7,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        55,
+        88
+       ]
+      }
+     }
+    },
+    {
+     "run": "slow_rock_s3",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "C": 11,
+       "Am": 8,
+       "F": 8,
+       "G": 8,
+       "Am7/G": 3,
+       "Em7/B": 1,
+       "Cmaj7": 1
+      },
+      "tuplets": 0,
+      "ties": 6,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 99,
+       "bars_with_notes": 31,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 65.7,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        55,
+        88
+       ]
+      }
+     }
+    },
+    {
+     "run": "slow_rock_s4",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "C": 37,
+       "F": 8,
+       "G": 4
+      },
+      "tuplets": 0,
+      "ties": 12,
+      "repeats": 0,
+      "meter_changes": 4,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude",
+       "verse"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 77,
+       "bars_with_notes": 35,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 74.0,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        67,
+        91
+       ]
+      }
+     }
+    },
+    {
+     "run": "slow_rock_s5",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "C": 50
+      },
+      "tuplets": 0,
+      "ties": 3,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "outro"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 130,
+       "bars_with_notes": 44,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 83.8,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        60,
+        84
+       ]
+      }
+     }
+    },
+    {
+     "run": "rumba_s1",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "Dm": 24,
+       "Gm": 16,
+       "A7": 10,
+       "C": 8,
+       "F": 8,
+       "Bb": 8
+      },
+      "tuplets": 0,
+      "ties": 38,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "chorus"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 263,
+       "bars_with_notes": 66,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 57.3,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        57,
+        72
+       ]
+      }
+     }
+    },
+    {
+     "run": "rumba_s2",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/16"
+      ],
+      "chord_symbols": {
+       "Dm": 13,
+       "Gm": 8,
+       "A": 5,
+       "C": 4,
+       "F": 4,
+       "Bb": 4
+      },
+      "tuplets": 0,
+      "ties": 14,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 292,
+       "bars_with_notes": 37,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 63.4,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        57,
+        72
+       ]
+      }
+     }
+    },
+    {
+     "run": "rumba_s3",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "Dm": 14,
+       "Gm": 9,
+       "A7": 6,
+       "C7": 3,
+       "F": 3,
+       "Bb": 3
+      },
+      "tuplets": 0,
+      "ties": 0,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 245,
+       "bars_with_notes": 37,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 66.2,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        53,
+        72
+       ]
+      }
+     }
+    },
+    {
+     "run": "rumba_s4",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "Dm": 11,
+       "A7": 6,
+       "Gm": 6,
+       "Dm7": 3,
+       "Gm7": 3,
+       "C": 3,
+       "F": 3,
+       "Bb": 3
+      },
+      "tuplets": 0,
+      "ties": 16,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "interlude",
+       "verse",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 171,
+       "bars_with_notes": 36,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 70.8,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        57,
+        72
+       ]
+      }
+     }
+    },
+    {
+     "run": "rumba_s5",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "Dm": 21,
+       "Gm": 18,
+       "A7": 10,
+       "F": 8,
+       "Bb": 8,
+       "C": 6,
+       "C7": 2
+      },
+      "tuplets": 0,
+      "ties": 44,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 272,
+       "bars_with_notes": 68,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 67.5,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        53,
+        74
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "8bit": {
+   "summary": {
+    "scores": 15,
+    "chord_vocabulary": {
+     "C": 191,
+     "Dm": 102,
+     "Am": 49,
+     "Fmaj7": 45,
+     "A7": 44,
+     "Dm7": 30,
+     "Gm": 29,
+     "Bb": 28,
+     "Cmaj7": 26,
+     "F": 25,
+     "Em7b5": 16,
+     "Gm7": 16,
+     "G": 15,
+     "C7": 14,
+     "Em7": 10,
+     "E7": 9,
+     "Am7": 8,
+     "G7": 5,
+     "E": 4,
+     "Bbmaj7": 4,
+     "A": 4
+    },
+    "with_tuplets": 0,
+    "with_repeats": 0,
+    "with_meter_changes": 1,
+    "with_dynamics": 0,
+    "with_instrument_lines": 0
+   },
+   "rows": [
+    {
+     "run": "bolero_s1",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/16"
+      ],
+      "chord_symbols": {
+       "Am": 9,
+       "Dm7": 6,
+       "G": 3,
+       "E": 3,
+       "C": 2,
+       "Fmaj7": 2,
+       "E7": 1,
+       "Cmaj7": 1
+      },
+      "tuplets": 0,
+      "ties": 0,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude",
+       "outro"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 95,
+       "bars_with_notes": 26,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 73.9,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        71,
+        89
+       ]
+      }
+     }
+    },
+    {
+     "run": "bolero_s2",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/16"
+      ],
+      "chord_symbols": {
+       "Am": 11,
+       "Dm": 5,
+       "G": 3,
+       "Cmaj7": 3,
+       "Fmaj7": 3,
+       "E7": 2,
+       "E": 1,
+       "Dm7": 1
+      },
+      "tuplets": 0,
+      "ties": 0,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 94,
+       "bars_with_notes": 24,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 64.1,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        72,
+        89
+       ]
+      }
+     }
+    },
+    {
+     "run": "bolero_s3",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/16"
+      ],
+      "chord_symbols": {
+       "Am": 9,
+       "Dm7": 6,
+       "G": 3,
+       "E7": 3,
+       "Fmaj7": 3,
+       "C": 2,
+       "F": 1,
+       "Cmaj7": 1,
+       "Em7": 1
+      },
+      "tuplets": 0,
+      "ties": 0,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 113,
+       "bars_with_notes": 26,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 68.8,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        64,
+        96
+       ]
+      }
+     }
+    },
+    {
+     "run": "bolero_s4",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/16"
+      ],
+      "chord_symbols": {
+       "Am": 10,
+       "Em7": 9,
+       "Dm7": 7,
+       "G": 4,
+       "Cmaj7": 2,
+       "C": 1
+      },
+      "tuplets": 0,
+      "ties": 0,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "chorus",
+       "outro"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 114,
+       "bars_with_notes": 24,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 76.4,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        74,
+        96
+       ]
+      }
+     }
+    },
+    {
+     "run": "bolero_s5",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "Am": 10,
+       "Dm7": 6,
+       "Cmaj7": 3,
+       "Fmaj7": 3,
+       "E7": 3,
+       "G": 2,
+       "G7": 1
+      },
+      "tuplets": 0,
+      "ties": 1,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 108,
+       "bars_with_notes": 26,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 72.6,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        69,
+        93
+       ]
+      }
+     }
+    },
+    {
+     "run": "slow_rock_s1",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "C": 26,
+       "F": 12
+      },
+      "tuplets": 0,
+      "ties": 0,
+      "repeats": 0,
+      "meter_changes": 2,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude",
+       "outro"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 154,
+       "bars_with_notes": 33,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 81.2,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        60,
+        81
+       ]
+      }
+     }
+    },
+    {
+     "run": "slow_rock_s2",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "C": 39,
+       "Fmaj7": 12
+      },
+      "tuplets": 0,
+      "ties": 6,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 89,
+       "bars_with_notes": 36,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 84.3,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        57,
+        72
+       ]
+      }
+     }
+    },
+    {
+     "run": "slow_rock_s3",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "Cmaj7": 16,
+       "Fmaj7": 14,
+       "Dm7": 4,
+       "G7": 4
+      },
+      "tuplets": 0,
+      "ties": 2,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 100,
+       "bars_with_notes": 35,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 69.0,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        55,
+        77
+       ]
+      }
+     }
+    },
+    {
+     "run": "slow_rock_s4",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "C": 42,
+       "Am7": 8
+      },
+      "tuplets": 0,
+      "ties": 16,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude",
+       "outro"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 117,
+       "bars_with_notes": 41,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 61.5,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        57,
+        91
+       ]
+      }
+     }
+    },
+    {
+     "run": "slow_rock_s5",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "C": 50
+      },
+      "tuplets": 0,
+      "ties": 7,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude",
+       "outro"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 142,
+       "bars_with_notes": 37,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 87.3,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        52,
+        93
+       ]
+      }
+     }
+    },
+    {
+     "run": "rumba_s1",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/16"
+      ],
+      "chord_symbols": {
+       "Dm": 28,
+       "Gm": 16,
+       "A7": 15,
+       "C7": 4,
+       "F": 4,
+       "Bbmaj7": 4,
+       "Em7b5": 4
+      },
+      "tuplets": 0,
+      "ties": 42,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 240,
+       "bars_with_notes": 56,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 61.6,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        57,
+        72
+       ]
+      }
+     }
+    },
+    {
+     "run": "rumba_s2",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/16"
+      ],
+      "chord_symbols": {
+       "Dm": 11,
+       "Gm": 9,
+       "A7": 5,
+       "C": 4,
+       "F": 4,
+       "Bb": 4
+      },
+      "tuplets": 0,
+      "ties": 13,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 261,
+       "bars_with_notes": 36,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 63.6,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        55,
+        72
+       ]
+      }
+     }
+    },
+    {
+     "run": "rumba_s3",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "A7": 16,
+       "Dm": 15,
+       "Gm7": 10,
+       "C7": 10,
+       "Fmaj7": 8,
+       "Bb": 8,
+       "Em7b5": 8
+      },
+      "tuplets": 0,
+      "ties": 40,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude",
+       "chorus",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 263,
+       "bars_with_notes": 64,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 65.0,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        52,
+        70
+       ]
+      }
+     }
+    },
+    {
+     "run": "rumba_s4",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/16"
+      ],
+      "chord_symbols": {
+       "Dm": 10,
+       "C": 9,
+       "Gm7": 6,
+       "F": 4,
+       "Em7b5": 4,
+       "A7": 4,
+       "Gm": 4
+      },
+      "tuplets": 0,
+      "ties": 11,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "verse",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 223,
+       "bars_with_notes": 38,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 60.9,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        55,
+        72
+       ]
+      }
+     }
+    },
+    {
+     "run": "rumba_s5",
+     "L3": {
+      "voices": [
+       "Vocal",
+       "Ins"
+      ],
+      "L": [
+       "1/32"
+      ],
+      "chord_symbols": {
+       "Dm": 33,
+       "Bb": 16,
+       "C": 16,
+       "A": 4,
+       "A7": 4
+      },
+      "tuplets": 0,
+      "ties": 34,
+      "repeats": 0,
+      "meter_changes": 0,
+      "key_changes": 0,
+      "dynamics_or_decorations": {},
+      "midi_or_instrument_lines": 0,
+      "sections": [
+       "intro",
+       "interlude"
+      ]
+     },
+     "L6": {
+      "Vocal": {
+       "notes": 0
+      },
+      "Ins": {
+       "notes": 193,
+       "bars_with_notes": 54,
+       "max_simultaneous": 1,
+       "pct_chord_tones": 73.4,
+       "pct_doubling_vocal": 0.0,
+       "pitch_range": [
+        57,
+        77
+       ]
+      }
+     }
+    }
+   ]
+  }
+ },
+ "L8": {
+  "4bit": {
+   "summary": {
+    "scores": 15,
+    "accept": 8,
+    "pair": 5,
+    "refuse": 2,
+    "error": 0,
+    "no score": 0,
+    "rendered": 13,
+    "rendered_pass": 13,
+    "pct_backable": 86.7
+   },
+   "rows": [
+    {
+     "run": "bolero_s1",
+     "genre": "bolero",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 26,
+     "backing_bars": 26,
+     "render_qpm": 70.0,
+     "notes": {
+      "key_note": "score key C major has the key signature of A minor (relative); backing follows the chords"
+     },
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "bolero_s2",
+     "genre": "bolero",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 27,
+     "backing_bars": 27,
+     "render_qpm": 71.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "bolero_s3",
+     "genre": "bolero",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 27,
+     "backing_bars": 27,
+     "render_qpm": 70.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "bolero_s4",
+     "genre": "bolero",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 27,
+     "backing_bars": 27,
+     "render_qpm": 70.0,
+     "notes": {
+      "key_note": "score key C major has the key signature of A minor (relative); backing follows the chords"
+     },
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "bolero_s5",
+     "genre": "bolero",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 26,
+     "backing_bars": 26,
+     "render_qpm": 69.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "slow_rock_s1",
+     "genre": "slow_rock",
+     "decision": "refuse",
+     "message": "score in 4/4, request 12/8: no pairing between them"
+    },
+    {
+     "run": "slow_rock_s2",
+     "genre": "slow_rock",
+     "decision": "pair",
+     "score_meter": [
+      6,
+      8
+     ],
+     "score_bars": 38,
+     "backing_bars": 19,
+     "render_qpm": 99,
+     "notes": {
+      "tempo_note": "Q 76.0 is 23% from 99; rendered at 99"
+     },
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "slow_rock_s3",
+     "genre": "slow_rock",
+     "decision": "pair",
+     "score_meter": [
+      6,
+      8
+     ],
+     "score_bars": 37,
+     "backing_bars": 19,
+     "render_qpm": 99,
+     "notes": {
+      "tempo_note": "Q 74.0 is 25% from 99; rendered at 99"
+     },
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "slow_rock_s4",
+     "genre": "slow_rock",
+     "decision": "refuse",
+     "message": "tune length 293/8 is not a whole number of 3/2 bars"
+    },
+    {
+     "run": "slow_rock_s5",
+     "genre": "slow_rock",
+     "decision": "pair",
+     "score_meter": [
+      6,
+      8
+     ],
+     "score_bars": 50,
+     "backing_bars": 25,
+     "render_qpm": 101.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "rumba_s1",
+     "genre": "rumba",
+     "decision": "pair",
+     "score_meter": [
+      2,
+      4
+     ],
+     "score_bars": 75,
+     "backing_bars": 38,
+     "render_qpm": 100.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "rumba_s2",
+     "genre": "rumba",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 38,
+     "backing_bars": 38,
+     "render_qpm": 100.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "rumba_s3",
+     "genre": "rumba",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 38,
+     "backing_bars": 38,
+     "render_qpm": 101.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "rumba_s4",
+     "genre": "rumba",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 38,
+     "backing_bars": 38,
+     "render_qpm": 100.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "rumba_s5",
+     "genre": "rumba",
+     "decision": "pair",
+     "score_meter": [
+      2,
+      4
+     ],
+     "score_bars": 75,
+     "backing_bars": 38,
+     "render_qpm": 100.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    }
+   ]
+  },
+  "8bit": {
+   "summary": {
+    "scores": 15,
+    "accept": 7,
+    "pair": 7,
+    "refuse": 1,
+    "error": 0,
+    "no score": 0,
+    "rendered": 14,
+    "rendered_pass": 14,
+    "pct_backable": 93.3
+   },
+   "rows": [
+    {
+     "run": "bolero_s1",
+     "genre": "bolero",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 27,
+     "backing_bars": 27,
+     "render_qpm": 70.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "bolero_s2",
+     "genre": "bolero",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 27,
+     "backing_bars": 27,
+     "render_qpm": 71.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "bolero_s3",
+     "genre": "bolero",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 27,
+     "backing_bars": 27,
+     "render_qpm": 70.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "bolero_s4",
+     "genre": "bolero",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 27,
+     "backing_bars": 27,
+     "render_qpm": 70.0,
+     "notes": {
+      "key_note": "score key C major has the key signature of A minor (relative); backing follows the chords"
+     },
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "bolero_s5",
+     "genre": "bolero",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 27,
+     "backing_bars": 27,
+     "render_qpm": 69.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "slow_rock_s1",
+     "genre": "slow_rock",
+     "decision": "refuse",
+     "message": "score in 7/8, request 12/8: no pairing between them"
+    },
+    {
+     "run": "slow_rock_s2",
+     "genre": "slow_rock",
+     "decision": "pair",
+     "score_meter": [
+      6,
+      8
+     ],
+     "score_bars": 39,
+     "backing_bars": 20,
+     "render_qpm": 99,
+     "notes": {
+      "tempo_note": "Q 76.0 is 23% from 99; rendered at 99"
+     },
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "slow_rock_s3",
+     "genre": "slow_rock",
+     "decision": "pair",
+     "score_meter": [
+      6,
+      8
+     ],
+     "score_bars": 38,
+     "backing_bars": 19,
+     "render_qpm": 99,
+     "notes": {
+      "tempo_note": "Q 75.0 is 24% from 99; rendered at 99"
+     },
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "slow_rock_s4",
+     "genre": "slow_rock",
+     "decision": "pair",
+     "score_meter": [
+      6,
+      8
+     ],
+     "score_bars": 50,
+     "backing_bars": 25,
+     "render_qpm": 100.0,
+     "notes": {
+      "key_note": "score key A minor has the key signature of C major (relative); backing follows the chords"
+     },
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "slow_rock_s5",
+     "genre": "slow_rock",
+     "decision": "pair",
+     "score_meter": [
+      6,
+      8
+     ],
+     "score_bars": 50,
+     "backing_bars": 25,
+     "render_qpm": 100.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "rumba_s1",
+     "genre": "rumba",
+     "decision": "pair",
+     "score_meter": [
+      2,
+      4
+     ],
+     "score_bars": 76,
+     "backing_bars": 38,
+     "render_qpm": 100.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "rumba_s2",
+     "genre": "rumba",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 38,
+     "backing_bars": 38,
+     "render_qpm": 100.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "rumba_s3",
+     "genre": "rumba",
+     "decision": "pair",
+     "score_meter": [
+      2,
+      4
+     ],
+     "score_bars": 76,
+     "backing_bars": 38,
+     "render_qpm": 101.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "rumba_s4",
+     "genre": "rumba",
+     "decision": "accept",
+     "score_meter": [
+      4,
+      4
+     ],
+     "score_bars": 38,
+     "backing_bars": 38,
+     "render_qpm": 100.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    },
+    {
+     "run": "rumba_s5",
+     "genre": "rumba",
+     "decision": "pair",
+     "score_meter": [
+      2,
+      4
+     ],
+     "score_bars": 75,
+     "backing_bars": 38,
+     "render_qpm": 100.0,
+     "notes": {},
+     "pass": true,
+     "n_failures": {
+      "melody": 0,
+      "rules": 0,
+      "changes": 0,
+      "grid_tempo": 0
+     },
+     "first_failures": {}
+    }
+   ]
+  }
+ }
+}
