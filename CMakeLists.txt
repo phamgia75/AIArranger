@@ -442,6 +442,11 @@ if(Python3_Interpreter_FOUND)
              COMMAND sh ${CMAKE_SOURCE_DIR}/tests/tools/test_validate_cli.sh ${CMAKE_BINARY_DIR} ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR})
     add_test(NAME test_validate_sound_package
              COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/validate_sound_package.py --self-test)
+    # Rule-based Style generator (Korg SMF with markers): own checks, then the KSV-001..020 validator on 9 Styles.
+    add_test(NAME test_style_gen
+             COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/aiarranger_style_gen.py --self-test)
+    add_test(NAME test_style_gen_korg_validate
+             COMMAND sh -c "T=$(mktemp -d); rc=0; for g in bolero slow_rock rumba; do for s in 1 2 3; do ${Python3_EXECUTABLE} -I ${CMAKE_SOURCE_DIR}/tools/aiarranger_style_gen.py --genre $g --seed $s --out \"$T/$g$s.mid\" > /dev/null && $<TARGET_FILE:aiarranger-smf-validate> \"$T/$g$s.mid\" --json \"$T/v.json\" || rc=1; done; done; rm -rf \"$T\"; exit $rc")
 endif()
 
 # The Apple-only tests talk to the system CoreMIDI server. Under a full
