@@ -41,4 +41,4 @@ Acceptance thresholds written in `PHASE2_TEST_DESIGN.md` before any run.
 - Gate 2: each prototype VERIFIED or rejected with evidence.
 
 ## Phase 3 — End-to-end reference pipeline — NOT STARTED (after Gate 2)
-## Phase 4 — Architecture & independent review — NOT STARTED (reviewer ≠ author; Owner approves the gate)
+## Phase 4 — Architecture & independent review — author draft 2026-12-16: [ARCHITECTURE_PROPOSAL.md](ARCHITECTURE_PROPOSAL.md); review NOT STARTED (reviewer ≠ author; Owner approves the gate)
