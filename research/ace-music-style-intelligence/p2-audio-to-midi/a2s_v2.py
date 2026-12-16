@@ -30,12 +30,17 @@ BASS_PITCH = {'R': 36, '3': 40, '5': 43, '7': 47}            # C2 E2 G2 B2: C ma
 CHORD_PITCH = {'R': 60, '3': 64, '5': 67, '7': 71}           # C4 E4 G4 B4
 CMAJ7 = {0, 4, 7, 11}
 DRUM_CFG = {'delta': 0.2, 'thr': 0.4, 'rel': 0.8}   # chosen on dev (plateau 0.81-0.82 for rel 0.8, thr 0.3-0.5)
+# v3 (plan addendum a214dc5), chosen on the 60-song dev pool by mean loop F1 with every song >= 0.65:
+# pool mean 0.806 (v2 gate) -> 0.817, worst 0.698 -> 0.726. Run v3 with A2S_VERSION=3.
+DRUM_CFG_V3 = {'delta': 0.2, 'thr': {'kick': 0.6, 'snare': 0.4, 'hat': 0.4}, 'rel': {'kick': 0.8, 'snare': 0.8, 'hat': 0.8}}
+V3 = os.environ.get('A2S_VERSION') == '3'
+if V3:
+    DRUM_CFG = DRUM_CFG_V3
 
 
-def drum_hits(y, delta, thr, rel, tthr=None):
-    """v2 drum stage: onsets from the summed band flux (as sep_trans.drums_inhouse with thr); a class is given where
-    its band's flux reaches thr of its reference AND rel of the strongest band at that onset (dev: every FP on v1-style
-    classing was another class firing on the same hit). tthr: optional per-class thr."""
+def drum_ratios(y, delta):
+    """Onset times from the summed band flux and, per class, the band's flux at each onset over its reference (the
+    95th percentile at onsets), as in sep_trans.drums_inhouse."""
     import librosa
     S = np.abs(librosa.stft(y, n_fft=2048, hop_length=256))
     fr = librosa.fft_frequencies(sr=e2e.st.SR, n_fft=2048)
@@ -47,30 +52,30 @@ def drum_hits(y, delta, thr, rel, tthr=None):
     tot = tot / (tot.max() + 1e-9)
     pk = librosa.util.peak_pick(tot, pre_max=3, post_max=3, pre_avg=10, post_avg=10, delta=delta, wait=8)
     if not len(pk):
-        return []
+        return [], {}
     ref = {c: np.percentile([f[max(0, p - 2):p + 3].max() for p in pk], 95) + 1e-9 for c, f in fl.items()}
     R = {c: np.array([f[max(0, p - 2):p + 3].max() / ref[c] for p in pk]) for c, f in fl.items()}
-    if tthr == 'otsu':                                   # per class: split its ratios into two groups (Otsu on log)
-        tthr = {}
-        for c, v in R.items():
-            lv = np.log(np.maximum(v, 1e-4))
-            cand = np.unique(lv)
-            best, cut = -1, thr
-            for x in cand[1:]:
-                a, b = lv[lv < x], lv[lv >= x]
-                w = len(a) * len(b) * (a.mean() - b.mean()) ** 2
-                if w > best:
-                    best, cut = w, float(np.exp(x))
-            tthr[c] = max(thr, cut)
+    return [float(librosa.frames_to_time(p + 1, sr=e2e.st.SR, hop_length=256)) for p in pk], R
+
+
+def drum_gate(times, R, thr, rel):
+    """A class is given where its ratio reaches thr and rel of the strongest class at that onset; thr and rel are
+    numbers (v2) or per-class dicts (v3)."""
     hits = []
-    for i, p in enumerate(pk):
-        t = float(librosa.frames_to_time(p + 1, sr=e2e.st.SR, hop_length=256))
+    for i, t in enumerate(times):
         r = {c: R[c][i] for c in R}
         top = max(r.values())
         for c, v in r.items():
-            if v >= (tthr or {}).get(c, thr) and v >= rel * top:
+            tc = thr[c] if isinstance(thr, dict) else thr
+            rc = rel[c] if isinstance(rel, dict) else rel
+            if v >= tc and v >= rc * top:
                 hits.append((t, c))
     return hits
+
+
+def drum_hits(y, delta, thr, rel):
+    """v2 drum stage (dev: every extra hit under v1-style classing was another class firing on the same hit)."""
+    return drum_gate(*drum_ratios(y, delta), thr, rel)
 
 
 def role(pitch, label):
@@ -302,6 +307,10 @@ def main():
     frozen = json.load(open(stdev))['chosen']
     fam_thr = json.load(open(os.path.join(HERE, 'results_a2s_v2_dev.json')))['family_threshold'] \
         if os.path.basename(outp) != 'results_a2s_v2_dev.json' else None
+    if V3:                                               # trained timbre classifier, no fitting on the test songs
+        import timbre_family
+        tmodel = timbre_family.Model.from_json(json.load(open(os.path.join(HERE, 'timbre_model.json'))))
+        fam_thr = 'timbre_model.json'
     os.makedirs(outdir, exist_ok=True)
     rows, man = [], []
     for name in json.load(open(os.path.join(d, 'index.json'))):
@@ -340,13 +349,14 @@ def main():
         pitched = [int(x.split()[3]) % 12 for tr in tracks[1:] if not tr.startswith('2 ') for x in tr.splitlines()
                    if x.startswith('NOTE')]
         fam_feat = family(sep['chord'], sr)
+        fam_v3 = str(tmodel.predict([timbre_family.features(sep['chord'], sr)])[0]) if V3 else None
         true_fam = 'guitar' if beat_prior.genre_of(name) == 'bolero' else 'piano'   # make_testset PROGRAMS
         r = {'name': name, 'window_start': start, 'truth_start': j, 'loop_ok': bool(loop_ok), 'window_repeat': rep, 'l1': l1,
              'drum_f1': f1(le['drum'], lr['drum']), 'bass_rhythm_f1': f1(le['bass'], lr['bass']),
              'bass_role_acc': (sum(le['bass'][x] == lr['bass'][x] for x in matched) / len(matched)) if matched else 0.0,
              'chord_rhythm_f1': f1(le['chord'], lr['chord']),
              'cmaj7_ok': all(pc in CMAJ7 for pc in pitched), 'approach_as_root': approach,
-             'family_feature': fam_feat, 'family_true': true_fam,
+             'family_feature': fam_feat, 'family_true': true_fam, 'family_v3': fam_v3,
              'notes': {k: len(le[k]) for k in le}, 'notes_ref': {k: len(lr[k]) for k in lr}, 'n_pcs': len(pcs)}
         rows.append(r)
         print({k: (round(v, 3) if isinstance(v, float) else v) for k, v in r.items() if k != 'l1'}, r['l1'].get('ok'), flush=True)
@@ -367,10 +377,13 @@ def main():
         fam_thr = {'thr': (float(np.median(gf)) + float(np.median(pf))) / 2,
                    'guitar_above': float(np.median(gf)) > float(np.median(pf))}
     for r in rows:
+        if V3:
+            r['family_pred'] = r['family_v3']
+            continue
         above = r['family_feature'] > fam_thr['thr']
         r['family_pred'] = 'guitar' if above == fam_thr['guitar_above'] else 'piano'
     dm = [r['drum_f1'] for r in rows]
-    s = {'set': d, 'songs': rows, 'floors': FLOORS, 'family_threshold': fam_thr, 'drum_cfg': DRUM_CFG,
+    s = {'set': d, 'songs': rows, 'floors': FLOORS, 'version': 3 if V3 else 2, 'family_threshold': fam_thr, 'drum_cfg': DRUM_CFG,
          'drum_mean': float(np.mean(dm)), 'drum_worst': min(dm),
          'bass_rhythm_mean': float(np.mean([r['bass_rhythm_f1'] for r in rows])),
          'bass_role_mean': float(np.mean([r['bass_role_acc'] for r in rows])),

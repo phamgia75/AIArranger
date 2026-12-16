@@ -91,6 +91,16 @@ SONGS_HELDOUT9 = {
     'rumba': [(11, 'min'), (6, '7'), (11, 'min'), (6, '7'), (4, 'min'), (11, 'min'), (6, '7'), (11, 'min')],
 }
 TEMPO_SCALES_HELDOUT9 = [0.91, 1.19]
+# Held-out #10: made after Audio-to-Style v3 was frozen on the dev pool (a2s_v2.py with A2S_VERSION=3, timbre_model.json,
+# 2026-12-16); tonics, progressions and tempo scales not used before. Judged once against AUDIO_TO_STYLE_V2_PLAN.md.
+SONGS_HELDOUT10 = {
+    'bolero': [(10, 'min'), (10, 'min'), (3, 'min'), (5, '7'), (10, 'min'), (3, 'min'), (5, '7'), (10, 'min')],
+    'slow_rock': [(8, 'maj'), (5, 'min'), (1, 'maj'), (3, '7'), (8, 'maj'), (0, 'min'), (1, 'maj'), (3, 'maj')],
+    'rumba': [(6, 'min'), (1, '7'), (6, 'min'), (1, '7'), (11, 'min'), (6, 'min'), (1, '7'), (6, 'min')],
+}
+TEMPO_SCALES_HELDOUT10 = [0.86, 1.14]
+if __import__('os').environ.get('SET') == 'heldout10':
+    SONGS, TEMPO_SCALES = SONGS_HELDOUT10, TEMPO_SCALES_HELDOUT10
 if __import__('os').environ.get('SET') == 'heldout9':
     SONGS, TEMPO_SCALES = SONGS_HELDOUT9, TEMPO_SCALES_HELDOUT9
 if __import__('os').environ.get('SET') == 'heldout8':
