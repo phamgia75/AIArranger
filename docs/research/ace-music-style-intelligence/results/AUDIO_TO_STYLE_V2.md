@@ -1,0 +1,49 @@
+# Audio-to-Style v2 (D-4): dev and held-out #9
+
+Rules and floors: [AUDIO_TO_STYLE_V2_PLAN.md](../AUDIO_TO_STYLE_V2_PLAN.md), fixed before any build (71f90e1).
+Code: `research/ace-music-style-intelligence/p2-audio-to-midi/a2s_v2.py`, frozen on dev in b960860 together with the
+held-out #9 definition (`make_testset.py`, SET=heldout9). Held-out #9 was generated after that commit and judged once.
+
+## Verdict on held-out #9: FAIL (2 of 8 floors)
+| Set | Loop ≥ 5/6 | Drum F1 mean / worst (≥ 0.80 / 0.65) | Bass rhythm (≥ 0.70) | Bass role (≥ 0.70) | Chord rhythm (≥ 0.60) | C maj7 | Family (≥ 4/6) | Writer |
+|---|---|---|---|---|---|---|---|---|
+| dev (tuned) | 6/6 | 0.816 / 0.754 | 0.903 | 0.986 | 0.879 | 100 % | 6/6 | 6/6 .stg, SMF K-1..K-5 PASS |
+| held-out #9 (judged once) | 6/6 | 0.794 / 0.763 | 0.736 | 0.986 | 0.898 | 100 % | 2/6 | 6/6 .stg, SMF K-1..K-5 PASS |
+
+Pass on held-out #9: loop choice, bass rhythm, bass role, chord rhythm, C maj7 normalisation, writer (6/6 native `.stg`
+through the product writer with L1 checks, and 6/6 SMF K-1..K-4 plus K-5 mutants refused).
+Fail: drum pattern mean 0.794 < 0.80 (worst 0.763 passes), instrument family 2/6 < 4/6.
+
+| Song | Loop | Drum F1 | Bass rhythm | Bass role | Chord rhythm | Family (feature) |
+|---|---|---|---|---|---|---|
+| bolero_66 | yes | 0.764 | 0.667 | 1.000 | 1.000 | piano (22.0) vs guitar |
+| bolero_86 | yes | 0.807 | 0.667 | 1.000 | 0.985 | piano (26.5) vs guitar |
+| slow_rock_90 | yes | 0.826 | 1.000 | 0.917 | 0.737 | piano (22.0) vs piano |
+| slow_rock_118 | yes | 0.833 | 0.960 | 1.000 | 0.667 | piano (18.0) vs piano |
+| rumba_95 | yes | 0.763 | 0.562 | 1.000 | 1.000 | guitar (38.0) vs piano |
+| rumba_124 | yes | 0.772 | 0.560 | 1.000 | 1.000 | guitar (43.0) vs piano |
+
+## What was built
+- Front end frozen and reused (beat, downbeat, tempo, chords v6, separation, Basic Pitch); no change.
+- Drums: onsets from summed band flux; a class is kept where its band reaches 0.4 of its reference and 0.8 of the
+  strongest band at that onset (dev: every extra drum hit was another class firing on the same hit).
+- Loop: the 4-bar window whose bars best match the bars of the same phase; keys kept by strict majority of the repeats,
+  or by half of them when the same key is in half of all bars (dev: the song's first onset is often lost).
+- Bass and chord part: rhythm from transcribed onsets on the meter grid, pitch read as a role against each bar's chord,
+  written on C maj7 (bass C2 E2 G2 B2, chords C4 E4 G4 B4); approach tones written as the root (0 needed here).
+- Full Style per song: Intro1 2 bars (first bars), Var1 the loop, Var2-4 the next most repeated windows by density,
+  Fill k the last bar of Var k, End1 the last 2 played bars; sounds are the GM-bank picks already used in D-1.
+- Instrument family: median decay length of the separated chord-part stem; threshold and direction fitted on dev.
+
+## Why the two floors failed (diagnostic, after judging; changes nothing above)
+- Family: the decay feature reversed between dev and held-out (Rumba piano 38-43 frames, Bolero guitar 22-27). It
+  tracks tempo and voicing more than the instrument, so it is not a usable classifier. One soundfont and two classes
+  also make this evidence weak, as the plan said.
+- Drums: Bolero 66 and both Rumbas sit at 0.76-0.77, the same pattern as dev before the class gate: the shaker and the
+  hand drums still leak into a second class on some hits.
+
+## Next (v3, needs a new held-out #10)
+- Instrument family from a small timbre classifier trained on rendered notes of several GM programs across keys and
+  tempi (not on the test songs), or drop the floor to a suggestion only if the Owner agrees.
+- Drums: per-class gates fitted on a larger dev pool (more tempi and keys) instead of one global gate.
+No real audio was used; the Mac step on real recordings waits until the synthetic floors pass.

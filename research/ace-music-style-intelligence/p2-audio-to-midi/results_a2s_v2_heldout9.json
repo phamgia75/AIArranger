@@ -1,0 +1,300 @@
+{
+ "set": "/home/claude/p2set_heldout9",
+ "songs": [
+  {
+   "name": "bolero_66",
+   "window_start": 0,
+   "truth_start": 0,
+   "loop_ok": true,
+   "window_repeat": 0.8329656862745098,
+   "l1": {
+    "stage": "all",
+    "ok": true,
+    "message": ""
+   },
+   "drum_f1": 0.7642276422764227,
+   "bass_rhythm_f1": 0.6666666666666666,
+   "bass_role_acc": 1.0,
+   "chord_rhythm_f1": 1.0,
+   "cmaj7_ok": true,
+   "approach_as_root": 0,
+   "family_feature": 22.0,
+   "family_true": "guitar",
+   "notes": {
+    "drum": 69,
+    "bass": 24,
+    "chord": 32
+   },
+   "notes_ref": {
+    "drum": 54,
+    "bass": 12,
+    "chord": 32
+   },
+   "n_pcs": 882,
+   "family_pred": "piano"
+  },
+  {
+   "name": "bolero_86",
+   "window_start": 0,
+   "truth_start": 0,
+   "loop_ok": true,
+   "window_repeat": 0.8211309523809522,
+   "l1": {
+    "stage": "all",
+    "ok": true,
+    "message": ""
+   },
+   "drum_f1": 0.8067226890756303,
+   "bass_rhythm_f1": 0.6666666666666666,
+   "bass_role_acc": 1.0,
+   "chord_rhythm_f1": 0.9846153846153847,
+   "cmaj7_ok": true,
+   "approach_as_root": 0,
+   "family_feature": 26.5,
+   "family_true": "guitar",
+   "notes": {
+    "drum": 65,
+    "bass": 24,
+    "chord": 33
+   },
+   "notes_ref": {
+    "drum": 54,
+    "bass": 12,
+    "chord": 32
+   },
+   "n_pcs": 845,
+   "family_pred": "piano"
+  },
+  {
+   "name": "slow_rock_90",
+   "window_start": 0,
+   "truth_start": 0,
+   "loop_ok": true,
+   "window_repeat": 0.8926630434782609,
+   "l1": {
+    "stage": "all",
+    "ok": true,
+    "message": ""
+   },
+   "drum_f1": 0.8258064516129031,
+   "bass_rhythm_f1": 1.0,
+   "bass_role_acc": 0.9166666666666666,
+   "chord_rhythm_f1": 0.7368421052631579,
+   "cmaj7_ok": true,
+   "approach_as_root": 5,
+   "family_feature": 22.0,
+   "family_true": "piano",
+   "notes": {
+    "drum": 89,
+    "bass": 12,
+    "chord": 28
+   },
+   "notes_ref": {
+    "drum": 66,
+    "bass": 12,
+    "chord": 48
+   },
+   "n_pcs": 932,
+   "family_pred": "piano"
+  },
+  {
+   "name": "slow_rock_118",
+   "window_start": 0,
+   "truth_start": 0,
+   "loop_ok": true,
+   "window_repeat": 0.8359863123993558,
+   "l1": {
+    "stage": "all",
+    "ok": true,
+    "message": ""
+   },
+   "drum_f1": 0.8333333333333333,
+   "bass_rhythm_f1": 0.9600000000000001,
+   "bass_role_acc": 1.0,
+   "chord_rhythm_f1": 0.6666666666666666,
+   "cmaj7_ok": true,
+   "approach_as_root": 0,
+   "family_feature": 18.0,
+   "family_true": "piano",
+   "notes": {
+    "drum": 90,
+    "bass": 13,
+    "chord": 24
+   },
+   "notes_ref": {
+    "drum": 66,
+    "bass": 12,
+    "chord": 48
+   },
+   "n_pcs": 889,
+   "family_pred": "piano"
+  },
+  {
+   "name": "rumba_95",
+   "window_start": 0,
+   "truth_start": 0,
+   "loop_ok": true,
+   "window_repeat": 0.7314840956145303,
+   "l1": {
+    "stage": "all",
+    "ok": true,
+    "message": ""
+   },
+   "drum_f1": 0.7633587786259541,
+   "bass_rhythm_f1": 0.5625,
+   "bass_role_acc": 1.0,
+   "chord_rhythm_f1": 1.0,
+   "cmaj7_ok": true,
+   "approach_as_root": 0,
+   "family_feature": 38.0,
+   "family_true": "piano",
+   "notes": {
+    "drum": 81,
+    "bass": 23,
+    "chord": 32
+   },
+   "notes_ref": {
+    "drum": 50,
+    "bass": 9,
+    "chord": 32
+   },
+   "n_pcs": 990,
+   "family_pred": "guitar"
+  },
+  {
+   "name": "rumba_124",
+   "window_start": 0,
+   "truth_start": 0,
+   "loop_ok": true,
+   "window_repeat": 0.8472222222222222,
+   "l1": {
+    "stage": "all",
+    "ok": true,
+    "message": ""
+   },
+   "drum_f1": 0.7719298245614036,
+   "bass_rhythm_f1": 0.56,
+   "bass_role_acc": 1.0,
+   "chord_rhythm_f1": 1.0,
+   "cmaj7_ok": true,
+   "approach_as_root": 1,
+   "family_feature": 43.0,
+   "family_true": "piano",
+   "notes": {
+    "drum": 64,
+    "bass": 16,
+    "chord": 32
+   },
+   "notes_ref": {
+    "drum": 50,
+    "bass": 9,
+    "chord": 32
+   },
+   "n_pcs": 829,
+   "family_pred": "guitar"
+  }
+ ],
+ "floors": {
+  "loop_min": 5,
+  "drum_mean": 0.8,
+  "drum_worst": 0.65,
+  "bass_rhythm": 0.7,
+  "bass_role": 0.7,
+  "chord_rhythm": 0.6,
+  "family_min": 4
+ },
+ "family_threshold": {
+  "thr": 32.375,
+  "guitar_above": true
+ },
+ "drum_cfg": {
+  "delta": 0.2,
+  "thr": 0.4,
+  "rel": 0.8
+ },
+ "drum_mean": 0.794229786580941,
+ "drum_worst": 0.7633587786259541,
+ "bass_rhythm_mean": 0.7359722222222222,
+ "bass_role_mean": 0.986111111111111,
+ "chord_rhythm_mean": 0.8980206927575348,
+ "cmaj7_all": true,
+ "l1_all": true,
+ "loop_ok": 6,
+ "smf": {
+  "bolero_66": {
+   "K1": true,
+   "K2": true,
+   "K3_K4": true,
+   "problems": []
+  },
+  "bolero_86": {
+   "K1": true,
+   "K2": true,
+   "K3_K4": true,
+   "problems": []
+  },
+  "slow_rock_90": {
+   "K1": true,
+   "K2": true,
+   "K3_K4": true,
+   "problems": []
+  },
+  "slow_rock_118": {
+   "K1": true,
+   "K2": true,
+   "K3_K4": true,
+   "problems": []
+  },
+  "rumba_95": {
+   "K1": true,
+   "K2": true,
+   "K3_K4": true,
+   "problems": []
+  },
+  "rumba_124": {
+   "K1": true,
+   "K2": true,
+   "K3_K4": true,
+   "problems": []
+  }
+ },
+ "smf_k5": {
+  "uppercase marker": {
+   "refused": true,
+   "errors": [
+    "element 'I1CV1': invalid marker name (Korg EnCVn, lowercase)"
+   ]
+  },
+  "no time signature": {
+   "refused": true,
+   "errors": [
+    "element 'i1cv1': missing or bad time signature"
+   ]
+  },
+  "note past element end": {
+   "refused": true,
+   "errors": [
+    "element 'i1cv1': event at or after the element end (Pa appends a measure)",
+    "element 'i1cv1': events not sorted by tick"
+   ]
+  },
+  "note 5 on Bass": {
+   "refused": true,
+   "errors": [
+    "element 'i1cv1': note 5 on a chord-driven track would import as a Chord event"
+   ]
+  }
+ },
+ "smf_ok": true,
+ "family_correct": 2,
+ "pass": {
+  "loop": true,
+  "drum": false,
+  "bass_rhythm": true,
+  "bass_role": true,
+  "chord_rhythm": true,
+  "cmaj7": true,
+  "writer": true,
+  "family": false
+ }
+}
